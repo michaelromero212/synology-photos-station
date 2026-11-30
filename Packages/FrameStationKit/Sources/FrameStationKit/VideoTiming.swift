@@ -7,8 +7,13 @@ import Foundation
 /// bytes arrive, a skip that would land past the end, a clip long enough to need
 /// an hours field. None of that needs an `AVPlayer` to test.
 public enum VideoTiming {
-    /// How far the skip controls jump, matching every Apple player.
+    /// How far a skip jumps — a double tap on the picture, J or L on a Mac, a
+    /// VoiceOver swipe on the track — matching every Apple player.
     public static let skipInterval: Double = 10
+
+    /// How far a Mac's plain ← and → jump: a nudge, half of J and L, as
+    /// YouTube has them.
+    public static let arrowSkipInterval: Double = 5
 
     /// Where a skip should land, clamped to the clip.
     ///
@@ -46,24 +51,46 @@ public enum VideoTiming {
         return min(max(duration / 240, 0.05), 1.0)
     }
 
-    /// `0:07`, `4:31`, `1:02:09`.
+    /// Where the playhead is while the track is being dragged, to the
+    /// hundredth: `00:10.39`, `03:53.07`, `1:02:09.50`.
+    ///
+    /// Hundredths, as Photos shows them, because a drag moves the playhead by
+    /// fractions of a second and a label counting whole ones sits still while
+    /// the picture changes under it.
     ///
     /// The hours field appears based on the *clip's* length rather than the
-    /// current position, so the label doesn't change width as it plays — a
-    /// timecode that reflows mid-playback is a surprisingly nasty flicker.
-    public static func timecode(_ seconds: Double, duration: Double? = nil) -> String {
+    /// current position, so the label doesn't change width as it moves — a
+    /// timecode that reflows mid-drag is a surprisingly nasty flicker.
+    public static func preciseTimecode(_ seconds: Double, duration: Double) -> String {
         let safe = seconds.isFinite && seconds > 0 ? seconds : 0
-        let scale = (duration?.isFinite == true ? max(duration ?? 0, safe) : safe)
-        let total = Int(safe.rounded(.down))
+        // Rounded, not truncated: 10.39 is 1038.9999… hundredths in binary.
+        let hundredths = Int((safe * 100).rounded())
+        let (hours, minutes, secs) = fields(hundredths / 100)
+        let fraction = hundredths % 100
+        if showsHours(seconds: safe, duration: duration) {
+            return String(format: "%d:%02d:%02d.%02d", hours, minutes, secs, fraction)
+        }
+        return String(format: "%02d:%02d.%02d", minutes + hours * 60, secs, fraction)
+    }
 
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-
-        if scale >= 3600 {
+    /// The clip's whole length, opposite `preciseTimecode` while dragging:
+    /// `00:07`, `03:53`, `1:02:09`. Whole seconds, counted down, so it never
+    /// claims a second the clip doesn't reach.
+    public static func lengthTimecode(_ duration: Double) -> String {
+        let safe = duration.isFinite && duration > 0 ? duration : 0
+        let (hours, minutes, secs) = fields(Int(safe.rounded(.down)))
+        if showsHours(seconds: safe, duration: safe) {
             return String(format: "%d:%02d:%02d", hours, minutes, secs)
         }
-        return String(format: "%d:%02d", minutes + hours * 60, secs)
+        return String(format: "%02d:%02d", minutes + hours * 60, secs)
+    }
+
+    private static func fields(_ total: Int) -> (hours: Int, minutes: Int, seconds: Int) {
+        (total / 3600, (total % 3600) / 60, total % 60)
+    }
+
+    private static func showsHours(seconds: Double, duration: Double) -> Bool {
+        max(duration.isFinite ? duration : 0, seconds) >= 3600
     }
 
     /// One frame at this rate, for stepping. Falls back to 1/30 when the track

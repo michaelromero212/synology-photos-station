@@ -62,9 +62,15 @@ final class VideoPlaybackModel {
     /// 23.976, 59.94, a slow-motion 240 — all behave.
     private(set) var nominalFrameRate: Float = 30
 
-    /// True while a finger owns the scrubber. Time observations are ignored,
-    /// otherwise the thumb fights the playhead it is trying to move.
+    /// True while a finger owns the track. Time observations are ignored,
+    /// otherwise the bar fights the finger moving it. The viewer's other
+    /// chrome steps aside meanwhile — see `ChromeYieldsToScrubber`.
     private(set) var isScrubbing = false
+
+    /// Whether the sound is off. Kept here rather than in the bar, so the
+    /// bar's button and a Mac's M key always agree, and so a player built
+    /// after a reconnect starts the way it was left.
+    private(set) var isMuted = false
 
     @ObservationIgnored private var observer: Any?
     @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
@@ -222,6 +228,7 @@ final class VideoPlaybackModel {
             // few seconds. `start` lifts the cap when this page becomes current.
             item.preferredForwardBufferDuration = Self.preloadForwardBuffer
             let player = AVPlayer(playerItem: item)
+            player.isMuted = isMuted
             self.player = player
             lastError = nil
             positionAtInstall = 0
@@ -351,6 +358,7 @@ final class VideoPlaybackModel {
             trackItem(item, on: player)
         } else {
             let player = AVPlayer(playerItem: item)
+            player.isMuted = isMuted
             self.player = player
             track(player)
             Task { await describe(item) }
@@ -1010,7 +1018,13 @@ final class VideoPlaybackModel {
         }
     }
 
-    /// Jumps by `delta` seconds. The one people press over and over.
+    func toggleMute() {
+        isMuted.toggle()
+        player?.isMuted = isMuted
+    }
+
+    /// Jumps by `delta` seconds: a double tap on the picture, J, L or an arrow
+    /// key on a Mac. The one people repeat over and over.
     func skip(by delta: Double) {
         let target = VideoTiming.skipTarget(from: position, by: delta, duration: duration)
         Diagnostics.shared.log(
@@ -1022,16 +1036,15 @@ final class VideoPlaybackModel {
         // ten seconds sideways reads as a glitch; traveling there reads as a
         // jump you asked for, which is the difference between our scrubber and
         // Apple's. Short enough not to lag the finger, and it runs on top of
-        // repeated taps — hold down the skip and the bar sweeps rather than
-        // stuttering, because each tap re-targets an animation already moving.
+        // repeated taps — hold down L and the bar sweeps rather than
+        // stuttering, because each press re-targets an animation already moving.
         withAnimation(.easeOut(duration: 0.22)) { position = target }
         hasFinished = false
-        // Tolerant, not exact. `gobackward.10` / `goforward.10` are "roughly
-        // here" jumps you tap over and over, and a frame-exact seek has to
-        // decode from the nearest keyframe forward to the precise frame — the
-        // pause you feel after a skip. Snapping to that keyframe lands within a
-        // moment of the target and returns instantly, which is what a skip
-        // should feel like.
+        // Tolerant, not exact. Skips are "roughly here" jumps you repeat over
+        // and over, and a frame-exact seek has to decode from the nearest
+        // keyframe forward to the precise frame — the pause you feel after a
+        // skip. Snapping to that keyframe lands within a moment of the target
+        // and returns instantly, which is what a skip should feel like.
         seek(to: target, exact: false)
     }
 
@@ -1242,6 +1255,9 @@ struct VideoPlayerView: View {
     /// Nil on macOS and tvOS, which have no monitor wired up yet; the wording
     /// falls back to classifying the error on its own.
     @Environment(\.connectionMonitor) private var connection
+    #if os(tvOS)
+    @Environment(\.tvTransportActions) private var transportActions
+    #endif
     #if os(iOS) || os(macOS)
     /// Whether the layer has put this clip's first frame on screen. The poster
     /// is over it until then. See `body`.
@@ -1259,14 +1275,16 @@ struct VideoPlayerView: View {
                 #if os(iOS)
                 // A bare layer, so a tap anywhere reaches the viewer and
                 // toggles chrome instead of being eaten by AVKit.
-                // The transport (`VideoControls`) no longer lives here. The
+                // The playback bar (`VideoControls`) doesn't live here. The
                 // pager builds each page's hosting controller once and keeps it,
                 // so controls baked into a page froze on the clip they were built
-                // for and vanished when auto-play moved on. They hang off the
-                // viewer now (see AssetDetailView), reading the *current* clip so
-                // they follow every advance. The player keeps the double-tap skip
-                // zones, which are tied to this layer. (`showsControls` is now
-                // vestigial — kept only so the page's call sites stay unchanged.)
+                // for and vanished when auto-play moved on. The bar hangs off the
+                // viewer (see AssetDetailView), reading the *current* clip so it
+                // follows every advance. The player keeps the double-tap skip
+                // zones, which are tied to this layer and are how the phone
+                // jumps ten seconds now that the bar has no skip buttons.
+                // (`showsControls` is vestigial — kept only so the page's call
+                // sites stay unchanged.)
                 // Not rotated here. The whole viewer turns as one — pager,
                 // chrome and picture together — so that a page transition and a
                 // swipe run along the axis the viewer actually sees. Rotating
@@ -1289,10 +1307,13 @@ struct VideoPlayerView: View {
                     withAnimation(.easeOut(duration: 0.2)) { showsFirstFrame = true }
                 }
                 #else
-                // tvOS gets AVKit's own transport, which is the right answer
-                // there: it is the control surface people already know, and it
-                // takes the remote's swipe-to-scrub for free.
-                VideoPlayer(player: player)
+                // tvOS gets AVKit's own player controller, the control surface
+                // people already know: the remote's click, skip and
+                // swipe-to-scrub work natively, and it takes the viewer's
+                // actions as transport-bar menu items, which SwiftUI's
+                // `VideoPlayer` can't. Filling the screen keeps it the focus.
+                TVPlayerView(player: player, actions: transportActions)
+                    .ignoresSafeArea()
                 #endif
             }
             #if os(iOS) || os(macOS)
@@ -1639,17 +1660,19 @@ struct VideoHandoffLayer: View {
     }
 }
 
-/// Playback controls: a transport row centered on the video itself, and a
-/// single row underneath — elapsed time, the scrubber, time remaining and mute —
-/// on a pill of dark glass, as Photos draws its own.
+/// Playback controls: one capsule of dark glass above the action bar, as
+/// Photos draws its own — play or pause, the track, mute. Holding the track
+/// grows the capsule into a scrubber with the time over it, and the viewer's
+/// other chrome steps aside until it is let go (`ChromeYieldsToScrubber`).
+///
+/// Nothing over the picture itself. A big play ring flanked by ten-second
+/// skips sat in the middle of every clip and was distracting, and dragging
+/// the track does the skips' job better. The jumps outlive the buttons: a
+/// double tap on either half of the picture on the phone
+/// (`VideoPlayerView.skipZones`), J and L on a Mac.
 struct VideoControls: View {
     let model: VideoPlaybackModel
 
-    /// Dark enough under every control here for white to read over the
-    /// brightest frame. See `Color.viewerGlassTint`.
-    private static let glassTint = Color.viewerGlassTint
-
-    @State private var isMuted = false
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// A phone on its side: turned landscape in the viewer's own window, which
@@ -1660,12 +1683,17 @@ struct VideoControls: View {
     #endif
 
     var body: some View {
-        ZStack {
-            transportRow
-            VStack {
-                Spacer()
-                scrubBar
-            }
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VideoBar(model: model)
+                // Laid out at its scrubbing height and centered in it, so it
+                // grows about its own middle rather than up from the bottom.
+                .frame(height: VideoBar.tallHeight)
+                .padding(.horizontal, Self.margin)
+                .frame(maxWidth: Self.maxWidth)
+                // Measured to the resting capsule's bottom edge, so half the
+                // growth comes back out.
+                .padding(.bottom, bottomGap - (VideoBar.tallHeight - VideoBar.height) / 2)
         }
         .foregroundStyle(.white)
         // Dark whatever the app's appearance, as the rest of the viewer's chrome
@@ -1673,47 +1701,278 @@ struct VideoControls: View {
         .viewerChromeScheme()
     }
 
-    /// Skip back, play/pause, skip forward. The skips flank the ring rather
-    /// than hiding in a menu because rewatching a moment is the single most
-    /// common thing anyone does with a home video.
-    private var transportRow: some View {
-        HStack(spacing: 34) {
-            skipButton(by: -VideoTiming.skipInterval, symbol: "gobackward.10")
-            playPauseRing
-            skipButton(by: VideoTiming.skipInterval, symbol: "goforward.10")
-        }
-        .shadow(radius: 8)
+    #if os(iOS)
+    /// 384 points of capsule on a 440-point phone, as Photos has it.
+    private static let margin: CGFloat = 28
+    /// An iPad's capsule stops at 600 rather than running across a 13-inch
+    /// screen.
+    private static let maxWidth: CGFloat = 600 + 2 * margin
+    /// Held clear of the viewer's action bar, which floats at the very
+    /// bottom. Sideways there is far less height to spend — the rotated
+    /// layer is only as tall as the screen is wide — so the portrait figure
+    /// pushed the bar almost into the middle of the picture.
+    private var bottomGap: CGFloat { isSideways ? 56 : 104 }
+    #else
+    private static let margin: CGFloat = 16
+    private static let maxWidth: CGFloat = 720
+    /// A window has no action bar along the bottom — its verbs are in the
+    /// toolbar — so the capsule sits where Photos puts its own.
+    private var bottomGap: CGFloat { 24 }
+    #endif
+}
+
+#if os(iOS)
+/// The viewer's other chrome, out of the way while the track is held, so the
+/// bar and the picture are all there is — as in Photos — and back on release.
+///
+/// Faded, never taken out: the chrome is an overlay, and hiding the
+/// navigation bar or changing insets for it would move the picture. A
+/// modifier of its own so a scrub starting and ending redraws this and
+/// nothing else.
+struct ChromeYieldsToScrubber: ViewModifier {
+    let model: VideoPlaybackModel?
+
+    func body(content: Content) -> some View {
+        let scrubbing = model?.isScrubbing ?? false
+        content
+            .opacity(scrubbing ? 0 : 1)
+            .allowsHitTesting(!scrubbing)
+            .animation(.easeInOut(duration: 0.2), value: scrubbing)
+    }
+}
+#endif
+
+/// The bar itself. At rest: play or pause, the track, mute. Scrubbing: a
+/// taller capsule, the buttons gone, a thicker track with the time to the
+/// hundredth over its start and the clip's length over its end.
+///
+/// The track is not a `Slider`. A slider reports its value on release, which
+/// meant dragging it was blind — you guessed where the funny bit was, let go,
+/// and looked. This seeks continuously as the finger moves, so the picture
+/// follows the drag and you can actually find the moment you're after.
+private struct VideoBar: View {
+    let model: VideoPlaybackModel
+
+    static let height: CGFloat = 48
+    static let tallHeight: CGFloat = 70
+
+    /// A button at either end, glyph and target.
+    private static let buttonWidth: CGFloat = 44
+    /// From the capsule's end to the track at rest: past a button.
+    private static let restingInset: CGFloat = 4 + buttonWidth + 6
+    #if os(iOS)
+    /// From the capsule's end to the track while scrubbing: the whole width,
+    /// less what the capsule's rounded ends take.
+    private static let scrubbingInset: CGFloat = 20
+    #else
+    /// No wider on a Mac. A pointer scrubs absolutely — the playhead goes
+    /// where it is — so the track mustn't move out from under it.
+    private static let scrubbingInset: CGFloat = restingInset
+    #endif
+
+    /// The drag under way, if this bar started one.
+    @State private var grab: Grab?
+    /// True while the gesture lives. SwiftUI resets it when the gesture ends
+    /// *or is cancelled* — a call coming in, the bar going away — and
+    /// `onEnded` hears only about the first. A scrub left open would leave
+    /// the clip paused and the chrome hidden.
+    @GestureState private var isPressing = false
+
+    private struct Grab {
+        /// The clip being scrubbed: the one the drag began on, whatever the
+        /// bar shows by the time it ends.
+        let model: VideoPlaybackModel
+        /// What a relative drag measures from: a time, and how far the finger
+        /// had traveled when the playhead was there.
+        var anchorTime: Double
+        var anchorTravel: CGFloat = 0
+        /// Whether the pointer has moved since it went down. See `isExpanded`.
+        var hasMoved = false
     }
 
-    private func skipButton(by delta: Double, symbol: String) -> some View {
-        Button {
-            model.skip(by: delta)
-            #if os(iOS)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            #endif
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 30, weight: .medium))
-                .frame(width: 56, height: 56)
-                .glassCircle(tint: Self.glassTint, fallback: .ultraThinMaterial)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(delta < 0 ? "Back 10 seconds" : "Forward 10 seconds")
+    private var isExpanded: Bool {
+        #if os(macOS)
+        // A click jumps without the capsule growing and shrinking under the
+        // pointer; the times come up once it drags.
+        model.isScrubbing && grab?.hasMoved == true
+        #else
+        model.isScrubbing
+        #endif
     }
 
-    private var playPauseRing: some View {
+    var body: some View {
+        let expanded = isExpanded
+        ZStack {
+            trackTarget
+
+            VStack(spacing: 8) {
+                if expanded {
+                    times.transition(.opacity)
+                }
+                track(height: expanded ? 15 : 7)
+            }
+            .padding(.horizontal, expanded ? Self.scrubbingInset : Self.restingInset)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            HStack(spacing: 0) {
+                playButton
+                Spacer(minLength: 0)
+                muteButton
+            }
+            .padding(.horizontal, 4)
+            .opacity(expanded ? 0 : 1)
+            .allowsHitTesting(!expanded)
+        }
+        .frame(height: expanded ? Self.tallHeight : Self.height)
+        // Dark glass under the controls, so they read over a white frame as
+        // well as a black one.
+        //
+        // The row used to sit straight on the picture, Synology's way, with a
+        // shadow standing in for a background — and over a light video the
+        // shadow lost: a white track on white, with nothing to say where the
+        // clip had got to. Tinted — see `Color.viewerGlassTint`.
+        .glassCapsule(tint: .viewerGlassTint, interactive: false)
+        .animation(.spring(duration: 0.28, bounce: 0.15), value: expanded)
+        .onChange(of: isPressing) { _, pressing in
+            if !pressing { finish() }
+        }
+        .onDisappear { finish() }
+    }
+
+    // MARK: Track
+
+    /// Flat, with no knob: white for what has played, over white at a third
+    /// for what hasn't.
+    private func track(height: CGFloat) -> some View {
+        Capsule()
+            .fill(.white.opacity(0.35))
+            .overlay {
+                TrackFill(
+                    fraction: VideoTiming.fraction(
+                        forTime: model.position, duration: model.duration
+                    )
+                )
+                .fill(.white)
+            }
+            // Round at the track's own ends, flat where the playhead is.
+            .clipShape(Capsule())
+            .frame(height: height)
+    }
+
+    private var times: some View {
+        HStack {
+            Text(VideoTiming.preciseTimecode(model.position, duration: model.duration))
+            Spacer(minLength: 8)
+            Text(VideoTiming.lengthTimecode(model.duration))
+        }
+        .font(.system(size: 17, weight: .semibold).monospacedDigit())
+        .lineLimit(1)
+    }
+
+    /// What the track answers to: the whole capsule, end to end and top to
+    /// bottom, under the buttons, which take their own taps while they show.
+    /// Seven points of track is nothing to aim at.
+    private var trackTarget: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(scrub(width: proxy.size.width))
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Playback position")
+        .accessibilityValue("\(Self.spoken(model.position)) of \(Self.spoken(model.duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: model.skip(by: VideoTiming.skipInterval)
+            case .decrement: model.skip(by: -VideoTiming.skipInterval)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func scrub(width: CGFloat) -> some Gesture {
+        // From the moment of touching, so the bar grows under the finger
+        // rather than after it has started to move.
+        DragGesture(minimumDistance: 0)
+            .updating($isPressing) { _, pressing, _ in pressing = true }
+            .onChanged { value in
+                guard grab != nil else {
+                    begin()
+                    #if os(macOS)
+                    follow(value, width: width)
+                    #endif
+                    return
+                }
+                follow(value, width: width)
+            }
+            .onEnded { _ in finish() }
+    }
+
+    private func begin() {
+        grab = Grab(model: model, anchorTime: model.position)
+        model.beginScrub()
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
+    private func follow(_ value: DragGesture.Value, width: CGFloat) {
+        guard var grab else { return }
+        let duration = grab.model.duration
+        guard duration > 0 else { return }
+        #if os(macOS)
+        // Absolute: the playhead goes where the pointer is, on the click and
+        // on every move after it. A pointer is precise enough to mean it.
+        if !grab.hasMoved, abs(value.translation.width) > 2 || abs(value.translation.height) > 2 {
+            grab.hasMoved = true
+            self.grab = grab
+        }
+        let length = max(width - 2 * Self.restingInset, 1)
+        grab.model.scrub(to: VideoTiming.time(
+            forFraction: (value.location.x - Self.restingInset) / length, duration: duration
+        ))
+        #else
+        // Relative: the playhead moves as far along the track as the finger
+        // does, from wherever it was. Touching down doesn't move it — a thumb
+        // landing on the bar isn't saying "go here", and it covers the very
+        // spot it would be saying it about.
+        let length = max(width - 2 * Self.scrubbingInset, 1)
+        let travel = value.translation.width - grab.anchorTravel
+        let target = grab.anchorTime + Double(travel / length) * duration
+        // Held at either end, and measured from there, so coming back moves
+        // the playhead at once rather than after making up the overshoot.
+        if target < 0 || target > duration {
+            grab.anchorTime = min(max(target, 0), duration)
+            grab.anchorTravel = value.translation.width
+            self.grab = grab
+        }
+        grab.model.scrub(to: min(max(target, 0), duration))
+        #endif
+    }
+
+    private func finish() {
+        guard let grab else { return }
+        self.grab = nil
+        grab.model.endScrub()
+    }
+
+    // MARK: Buttons
+
+    private var playButton: some View {
         Button {
             model.togglePlayPause()
         } label: {
             Image(systemName: playSymbol)
-                .font(.system(size: 30, weight: .medium))
-                .frame(width: 78, height: 78)
-                .glassCircle(tint: Self.glassTint, fallback: .ultraThinMaterial)
-                .contentShape(Circle())
+                .font(.system(size: 22, weight: .semibold))
+                .frame(width: Self.buttonWidth, height: Self.height)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+        .accessibilityLabel(playLabel)
+        #if os(macOS)
+        .help("\(playLabel) (Space or K)")
+        #endif
     }
 
     private var playSymbol: String {
@@ -1721,110 +1980,47 @@ struct VideoControls: View {
         return model.isPlaying ? "pause.fill" : "play.fill"
     }
 
-    private var scrubBar: some View {
-        HStack(spacing: 12) {
-            Text(VideoTiming.timecode(model.position, duration: model.duration))
-                .font(.footnote.monospacedDigit())
+    private var playLabel: String { model.isPlaying ? "Pause" : "Play" }
 
-            Scrubber(model: model)
-
-            Text("-" + VideoTiming.timecode(
-                max(model.duration - model.position, 0), duration: model.duration
-            ))
-            .font(.footnote.monospacedDigit())
-
-            Button {
-                isMuted.toggle()
-                model.player?.isMuted = isMuted
-            } label: {
-                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.footnote)
-                    .frame(width: 22)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isMuted ? "Unmute" : "Mute")
+    private var muteButton: some View {
+        let label = model.isMuted ? "Unmute" : "Mute"
+        return Button {
+            model.toggleMute()
+        } label: {
+            Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 19, weight: .semibold))
+                .frame(width: Self.buttonWidth, height: Self.height)
+                .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        // A pill of dark glass under the track and the times, the way Photos
-        // draws its own, so they read over a white frame as well as a black one.
-        //
-        // This row used to sit straight on the picture, Synology's way, with a
-        // shadow standing in for a background — and over a light video the
-        // shadow lost: a white track and white times on white, with nothing to
-        // say where the clip had got to. Tinted — see `glassTint`.
-        .glassCapsule(tint: Self.glassTint, interactive: false)
-        .padding(.horizontal, 16)
-        // Held clear of the viewer's action bar, which floats at the very
-        // bottom. Sideways there is far less height to spend — the rotated
-        // layer is only as tall as the screen is wide — so the portrait figure
-        // pushed the scrubber almost into the middle of the picture.
-        #if os(iOS)
-        .padding(.bottom, isSideways ? 56 : 104)
-        #else
-        // A window has no action bar along the bottom — its verbs are in the
-        // toolbar — so the pill sits where Photos puts its own.
-        .padding(.bottom, 24)
-        .frame(maxWidth: 720)
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        #if os(macOS)
+        .help("\(label) (M)")
         #endif
-        .onAppear { isMuted = model.player?.isMuted ?? false }
+    }
+
+    /// "1 minute, 5 seconds", for VoiceOver, which reads "01:05" as digits.
+    private static func spoken(_ seconds: Double) -> String {
+        let whole = seconds.isFinite ? Int(max(seconds, 0)) : 0
+        return Duration.seconds(whole).formatted(.units(width: .wide))
     }
 }
 
-/// The scrubber.
-///
-/// Not a `Slider`. A slider reports its value on release, which meant dragging
-/// it was blind — you guessed where the funny bit was, let go, and looked. This
-/// seeks continuously as the finger moves, so the picture tracks the thumb and
-/// you can actually find the moment you're after.
-private struct Scrubber: View {
-    let model: VideoPlaybackModel
+/// What has played, as a plain rectangle from the track's start. The track's
+/// capsule clips it, so it is round where the track begins and flat where
+/// the playhead is. Animatable, so a skip glides it rather than jumping it.
+private struct TrackFill: Shape {
+    var fraction: Double
 
-    @State private var isDragging = false
-    private let trackHeight: CGFloat = 4
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
 
-    var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let fraction = VideoTiming.fraction(
-                forTime: model.position, duration: model.duration
-            )
-
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.3)).frame(height: trackHeight)
-                Capsule().fill(.white).frame(width: width * fraction, height: trackHeight)
-                Circle()
-                    .fill(.white)
-                    .frame(width: isDragging ? 18 : 12, height: isDragging ? 18 : 12)
-                    .offset(x: width * fraction - (isDragging ? 9 : 6))
-                    .shadow(radius: 2)
-            }
-            .frame(maxHeight: .infinity)
-            // A tall, invisible target: the track itself is four points and
-            // nobody can hit that.
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        if !isDragging {
-                            isDragging = true
-                            model.beginScrub()
-                        }
-                        let fraction = min(max(value.location.x / max(width, 1), 0), 1)
-                        model.scrub(
-                            to: VideoTiming.time(
-                                forFraction: fraction, duration: model.duration
-                            )
-                        )
-                    }
-                    .onEnded { _ in
-                        isDragging = false
-                        model.endScrub()
-                    }
-            )
-            .animation(.easeOut(duration: 0.15), value: isDragging)
-        }
-        .frame(height: 28)
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(
+            x: rect.minX, y: rect.minY, width: rect.width * fraction, height: rect.height
+        ))
     }
 }
 #endif
@@ -1925,6 +2121,95 @@ struct MacPlayerView: NSViewRepresentable {
                 guard layer.isReadyForDisplay else { return }
                 DispatchQueue.main.async { self?.onFirstFrame() }
             }
+        }
+    }
+}
+
+/// A Mac's playback keys, while a clip is on screen: Space or K plays and
+/// pauses, J and L jump ten seconds, ← and → five, comma and period step a
+/// frame, M mutes.
+///
+/// A key monitor rather than hidden buttons with shortcuts, because of the
+/// arrows. SwiftUI hands a focused text field the space bar, letters and
+/// punctuation before an unmodified shortcut sees them, but not the arrow
+/// keys: tried with a field focused, a plain ← shortcut fired and the caret
+/// never moved — so editing a caption in the Info inspector would have
+/// scrubbed the clip. Watching the window's keys ourselves, every key passes
+/// through untouched while text is being edited, and whenever ⌘, ⌃, ⌥ or ⇧
+/// is held (⌘← and ⌘→ go between videos).
+struct VideoKeys: NSViewRepresentable {
+    let model: VideoPlaybackModel
+    /// After every key this handles, so the bar shows what it did.
+    let onKey: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.view = view
+        context.coordinator.update(self)
+        context.coordinator.start()
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.update(self)
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var view: NSView?
+        private var keys: VideoKeys?
+        private var monitor: Any?
+
+        func update(_ keys: VideoKeys) { self.keys = keys }
+
+        func start() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                let handled = MainActor.assumeIsolated { self?.handle(event) ?? false }
+                return handled ? nil : event
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func handle(_ event: NSEvent) -> Bool {
+            guard let keys, let view, let window = view.window, event.window === window,
+                  !view.isHiddenOrHasHiddenAncestor,
+                  // Someone typing: a field's editor, or a text view, has it.
+                  !(window.firstResponder is NSText),
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            else { return false }
+            let model = keys.model
+            switch event.specialKey {
+            case .leftArrow?:
+                model.skip(by: -VideoTiming.arrowSkipInterval)
+            case .rightArrow?:
+                model.skip(by: VideoTiming.arrowSkipInterval)
+            default:
+                switch event.charactersIgnoringModifiers?.lowercased() {
+                // Held down, these would flicker on and off; once is meant.
+                case " ", "k":
+                    if !event.isARepeat { model.togglePlayPause() }
+                case "m":
+                    if !event.isARepeat { model.toggleMute() }
+                case "j": model.skip(by: -VideoTiming.skipInterval)
+                case "l": model.skip(by: VideoTiming.skipInterval)
+                case ",": model.step(frames: -1)
+                case ".": model.step(frames: 1)
+                default: return false
+                }
+            }
+            keys.onKey()
+            return true
         }
     }
 }

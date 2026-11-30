@@ -1801,6 +1801,26 @@ whole point of this product.
 Bursts render as a filmstrip above the action bar with a stack-count button,
 matching Synology's stack browser.
 
+### Video controls
+
+On iPhone, iPad and Mac, the playback controls are one dark glass capsule above
+the action bar. While idle it holds play/pause, a thin knobless track and mute.
+Dragging the track grows the capsule and shows the elapsed time, with hundredths,
+at the left and the total length at the right; the rest of the viewer chrome fades
+while you scrub. The drag is relative, so touching down doesn't jump the playhead.
+On iPhone and iPad, double-tapping either half of the video skips 10 seconds.
+
+On Mac the same bar takes clicks and drags: click the track to jump, drag to scrub.
+Space or K plays and pauses, J and L skip 10 seconds, the left and right arrows skip
+5 seconds, comma and period step a frame, and M mutes. Those keys are ignored while
+a text field is being edited, and ⌘← and ⌘→ still move between videos.
+
+On tvOS the clip plays full screen in `AVPlayerViewController` (`TVPlayerView`), so
+the Siri Remote works natively: click or Play/Pause, left and right to skip, swipe to
+scrub, and Menu hides the transport and then leaves. The bottom action bar is hidden
+for video, and its actions (Favorite, Info, Previous and Next Video, Add to Shared
+Space) appear as custom menu items in the transport bar.
+
 ### Information panel
 
 Modeled on Apple Photos, which is far richer than Synology's (theirs shows no

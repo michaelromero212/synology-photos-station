@@ -81,25 +81,51 @@ final class VideoTimingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(VideoTiming.scrubTolerance(duration: 0.1), 0.05)
     }
 
-    // MARK: - Timecode
+    // MARK: - Timecodes while scrubbing
 
-    func testTimecodeFormatsMinutesAndSeconds() {
-        XCTAssertEqual(VideoTiming.timecode(0, duration: 60), "0:00")
-        XCTAssertEqual(VideoTiming.timecode(7, duration: 60), "0:07")
-        XCTAssertEqual(VideoTiming.timecode(271, duration: 600), "4:31")
+    /// The pair Photos shows over the track: where you are, to the hundredth,
+    /// and how long the clip is.
+    func testPreciseTimecodeShowsHundredthsWithTwoDigitMinutes() {
+        XCTAssertEqual(VideoTiming.preciseTimecode(0, duration: 233), "00:00.00")
+        XCTAssertEqual(VideoTiming.preciseTimecode(10.39, duration: 233), "00:10.39")
+        XCTAssertEqual(VideoTiming.preciseTimecode(233.07, duration: 233.5), "03:53.07")
+        XCTAssertEqual(VideoTiming.preciseTimecode(599.5, duration: 900), "09:59.50")
     }
 
-    /// The hours field keys off the clip length, not the position, so the label
-    /// doesn't change width as it plays.
+    /// 10.39 is 1038.9999… hundredths in binary; truncating it would read
+    /// "00:10.38" for a playhead sitting at 10.39.
+    func testPreciseTimecodeDoesNotLoseAHundredthToFloatingPoint() {
+        XCTAssertEqual(VideoTiming.preciseTimecode(0.29, duration: 60), "00:00.29")
+        XCTAssertEqual(VideoTiming.preciseTimecode(1.13, duration: 60), "00:01.13")
+    }
+
+    func testLengthTimecodeShowsWholeSecondsWithTwoDigitMinutes() {
+        XCTAssertEqual(VideoTiming.lengthTimecode(7), "00:07")
+        XCTAssertEqual(VideoTiming.lengthTimecode(233), "03:53")
+        // Counted down: a clip of 3:53.9 doesn't reach 3:54.
+        XCTAssertEqual(VideoTiming.lengthTimecode(233.9), "03:53")
+    }
+
+    /// The hours field keys off the clip length, not the position, so the
+    /// label doesn't change width as the playhead moves.
     func testHoursFieldIsDecidedByTheClipNotThePosition() {
-        XCTAssertEqual(VideoTiming.timecode(5, duration: 4000), "0:00:05")
-        XCTAssertEqual(VideoTiming.timecode(5, duration: 100), "0:05")
+        XCTAssertEqual(VideoTiming.preciseTimecode(5.25, duration: 4000), "0:00:05.25")
+        XCTAssertEqual(VideoTiming.preciseTimecode(3729.5, duration: 4000), "1:02:09.50")
+        XCTAssertEqual(VideoTiming.preciseTimecode(5.25, duration: 100), "00:05.25")
+        XCTAssertEqual(VideoTiming.lengthTimecode(3729), "1:02:09")
+        XCTAssertEqual(VideoTiming.lengthTimecode(3599), "59:59")
     }
 
-    func testTimecodeSurvivesGarbage() {
-        XCTAssertEqual(VideoTiming.timecode(.nan, duration: 60), "0:00")
-        XCTAssertEqual(VideoTiming.timecode(-30, duration: 60), "0:00")
-        XCTAssertEqual(VideoTiming.timecode(.infinity, duration: .nan), "0:00")
+    /// A duration that hasn't arrived yet, or a position from a player in a
+    /// bad state, still reads as a time rather than as "nan".
+    func testTimecodesSurviveGarbage() {
+        XCTAssertEqual(VideoTiming.preciseTimecode(.nan, duration: 60), "00:00.00")
+        XCTAssertEqual(VideoTiming.preciseTimecode(-30, duration: 60), "00:00.00")
+        XCTAssertEqual(VideoTiming.preciseTimecode(.infinity, duration: .nan), "00:00.00")
+        XCTAssertEqual(VideoTiming.preciseTimecode(12, duration: 0), "00:12.00")
+        XCTAssertEqual(VideoTiming.lengthTimecode(0), "00:00")
+        XCTAssertEqual(VideoTiming.lengthTimecode(.nan), "00:00")
+        XCTAssertEqual(VideoTiming.lengthTimecode(-5), "00:00")
     }
 
     // MARK: - Frame rate

@@ -203,16 +203,24 @@ struct DeletedItemViewer: View {
     // MARK: - Chrome
 
     private var chrome: some View {
-        ZStack {
+        #if os(iOS)
+        let playback = current.flatMap {
+            $0.mediaType == .video ? preloader.existing($0.assetID) : nil
+        }
+        #endif
+        return ZStack {
             VStack(spacing: 0) {
                 topBar
                 Spacer(minLength: 0)
                 bottomBar
             }
             #if os(iOS)
-            if let current, current.mediaType == .video,
-               let player = preloader.existing(current.assetID) {
-                VideoControls(model: player)
+            // Only the bar while its track is held, as in the viewer.
+            .modifier(ChromeYieldsToScrubber(model: playback))
+            #endif
+            #if os(iOS)
+            if let playback {
+                VideoControls(model: playback)
             }
             #endif
         }

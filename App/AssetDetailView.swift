@@ -486,19 +486,22 @@ struct AssetDetailView: View {
         // froze the app on opening any video.
         .overlay {
             if showChrome && !isZoomed {
+                // The clip coming in, from the moment it starts to: the one
+                // it follows has ended, and its transport would sit on a
+                // replay button over a picture that is playing.
+                let playback = currentItem.mediaType == .video
+                    ? handoff.incoming ?? preloader.existing(currentItem.assetID)
+                    : nil
                 ZStack {
                     VStack(spacing: 0) {
                         topChrome
                         Spacer(minLength: 0)
                         bottomChrome
                     }
-                    // The clip coming in, from the moment it starts to: the
-                    // one it follows has ended, and its transport would sit
-                    // on a replay button over a picture that is playing.
-                    if currentItem.mediaType == .video,
-                       let player = handoff.incoming
-                        ?? preloader.existing(currentItem.assetID) {
-                        VideoControls(model: player)
+                    // Only the bar while its track is held, as in Photos.
+                    .modifier(ChromeYieldsToScrubber(model: playback))
+                    if let playback {
+                        VideoControls(model: playback)
                             .modifier(TransportYieldsToPhotos(focus: focus))
                             .transition(.opacity)
                     }
@@ -722,7 +725,12 @@ struct AssetDetailView: View {
                 isZoomed: .constant(false)
             )
         }
-        .safeAreaInset(edge: .bottom) { actionBar }
+        // A video's verbs live in the player's transport bar, so nothing here
+        // takes the remote's focus from it. Photos keep the bar.
+        .safeAreaInset(edge: .bottom) {
+            if displayedItem.mediaType != .video { actionBar }
+        }
+        .environment(\.tvTransportActions, displayedItem.mediaType == .video ? transportActions : nil)
         .sheet(isPresented: $showInfo) {
             InformationSheet(
                 model: cache.model(for: displayedItem, spaceID: space.id),
@@ -1293,13 +1301,12 @@ struct AssetDetailView: View {
                 .allowsHitTesting(showing)
                 .animation(.easeInOut(duration: 0.2), value: showing)
                 .background {
-                    // Space plays and pauses, as in every Mac player.
-                    Button("Play/Pause") {
-                        playback.togglePlayPause()
-                        pokeControls()
-                    }
-                    .keyboardShortcut(.space, modifiers: [])
-                    .hidden()
+                    // Space, K, J, L, the arrows, comma, period and M, as in
+                    // every Mac player. Only here, so only while a clip is on
+                    // screen; it reads no clicks.
+                    VideoKeys(model: playback, onKey: pokeControls)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
                 }
         }
     }
@@ -1520,9 +1527,9 @@ struct AssetDetailView: View {
     /// The date, then four round buttons across the width — screenshot one.
     private var bottomChrome: some View {
         VStack(alignment: .leading, spacing: 16) {
-            // A video puts its scrubber on this line instead — elapsed time,
-            // the bar, remaining, and mute all need the width, and the date
-            // stacked on top of them was exactly the collision it looked like.
+            // A video puts its playback bar on this line instead — play, the
+            // track and mute need the width, and the date stacked on top of
+            // them was exactly the collision it looked like.
             //
             // The row is reserved either way. Dropping it for videos let the
             // four buttons slide down thirty-odd points, so swiping from a
@@ -1740,6 +1747,28 @@ struct AssetDetailView: View {
             shareFiles = [original]
             showShare = true
         }
+    }
+    #endif
+
+    #if os(tvOS)
+    /// The action bar's verbs for a video, as the transport bar's menu items.
+    private var transportActions: TVTransportActions {
+        let model = cache.model(for: displayedItem, spaceID: space.id)
+        return TVTransportActions(
+            isFavorite: model.isFavorite,
+            toggleFavorite: { Task { await model.toggleFavorite(session.client) } },
+            showInfo: { showInfo = true },
+            previous: adjacentVideo(forward: false) == nil
+                ? nil : { goToAdjacentVideo(forward: false) },
+            next: adjacentVideo(forward: true) == nil
+                ? nil : { goToAdjacentVideo(forward: true) },
+            spaces: session.sharedSpaces.filter { $0.id != space.id }.map { target in
+                .init(name: target.name) {
+                    Task { await model.addTo(target, client: session.client) }
+                }
+            },
+            isAddedToSpace: !model.addedTo.isEmpty
+        )
     }
     #endif
 
