@@ -160,7 +160,19 @@ check "a file the NAS hasn't scored is a 404" "404" "$(code "$API/v1/spaces/$P2/
 
 echo "Status and the preview switch"
 S=$(curl -s "$API/v1/curation" -H "$A1")
-check "the NAS's progress is in the status" "shadow:12:False" "$(echo "$S" | jq '["nas"]["state"]'):$(echo "$S" | jq '["nas"]["analyzed"]'):$(echo "$S" | jq '["nas"]["preview"]')"
+check "the NAS's progress is in the status" "shadow:12:12:False" "$(echo "$S" | jq '["nas"]["state"]'):$(echo "$S" | jq '["nas"]["analyzed"]'):$(echo "$S" | jq '["nas"]["total"]'):$(echo "$S" | jq '["nas"]["preview"]')"
+# A second copy of an ordinary photo, as `import --keep-copies` brings in a
+# file the library holds twice: an item of its own with the same content. It
+# counts in the total, so it counts as analyzed too, or the NAS's line sits
+# short of the total forever.
+COPY=$(q "WITH c AS (
+  INSERT INTO assets (sha256, byte_size, media_type, mime, blob_ext, width, height, local_captured_at, derived_at)
+  SELECT sha256, byte_size, media_type, mime, blob_ext, width, height, local_captured_at, derived_at
+  FROM assets WHERE width = 351 RETURNING id)
+  INSERT INTO space_assets (space_id, asset_id, uploaded_by_user_id) SELECT '$P1', id, '$U1' FROM c RETURNING asset_id")
+S=$(curl -s "$API/v1/curation" -H "$A1")
+check "a kept copy counts as analyzed, like its total" "13:13:13" "$(echo "$S" | jq '["nas"]["analyzed"]'):$(echo "$S" | jq '["nas"]["total"]'):$(echo "$S" | jq '["total"]')"
+q "DELETE FROM space_assets WHERE asset_id = '$COPY'; DELETE FROM assets WHERE id = '$COPY'" >/dev/null
 check "nobody else sees a NAS section" "None" "$(curl -s "$API/v1/curation" -H "$A2" | jq '.get("nas")')"
 curl -s -X PUT "$API/v1/curation/settings" -H "$A2" -H 'Content-Type: application/json' -d '{"nasPreview":true}' >/dev/null
 check "someone the NAS doesn't analyze can't preview" "f" "$(q "SELECT nas_preview FROM users WHERE id = '$U2'")"

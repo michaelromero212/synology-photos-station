@@ -141,48 +141,56 @@ struct CurationController: RouteCollection {
     }
 
     /// Settings, and how far the analysis of the caller's own library has got.
+    ///
+    /// Every count is of items, as the grid shows them: a file the library
+    /// holds twice (`import --keep-copies`) is two items, and both count as
+    /// analyzed once its content is. The devices' count, the NAS's and the
+    /// total come from one query, so neither can count differently from the
+    /// total it's shown against. The NAS's once counted each file once, so a
+    /// library with kept copies sat short of its total forever, looking stuck.
     @Sendable
     func status(req: Request) async throws -> CurationStatus {
         let device = try req.auth.require(AuthenticatedDevice.self)
-        struct Counts: Decodable { let analyzed: Int; let total: Int }
+        struct Counts: Decodable { let analyzed: Int; let nasAnalyzed: Int; let total: Int }
         let counts = try await req.sql.raw("""
-            SELECT count(o.sha256)::int AS analyzed, count(*)::int AS total
+            SELECT count(o.sha256)::int AS analyzed, count(n.sha256)::int AS "nasAnalyzed",
+                   count(*)::int AS total
             FROM spaces s
             JOIN space_members m ON m.space_id = s.id AND m.user_id = \(bind: device.userID)
             JOIN space_assets sa ON sa.space_id = s.id AND sa.deleted_at IS NULL
             JOIN assets a ON a.id = sa.asset_id
             LEFT JOIN media_observations o
                    ON o.user_id = \(bind: device.userID) AND o.sha256 = a.sha256
+            LEFT JOIN nas_observations n
+                   ON n.user_id = \(bind: device.userID) AND n.sha256 = a.sha256
             WHERE s.kind = 'personal'
               AND a.derived_at IS NOT NULL
               AND \(unsafeRaw: TimelineController.visible)
             """).first(decoding: Counts.self)
+        let total = counts?.total ?? 0
         return CurationStatus(
             settings: try await settings(userID: device.userID, on: req.sql),
             analyzed: counts?.analyzed ?? 0,
-            total: counts?.total ?? 0,
-            nas: try await nasStatus(userID: device.userID, total: counts?.total ?? 0, on: req.sql)
+            total: total,
+            nas: try await nasStatus(
+                userID: device.userID, analyzed: counts?.nasAnalyzed ?? 0, total: total, on: req.sql
+            )
         )
     }
 
     /// For someone the NAS analyzes: how far it's got, and whether they're
     /// previewing the page it would make. Nil for everyone else.
-    private func nasStatus(userID: UUID, total: Int, on sql: any SQLDatabase) async throws -> NASAnalysisStatus? {
-        struct Row: Decodable { let state: String; let preview: Bool; let people: Bool; let analyzed: Int }
+    private func nasStatus(
+        userID: UUID, analyzed: Int, total: Int, on sql: any SQLDatabase
+    ) async throws -> NASAnalysisStatus? {
+        struct Row: Decodable { let state: String; let preview: Bool; let people: Bool }
         guard let row = try await sql.raw("""
-            SELECT u.nas_analysis AS state, u.nas_preview AS preview, u.people_enabled AS people,
-                   (SELECT count(DISTINCT o.sha256)::int
-                    FROM spaces s
-                    JOIN space_members m ON m.space_id = s.id AND m.user_id = u.id
-                    JOIN space_assets sa ON sa.space_id = s.id AND sa.deleted_at IS NULL
-                    JOIN assets a ON a.id = sa.asset_id
-                    JOIN nas_observations o ON o.user_id = u.id AND o.sha256 = a.sha256
-                    WHERE s.kind = 'personal' AND \(unsafeRaw: TimelineController.visible)) AS analyzed
-            FROM users u WHERE u.id = \(bind: userID)
+            SELECT nas_analysis AS state, nas_preview AS preview, people_enabled AS people
+            FROM users WHERE id = \(bind: userID)
             """).first(decoding: Row.self), row.state != "off"
         else { return nil }
         return NASAnalysisStatus(
-            state: row.state, analyzed: row.analyzed, total: total, preview: row.preview, people: row.people
+            state: row.state, analyzed: analyzed, total: total, preview: row.preview, people: row.people
         )
     }
 
