@@ -43,6 +43,20 @@ final class CollectionsStore {
     /// Holds the covers still while the page is on screen. See `take`.
     @ObservationIgnored private var hold: CoverHold<CollectionsResponse>!
 
+    /// Everyone the People page lists, where the page's row has only the
+    /// first twenty: asked for behind each answer with a People row, and kept
+    /// on disk with the page, so the People page opens with all of them. It
+    /// opened with the row's twenty and added everyone else a second or two
+    /// later, when its own request came back (his report on the Mac,
+    /// 2026-12-01). See `askEveryone`.
+    private(set) var everyone: [PersonSummary]?
+    /// When the request behind `everyone` went out, so an older answer never
+    /// replaces a newer one: this store and the People page both ask.
+    @ObservationIgnored private var everyoneAsked: Date?
+    @ObservationIgnored private var askingEveryone = false
+    /// Fetching the faces new to `everyone`. See `took(everyone:askedAt:)`.
+    @ObservationIgnored private var warmingFaces: Task<Void, Never>?
+
     /// Starts from the page this device saw last, so the trips and occasions
     /// are there the moment the tab is, even with the NAS busy or out of reach.
     /// See `AlbumsSnapshotStore`. `isStale` still says yes, because nothing has
@@ -55,6 +69,7 @@ final class CollectionsStore {
             page = saved
             hasLoaded = true
         }
+        everyone = AlbumsSnapshotStore.loadPeople(spaceID: spaceID)
         hold = CoverHold(edits: session.editRevision) { [weak self] answer in
             self?.draw(answer)
         }
@@ -160,6 +175,82 @@ final class CollectionsStore {
         fetchedCursor = cursor
         fetchedRevision = revision
         take(fresh, edits: edits, explicit: explicit)
+        askEveryone(row: fresh.people ?? [], explicit: explicit)
+    }
+
+    // MARK: Everyone
+
+    /// Asks the NAS for everyone on the People page, behind an answer whose
+    /// People row is `row`: when nothing is held, when what's held no longer
+    /// starts with the row (someone named, or a new face), when the page was
+    /// pulled down, or when it's over a minute old. Not on every answer: a
+    /// backup landing while the page is up asks for the page again and
+    /// again, and this list is the heavier request on a J4125.
+    private func askEveryone(row: [PersonSummary], explicit: Bool) {
+        guard !row.isEmpty, !askingEveryone else { return }
+        if !explicit, let everyoneAsked, Date().timeIntervalSince(everyoneAsked) < 60,
+           Self.list(everyone, startsWith: row) {
+            return
+        }
+        guard let client = session?.client else { return }
+        askingEveryone = true
+        let spaceID = spaceID
+        let asked = Date()
+        Task {
+            defer { askingEveryone = false }
+            guard let list = try? await client.people(spaceID: spaceID) else { return }
+            took(everyone: list, askedAt: asked)
+        }
+    }
+
+    /// The NAS's whole list, from this store or from the People page itself,
+    /// so the page opens with it next time. Faces new to it are fetched now,
+    /// one at a time, so they're there when the page is.
+    func took(everyone list: [PersonSummary], askedAt asked: Date) {
+        if let everyoneAsked, everyoneAsked > asked { return }
+        everyoneAsked = asked
+        guard list != everyone else { return }
+        let before = everyone
+        everyone = list
+        let spaceID = spaceID
+        Task.detached(priority: .utility) {
+            AlbumsSnapshotStore.savePeople(list, spaceID: spaceID)
+        }
+
+        // The faces the People page draws first: its cards, and the few on
+        // its More People row. Only those whose face is new since the list
+        // before, so a list that didn't change fetches nothing.
+        let held = Dictionary(
+            (before ?? []).map { ($0.id, $0.face) }, uniquingKeysWith: { first, _ in first }
+        )
+        let cards = list.filter { $0.place != .more && held[$0.id] != $0.face }
+        let more = list.filter { $0.place == .more }.prefix(4).filter { held[$0.id] != $0.face }
+        guard !cards.isEmpty || !more.isEmpty, let session else { return }
+        warmingFaces?.cancel()
+        warmingFaces = Task {
+            let pixels = FaceCircle.pixels(for: PersonTile.smallestSide, session: session)
+            for person in cards where !Task.isCancelled {
+                await FaceCircle.fetch(
+                    session: session, spaceID: spaceID, source: .person(person), pixels: pixels
+                )
+            }
+            for person in more where !Task.isCancelled {
+                await FaceCircle.fetch(session: session, spaceID: spaceID, source: .person(person))
+            }
+        }
+    }
+
+    /// Whether `list` starts with `row`, the Albums page's People row, as the
+    /// NAS sent it: the same people in the same order, named and pictured the
+    /// same. The row is the list's first twenty, More People left out.
+    private static func list(_ list: [PersonSummary]?, startsWith row: [PersonSummary]) -> Bool {
+        guard let list else { return false }
+        let listed = list.filter { $0.place != .more }
+        guard listed.count >= row.count else { return false }
+        return zip(row, listed).allSatisfy { shown, held in
+            shown.id == held.id && shown.name == held.name && shown.face == held.face
+                && shown.maybe == held.maybe
+        }
     }
 
     /// Puts an answer on the page, or holds it until the page is left.

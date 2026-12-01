@@ -408,11 +408,16 @@ struct PeopleListView: View {
     }
     #endif
 
+    /// Asks for everyone again as the page opens, and hands the answer to the
+    /// Albums page's store, so the next visit opens with it.
     private func load() async {
+        let asked = Date()
         guard let client = session.client,
               let everyone = try? await client.people(spaceID: space.id)
         else { return }
-        people = onlyMore ? everyone.filter { $0.place == .more } : everyone
+        session.collectionsStore(for: space.id).took(everyone: everyone, askedAt: asked)
+        let shown = onlyMore ? everyone.filter { $0.place == .more } : everyone
+        if shown != people { people = shown }
     }
 }
 

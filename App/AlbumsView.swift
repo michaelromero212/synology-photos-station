@@ -724,7 +724,7 @@ struct AlbumsView: View {
                     if let space, let collections, let found {
                         memories(found, space: space, store: collections, layout: layout)
                         pinned(found, space: space, store: collections, layout: layout)
-                        people(found, space: space, layout: layout)
+                        people(found, space: space, store: collections, layout: layout)
                     }
                     albums(store, layout: layout)
                     shared(store, layout: layout)
@@ -871,16 +871,23 @@ struct AlbumsView: View {
     /// of faces. A library the NAS analyzes always has the section, saying
     /// what will be there until someone is; any other library, and a server
     /// that predates People, has none.
+    ///
+    /// The row has the first twenty; the page behind the title opens with
+    /// everyone, held ahead (`CollectionsStore.everyone`), and with the row
+    /// only until that has come once.
     @ViewBuilder
     private func people(
-        _ found: CollectionsResponse, space: SpaceDTO, layout: CollectionsLayout
+        _ found: CollectionsResponse, space: SpaceDTO, store: CollectionsStore,
+        layout: CollectionsLayout
     ) -> some View {
         if let people = found.people {
             let side = layout.side(.small)
             section(
                 "people", "People",
                 destination: people.isEmpty ? nil : {
-                    AnyView(PeopleListView(session: session, space: space, initial: people))
+                    AnyView(PeopleListView(
+                        session: session, space: space, initial: store.everyone ?? people
+                    ))
                 },
                 layout: layout
             ) {

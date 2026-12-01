@@ -59,6 +59,18 @@ public enum AlbumsSnapshotStore {
         save(page, to: "collections-\(spaceID).json")
     }
 
+    // MARK: - People
+
+    /// Everyone the People page lists, so it opens with all of them on a
+    /// fresh launch too. See `CollectionsStore.everyone`.
+    public static func loadPeople(spaceID: UUID) -> [PersonSummary]? {
+        load([PersonSummary].self, from: "people-\(spaceID).json")
+    }
+
+    public static func savePeople(_ people: [PersonSummary], spaceID: UUID) {
+        save(people, to: "people-\(spaceID).json")
+    }
+
     // MARK: - Media types
 
     /// Just the media types, for the Mac's sidebar, which draws them as the
