@@ -22,7 +22,8 @@ extension ShareAssetsResponse: @retroactive Content {}
 /// A date change does move the *file*, though, because the library layout puts
 /// the date in the path: a photo re-dated into August belongs in `2026/08`, and
 /// leaving it in `2026/07` would make File Station and the app disagree about
-/// the same photo. That relocation is the part a NAS owner will go and check.
+/// the same photo. That relocation is the part a NAS owner will go and check,
+/// so every person's File Station copy moves too (`BrowseTreeWorker.refile`).
 struct MediaEditController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
         let protected = routes
@@ -401,6 +402,15 @@ struct MediaEditController: RouteCollection {
                 UPDATE assets SET storage_path = \(bind: landed)
                 WHERE storage_path = \(bind: move.from)
                 """).run()
+        }
+
+        // Every person's File Station copy follows it to the new month too,
+        // in the background so the app isn't kept waiting on a library's
+        // worth of renames. After the moves above: a photo's only file can
+        // be a copy in someone's home, and it moves with `storage_path`.
+        if updated > 0, let browse = req.application.storage[BrowseTreeWorkerKey.self] {
+            let assetIDs = input.items.map(\.assetID)
+            Task { await browse.refile(assets: assetIDs) }
         }
 
         return MediaEditResponse(updated: updated, relocated: relocated)

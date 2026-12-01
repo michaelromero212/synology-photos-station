@@ -29,14 +29,13 @@ import Darwin
 /// corrupting the canonical blob every other member is reading.
 enum BrowseTree {
 
-    /// Where a newly committed file should live, or nil when the library
-    /// layout can't place it — no DSM account linked, or the layout disabled.
+    /// Where the tree goes, and whether there is one.
     ///
-    /// Called at commit time, so the date comes from what the client sent
-    /// rather than from EXIF, which is only read later during derivation. The
-    /// two agree for anything a phone uploads; a file whose EXIF later disputes
-    /// the folder stays where it was put, because moving a file after the fact
-    /// is worse than a month being off by one.
+    /// A copy is filed under its photo's date once derivation has read it
+    /// (`BrowseTreeWorker.placeMissing`), and follows that date afterward: a
+    /// photo re-dated into another month, in the app or by a backfill, moves
+    /// to that month's folder in every home it's in (`BrowseTreeWorker.refile`),
+    /// so File Station and the app never disagree about when it was taken.
     struct Configuration {
         /// Where DSM keeps user home directories.
         var homesRoot: String
@@ -141,14 +140,7 @@ enum BrowseTree {
     ) -> [(path: String, recipient: Recipient)] {
         guard configuration.enabled else { return [] }
 
-        let stamp = placement.capturedAt ?? Date()
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyy"
-        let year = formatter.string(from: stamp)
-        formatter.dateFormat = "MM"
-        let month = formatter.string(from: stamp)
+        let (year, month) = monthFolder(for: placement.capturedAt ?? Date())
         let file = fileName(for: placement)
 
         // An album shared with people gets no folder. Its photos are copies of
@@ -171,6 +163,57 @@ enum BrowseTree {
             parts.append(contentsOf: [year, month, file])
             return (parts.joined(separator: "/"), recipient)
         }
+    }
+
+    private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        return calendar
+    }()
+
+    /// The `YYYY` and `MM` folders a photo's date files it under, read in UTC
+    /// because the date is carried that way (see `Placement.capturedAt`).
+    static func monthFolder(for date: Date) -> (year: String, month: String) {
+        let parts = utc.dateComponents([.year, .month], from: date)
+        return (String(format: "%04d", parts.year ?? 0), String(format: "%02d", parts.month ?? 0))
+    }
+
+    /// Where a File Station copy belongs now that its photo's date says
+    /// another month, with the `Photos` folder it is under; nil when it's in
+    /// the right month already, or isn't a copy this layout filed by month.
+    ///
+    /// Only `<homes>/<user>/Photos/Personal/YYYY/MM/<file>` and
+    /// `<homes>/<user>/Photos/Shared/<library>/YYYY/MM/<file>` move. A
+    /// personal copy still loose under `Photos` waits for `relocatePersonal`
+    /// to put it under `Personal` first, and anything anywhere else is
+    /// somewhere a person put it, so it stays exactly where it is.
+    static func refiledPath(
+        for path: String, capturedAt: Date, homesRoot: String
+    ) -> (path: String, photos: String)? {
+        let homes = homesRoot.hasSuffix("/") ? homesRoot : homesRoot + "/"
+        guard path.hasPrefix(homes) else { return nil }
+        let parts = path.dropFirst(homes.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let filed: Bool
+        switch parts.count {
+        case 6: filed = parts[1] == "Photos" && parts[2] == "Personal"
+        case 7: filed = parts[1] == "Photos" && parts[2] == "Shared" && !parts[3].isEmpty
+        default: filed = false
+        }
+        guard filed, !parts[0].isEmpty, let file = parts.last, !file.isEmpty else { return nil }
+
+        let year = parts[parts.count - 3], month = parts[parts.count - 2]
+        let digits = { (text: String) in text.allSatisfy { $0.isASCII && $0.isNumber } }
+        guard year.count == 4, digits(year),
+              month.count == 2, digits(month), let number = Int(month), (1...12).contains(number)
+        else { return nil }
+
+        let wanted = monthFolder(for: capturedAt)
+        guard year != wanted.year || month != wanted.month else { return nil }
+        var moved = parts
+        moved[parts.count - 3] = wanted.year
+        moved[parts.count - 2] = wanted.month
+        return (homes + moved.joined(separator: "/"), "\(homes)\(parts[0])/Photos")
     }
 
     // MARK: - Linking
@@ -301,6 +344,11 @@ actor BrowseTreeWorker {
     /// Empty copies `refillHollow` couldn't refill, left until the server
     /// restarts so one failure doesn't repeat every sweep.
     private var unrefillable: Set<UUID> = []
+    /// How far `refileRedated` has got through `browse_entries`, by id.
+    private var redateCursor: UUID?
+    /// Copies `refile` couldn't move to their new month, left where they are
+    /// until the server restarts, as `unmovable` is.
+    private var unrefileable: Set<UUID> = []
 
     init(app: Application, configuration: BrowseTree.Configuration) {
         self.app = app
@@ -363,6 +411,7 @@ actor BrowseTreeWorker {
         let sql = app.sql
         await relocatePersonal(on: sql)
         await relocateRenamed(on: sql)
+        await refileRedated(on: sql)
         if await linkingWorks() {
             await refillHollow(on: sql)
             await placeMissing(on: sql)
@@ -699,6 +748,175 @@ actor BrowseTreeWorker {
             }
         } catch {
             app.logger.error("browse tree rename failed: \(String(reflecting: error))")
+        }
+    }
+
+    // MARK: - Re-dated photos
+
+    /// A File Station copy, and the date its photo has now: the `capturedAt`
+    /// that `placeMissing` files by.
+    struct DatedCopy: Decodable, Sendable {
+        let id: UUID
+        let path: String
+        let sha256: String
+        let byteSize: Int64
+        let capturedAt: Date?
+        /// False for a removed photo's copy, which `removeStale` takes away,
+        /// and for a photo's only file: after a rebuild that can be a
+        /// member's copy (`RebuildCommand`), and it moves with `storage_path`
+        /// (`MediaEditController.relocationTarget`), not here.
+        let movable: Bool
+    }
+
+    /// Selects `DatedCopy` from `browse_entries be` joined to `space_assets sa`
+    /// and `assets a`. What can't move is marked rather than left out, so a
+    /// sweep of the walk reads 500 rows however many it has to step over.
+    private static let datedCopies = """
+        SELECT be.id, be.path, a.sha256, a.byte_size AS "byteSize",
+               (a.captured_at
+                  + COALESCE(a.captured_tz_off, a.tz_off_fallback, 0) * interval '1 second')
+                  AT TIME ZONE 'UTC' AS "capturedAt",
+               (sa.deleted_at IS NULL AND be.path IS DISTINCT FROM a.storage_path) AS "movable"
+        FROM browse_entries be
+        JOIN space_assets sa ON sa.id = be.space_asset_id
+        JOIN assets a ON a.id = sa.asset_id
+        """
+
+    /// The File Station copies of these photos, in every library and home.
+    static func copies(ofAssets assetIDs: [UUID], on sql: any SQLDatabase) async throws -> [DatedCopy] {
+        guard !assetIDs.isEmpty else { return [] }
+        return try await sql.raw("""
+            \(unsafeRaw: datedCopies) WHERE sa.asset_id = ANY(\(bind: assetIDs)::uuid[])
+            """).all(decoding: DatedCopy.self)
+    }
+
+    /// Walks every File Station copy, 500 a sweep and then round again, and
+    /// moves any whose photo's date now says another month.
+    ///
+    /// A date edited in the app is refiled straight away (`refile(assets:)`);
+    /// this catches every other way a date changes, such as a backfill, the
+    /// `redate` command, or a fix run by hand, and an edit whose refile the
+    /// server restarted in the middle of. It reads 500 rows by id, so it
+    /// costs the same each sweep however big the library is.
+    private func refileRedated(on sql: any SQLDatabase) async {
+        do {
+            let rows = try await sql.raw("""
+                \(unsafeRaw: Self.datedCopies) WHERE be.id > \(bind: redateCursor ?? Self.beforeEveryID)
+                ORDER BY be.id
+                LIMIT 500
+                """).all(decoding: DatedCopy.self)
+            redateCursor = rows.count < 500 ? nil : rows.last?.id
+            await refile(rows.filter { !unrefileable.contains($0.id) }, on: sql)
+        } catch {
+            app.logger.error("browse tree refile walk failed: \(String(reflecting: error))")
+        }
+    }
+
+    /// Refiles these photos' copies now, rather than when the walk next gets
+    /// to them: called once a date edited in the app is committed.
+    func refile(assets assetIDs: [UUID]) async {
+        guard configuration.enabled, !assetIDs.isEmpty else { return }
+        do {
+            let rows = try await Self.copies(ofAssets: assetIDs, on: app.sql)
+            await refile(rows.filter { !unrefileable.contains($0.id) }, on: app.sql)
+        } catch {
+            app.logger.error("browse tree refile failed: \(String(reflecting: error))")
+        }
+    }
+
+    private func refile(_ copies: [DatedCopy], on sql: any SQLDatabase) async {
+        let (moved, failed) = await Self.refile(
+            copies, configuration: configuration, on: sql, logger: app.logger
+        )
+        unrefileable.formUnion(failed)
+        if moved > 0 {
+            app.logger.info("browse tree: moved \(moved) copies to their photo's new month")
+        }
+    }
+
+    /// Moves each copy whose photo's date now belongs to another month into
+    /// that month's folder, then its row: the order `relocatePersonal` uses,
+    /// so a move whose row didn't get written is finished next time. A name
+    /// already taken there by a different photo gets the hash suffix, as a
+    /// new copy would. Folders a move empties go, as when a library is
+    /// renamed. Returns how many files moved and the copies it couldn't move.
+    ///
+    /// Static so the `redate` command, which runs without the worker, files
+    /// its photos the same way.
+    static func refile(
+        _ copies: [DatedCopy], configuration: BrowseTree.Configuration,
+        on sql: any SQLDatabase, logger: Logger
+    ) async -> (moved: Int, failed: [UUID]) {
+        guard configuration.enabled else { return (0, []) }
+        let manager = FileManager.default
+        var moved = 0
+        var failed: [UUID] = []
+        // Each folder a copy left, with the `Photos` folder it is under.
+        var emptied: [String: String] = [:]
+        for copy in copies {
+            guard copy.movable, let date = copy.capturedAt,
+                  let refiled = BrowseTree.refiledPath(
+                      for: copy.path, capturedAt: date, homesRoot: configuration.homesRoot
+                  )
+            else { continue }
+            do {
+                var landed: String
+                if manager.fileExists(atPath: copy.path) {
+                    landed = deduplicated(refiled.path, sha256: copy.sha256)
+                    do {
+                        try manager.createDirectory(
+                            atPath: (landed as NSString).deletingLastPathComponent,
+                            withIntermediateDirectories: true
+                        )
+                        try manager.moveItem(atPath: copy.path, toPath: landed)
+                        moved += 1
+                        emptied[(copy.path as NSString).deletingLastPathComponent] = refiled.photos
+                    } catch where !manager.fileExists(atPath: copy.path) {
+                        // Moved in the meantime: an edit's refile and the walk
+                        // can reach the same copy at once. Not a failure, so
+                        // it isn't set aside; its row goes where the move put it.
+                        guard let found = movedEarlier(copy, to: refiled.path) else { continue }
+                        landed = found
+                    }
+                } else if let found = movedEarlier(copy, to: refiled.path) {
+                    landed = found
+                } else if !manager.fileExists(atPath: refiled.path) {
+                    // Deleted by its person. The row follows the month, and
+                    // the copy stays deleted, as `refillHollow` leaves it.
+                    landed = refiled.path
+                } else {
+                    // A different photo has the name there, and this one's
+                    // copy is nowhere to be found: nothing to point the row at.
+                    continue
+                }
+                try await sql.raw("""
+                    UPDATE browse_entries SET path = \(bind: landed)
+                    WHERE id = \(bind: copy.id) AND path = \(bind: copy.path)
+                    """).run()
+            } catch {
+                failed.append(copy.id)
+                logger.warning("browse tree: could not move \(copy.path) to its new month: \(error)")
+            }
+        }
+        // Deepest first, so a month goes before its year.
+        for (folder, photos) in emptied.sorted(by: { $0.key.count > $1.key.count }) {
+            removeEmptied(folder, under: photos)
+        }
+        return (moved, failed)
+    }
+
+    /// Where an earlier move put this copy, if its row never heard: at the
+    /// new path, or at the hash-suffixed one when the name was taken. Only a
+    /// file of the photo's size counts, so a different photo with the same
+    /// name is never taken for this one.
+    private static func movedEarlier(_ copy: DatedCopy, to path: String) -> String? {
+        let base = (path as NSString).deletingPathExtension
+        let ext = (path as NSString).pathExtension
+        let suffix = copy.sha256.prefix(6)
+        let suffixed = ext.isEmpty ? "\(base)-\(suffix)" : "\(base)-\(suffix).\(ext)"
+        return [path, suffixed].first { candidate in
+            let size = (try? FileManager.default.attributesOfItem(atPath: candidate))?[.size] as? NSNumber
+            return size?.int64Value == copy.byteSize
         }
     }
 

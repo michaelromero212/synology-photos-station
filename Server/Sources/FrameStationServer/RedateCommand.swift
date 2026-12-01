@@ -10,8 +10,9 @@ import Vapor
 /// was set in Synology. The rows are the ones `compare-dates` compares
 /// (`CompareDatesCommand.held`), and each takes Synology's time in the
 /// household's zone, as the import gives it (`ImportDating.synology`). Files
-/// are never touched; one in the library layout moves to its new month's
-/// folder, as a time edited in the app does.
+/// are never touched; one in the library layout, and each person's File
+/// Station copy, moves to its new month's folder, as for a time edited in the
+/// app.
 ///
 /// A date is the row's, so a row another library shows too changes there as
 /// well: it's left alone without `--with-other-libraries`. So is a row two of
@@ -150,6 +151,7 @@ struct RedateCommand: AsyncCommand {
         }
 
         var changed = 0, moved = 0
+        var redated: [UUID] = []
         for start in stride(from: 0, to: changes.count, by: 100) {
             let batch = changes[start..<min(start + 100, changes.count)]
             let done: [(Change, ImportDating)] = try await app.withPinnedConnection { sql in
@@ -194,6 +196,7 @@ struct RedateCommand: AsyncCommand {
                 }
             }
             changed += done.count
+            redated += done.map(\.0.assetID)
             // After the commit, as `MediaEditController` moves a re-timed file.
             for (change, dating) in done {
                 guard let from = change.storagePath,
@@ -207,6 +210,21 @@ struct RedateCommand: AsyncCommand {
             }
         }
         console.info("Put \(changed) rows at Synology's time; \(moved) files moved to their month's folder.")
+
+        // And each person's File Station copy, as for a time edited in the
+        // app. The server's own walk would get there too, in time.
+        let browse = BrowseTree.Configuration.fromEnvironment()
+        guard browse.enabled, !redated.isEmpty else { return }
+        var refiled = 0
+        for start in stride(from: 0, to: redated.count, by: 500) {
+            let copies = try await BrowseTreeWorker.copies(
+                ofAssets: Array(redated[start..<min(start + 500, redated.count)]), on: app.sql
+            )
+            refiled += await BrowseTreeWorker.refile(
+                copies, configuration: browse, on: app.sql, logger: app.logger
+            ).moved
+        }
+        console.info("\(refiled) File Station copies moved to their month's folder.")
     }
 
     private func describe(_ change: Change, under root: String) -> String {
