@@ -192,14 +192,18 @@ struct MediaEditController: RouteCollection {
         let placementID = try await req.withPinnedConnection { sql -> UUID in
             try await sql.raw("BEGIN").run()
             do {
+                // Under the name it has where it came from: in Info, and for
+                // its File Station copy in every member's home.
                 guard let placement = try await sql.raw("""
                     INSERT INTO space_assets
-                        (space_id, asset_id, uploaded_by_user_id, source_device_id)
+                        (space_id, asset_id, uploaded_by_user_id, source_device_id, filename)
                     VALUES
                         (\(bind: destinationID), \(bind: targetAssetID),
-                         \(bind: device.userID), \(bind: device.deviceID))
+                         \(bind: device.userID), \(bind: device.deviceID),
+                         \(PlacementName.from(asset: assetID, seenBy: device.userID, preferring: sourceID)))
                     ON CONFLICT (space_id, asset_id)
-                    DO UPDATE SET deleted_at = NULL
+                    DO UPDATE SET deleted_at = NULL,
+                                  filename = COALESCE(space_assets.filename, EXCLUDED.filename)
                     RETURNING id
                     """).first(decoding: IDRow.self) else {
                     throw Abort(.internalServerError, reason: "Could not place asset in space.")

@@ -754,14 +754,19 @@ struct UploadController: RouteCollection {
             do {
                 let existing = alreadyPlaced
 
+                // Under the name it has where the person can already see it,
+                // in Info and for its File Station copy (`PlacementName`).
                 guard let placement = try await sql.raw("""
                     INSERT INTO space_assets
-                        (space_id, asset_id, uploaded_by_user_id, source_device_id, source_local_id)
+                        (space_id, asset_id, uploaded_by_user_id, source_device_id, source_local_id,
+                         filename)
                     VALUES
                         (\(bind: spaceID), \(bind: targetAssetID), \(bind: device.userID),
-                         \(bind: device.deviceID), \(bind: sourceLocalID))
+                         \(bind: device.deviceID), \(bind: sourceLocalID),
+                         \(PlacementName.from(asset: assetID, seenBy: device.userID, preferring: nil)))
                     ON CONFLICT (space_id, asset_id)
-                    DO UPDATE SET deleted_at = NULL
+                    DO UPDATE SET deleted_at = NULL,
+                                  filename = COALESCE(space_assets.filename, EXCLUDED.filename)
                     RETURNING id
                     """).first(decoding: IDRow.self) else {
                     throw Abort(.internalServerError, reason: "Could not place asset in space.")
