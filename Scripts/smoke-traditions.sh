@@ -295,22 +295,30 @@ check "and its cover is a photo, from the year with photos" "photo 2015-02-09" \
 echo "The year with the best photo leads its card"
 # March 3 in 2012, 2013 and 2014, before the library's baseline, every photo
 # drawn. The turn lands on 2013. His "Birthday on September 20" was led by a
-# concert stage seen through haze while other years had his family in them
-# (2026-12-01): what's in the photos decides, and the turn only between
-# equals.
+# concert stage seen through haze while the same day had a sharp photo of two
+# people he'd named (2026-12-01): who's in the photos decides, and the turn
+# only between equals.
 photos 2012-03-03 4; photos 2013-03-03 4; photos 2014-03-03 4
 q "UPDATE assets SET derived_at = now() WHERE sha256 LIKE 'TRAD%'
      AND local_captured_at::date IN ('2012-03-03', '2013-03-03', '2014-03-03')" >/dev/null
 lead(){ T field date:03-03 coverAssetIDs | python3 -c "import sys, ast; print(ast.literal_eval(sys.stdin.read().strip())[0].lower())"; }
 day_of(){ q "SELECT local_captured_at::date FROM assets WHERE id = '$1'"; }
-# face <photo> <YuNet's confidence> <pixels>: a face the NAS found in it.
+# face <photo> <YuNet's confidence> <pixels> [center x] [center y]: a face the
+# NAS found in it, in the middle unless it says where.
 face(){ q "INSERT INTO nas_analysis (user_id, sha256, analyzer_version, models, status, frames, face_count)
     SELECT '$USER_ID', sha256, 1, 'smoke', 'done', 1, 1 FROM assets WHERE id = '$1'
     ON CONFLICT DO NOTHING;
   INSERT INTO nas_faces (user_id, sha256, ordinal, box, landmarks, score, size_px, sharpness)
     SELECT '$USER_ID', a.sha256, (SELECT count(*) FROM nas_faces f WHERE f.sha256 = a.sha256),
-           '{0.4,0.3,0.2,0.2}', '{0.45,0.35,0.55,0.35,0.5,0.4,0.46,0.45,0.54,0.45}', $2, $3, 50
+           ARRAY[${4:-0.5} - 0.05, ${5:-0.5} - 0.05, 0.1, 0.1]::real[],
+           '{0.45,0.35,0.55,0.35,0.5,0.4,0.46,0.45,0.54,0.45}', $2, $3, 50
     FROM assets a WHERE a.id = '$1'" >/dev/null; }
+# named <photo> <name>: its last face is someone the owner named in People.
+named(){ q "WITH p AS (INSERT INTO people (user_id, name, named_at) VALUES ('$USER_ID', '$2', now()) RETURNING id)
+  INSERT INTO person_faces (user_id, sha256, ordinal, person_id, state, box)
+    SELECT '$USER_ID', f.sha256, f.ordinal, p.id, 'confirmed', f.box
+    FROM p, nas_faces f JOIN assets a ON a.sha256 = f.sha256
+    WHERE a.id = '$1' ORDER BY f.ordinal DESC LIMIT 1" >/dev/null; }
 check "naming March 3 for every year" "204" "$(name 2014-03-03 "Kite day")"
 page
 check "three years, one card" "Kite day 2012|Kite day 2013|Kite day 2014" "$(T years date:03-03)"
@@ -330,13 +338,32 @@ check "without People, a face doesn't count" "2012-03-03" "$(day_of "$(lead)")"
 q "UPDATE users SET nas_analysis = 'shadow' WHERE id = '$USER_ID'" >/dev/null
 page
 check "with People, a photo with someone in it leads, from any of its year's covers" "$FACED" "$(lead)"
-# Faces People wouldn't count, in the good-looking year: a far-off one, as a
-# singer on a stage is, and one the detector isn't sure of, as the back of a
-# head in a crowd is. Either would put 2012 ahead if it counted.
+# Faces that aren't anyone, in the good-looking year: the crowd at his
+# concert, 33 pixels and smaller along the bottom edge, and one the detector
+# isn't sure of. Any of them would put 2012 ahead if it counted.
 CROWD=$(q "SELECT a.id FROM assets a WHERE a.local_captured_at::date = '2012-03-03' LIMIT 1")
-face "$CROWD" 0.95 12; face "$CROWD" 0.5 120
+face "$CROWD" 0.95 33 0.6 0.92; face "$CROWD" 0.95 18 0.85 0.76; face "$CROWD" 0.5 120
 page
-check "a face too small or too unsure to be someone doesn't" "$FACED" "$(lead)"
+check "a face too small or too unsure to be someone doesn't count" "$FACED" "$(lead)"
+# Someone he named, in 2013, at the top of a tall photo: off the square the
+# card shows, so a cover chosen for them would show their shoulders.
+TALL=$(q "SELECT a.id FROM assets a WHERE a.local_captured_at::date = '2013-03-03' LIMIT 1")
+q "UPDATE assets SET width = 3024, height = 4032 WHERE id = '$TALL'" >/dev/null
+face "$TALL" 0.95 150 0.5 0.06; named "$TALL" "Emma"
+page
+check "a face the card wouldn't show doesn't count" "$FACED" "$(lead)"
+# The same photo, now with her in the middle.
+q "UPDATE nas_faces SET box = '{0.45,0.45,0.1,0.1}' WHERE sha256 = (SELECT sha256 FROM assets WHERE id = '$TALL')" >/dev/null
+page
+check "someone named in People goes ahead of anyone's face" "$TALL" "$(lead)"
+# 2014's best is a stranger; give it someone named too, smaller and then
+# bigger than another named face in the same year.
+SMALL=$(q "SELECT a.id FROM assets a WHERE a.local_captured_at::date = '2014-03-03' AND a.id <> '$FACED' LIMIT 1")
+face "$SMALL" 0.95 60; named "$SMALL" "Jack"; face "$FACED" 0.95 200 0.5 0.5; named "$FACED" "Jack"
+page
+check "between years with someone named, the turn decides: 2013" "$TALL" "$(lead)"
+check "and 2014 sends its biggest named face, not its first" "$FACED" \
+  "$(T field date:03-03 coverAssetIDs | python3 -c "import sys, ast; print(ast.literal_eval(sys.stdin.read().strip())[1].lower())")"
 check "and the years still read oldest first" "Kite day 2012|Kite day 2013|Kite day 2014" "$(T years date:03-03)"
 q "UPDATE users SET nas_analysis = 'off' WHERE id = '$USER_ID'" >/dev/null
 

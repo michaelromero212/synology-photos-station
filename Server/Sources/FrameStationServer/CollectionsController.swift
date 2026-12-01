@@ -3835,18 +3835,19 @@ struct CollectionsController: RouteCollection {
     ///
     /// Which year led a card used to be the turn alone (`coverTurn`), and a
     /// turn takes whatever it lands on. On his "Birthday on September 20" it
-    /// landed on a concert twice: first a video frame of a dark arena, then,
-    /// once videos went to the back (2026-11-25), a photo of the stage
-    /// through haze, gray from edge to edge, on a card with five years of
-    /// birthdays to choose from (2026-12-01).
+    /// landed on a concert: a photo of the stage through haze, gray from edge
+    /// to edge, while the same day had a sharp photo of two people he'd named
+    /// (2026-11-25, and again 2026-12-01). The first try at this counted any
+    /// face, and the concert had three: strangers at the bottom edge, 16 to 33
+    /// pixels across and blurred to almost nothing. One was enough.
     ///
-    /// So every year offers its best few, and what's in them decides. First
-    /// a photo with someone's face in it, then one the person's own phone
-    /// rated good-looking, then any photo that's drawn. Never a screenshot,
-    /// and never a video while a photo is there. The faces are the NAS's, and
-    /// only where People is on, held to People's own bar (`PeopleClusterer`):
-    /// clear enough to be someone and big enough not to be a crowd or a
-    /// stage. Between years as good as each other, the turn still decides, so
+    /// So every year offers its best few photos, and who's in them decides
+    /// (`CoverGrade`): someone the owner named in People, then anyone's face,
+    /// then a photo the phone rated good-looking, then any photo that's
+    /// drawn. Never a screenshot, and never a video while a photo is there. A
+    /// face counts only where the card shows it, and only big and sure enough
+    /// to be a person rather than a crowd. Within a year the biggest such face
+    /// wins. Between years as good as each other, the turn still decides, so
     /// a card keeps its cover until its photos change.
     ///
     /// Expects each tradition's `coverAssetIDs` to hold the first cover of
@@ -3884,18 +3885,21 @@ struct CollectionsController: RouteCollection {
 
     /// One tradition's covers by `grades`. See
     /// `coverFirst(_:dayCovers:userID:faces:on:)`.
-    static func coverFirst(_ tradition: Tradition, offered offeredBy: [UUID: [UUID]], grades: [UUID: Int]) -> Tradition {
-        // A year past the latest 25 has only the one it stands by.
-        let grade = { (id: UUID) in grades[id] ?? -1 }
-        let picks = tradition.coverAssetIDs.enumerated().map { turn, lead -> (cover: UUID, grade: Int, turn: Int) in
+    static func coverFirst(
+        _ tradition: Tradition, offered offeredBy: [UUID: [UUID]], grades: [UUID: CoverGrade]
+    ) -> Tradition {
+        let grade = { (id: UUID) in grades[id] ?? .missing }
+        let picks = tradition.coverAssetIDs.enumerated().map { turn, lead -> (cover: UUID, grade: CoverGrade, turn: Int) in
+            // A year past the latest 25 has only the one it stands by.
             let offered = offeredBy[lead] ?? [lead]
-            // The first of the year's best: its covers are in `coverOrder`.
-            let top = offered.map(grade).max() ?? -1
-            let cover = offered.first { grade($0) == top } ?? lead
-            return (cover, top, turn)
+            // The year's best, and the first of those in `coverOrder`.
+            let best = offered.map(grade).max() ?? .missing
+            let cover = offered.first { grade($0) == best } ?? lead
+            return (cover, best, turn)
         }
+        // Between years, who's in it, not how big: the turn breaks the tie.
         let covers = picks
-            .sorted { $0.grade != $1.grade ? $0.grade > $1.grade : $0.turn < $1.turn }
+            .sorted { $0.grade.level != $1.grade.level ? $0.grade.level > $1.grade.level : $0.turn < $1.turn }
             .prefix(coverDepth)
             .map(\.cover)
         return Tradition(
@@ -3905,50 +3909,106 @@ struct CollectionsController: RouteCollection {
         )
     }
 
-    /// How good a cover each photo would make, higher being better: 3 for a
-    /// face, plus 1 for good-looking, plus 1 for being a photo that's drawn
-    /// and isn't a screenshot or a document; 0 for anything else.
+    /// How good a cover a photo would make.
+    ///
+    /// `level` says who's in it: 4 someone the owner named in People, 3
+    /// anyone's face, 2 a photo the phone rated good-looking, 1 any photo
+    /// that's drawn and isn't a screenshot or a document, 0 a video or
+    /// anything else, -1 a photo that wasn't found. `face` is the biggest
+    /// face at that level, in pixels of the analyzer's 1,280-pixel render,
+    /// and picks between a year's photos at the same level.
+    struct CoverGrade: Comparable, Sendable {
+        let level: Int
+        let face: Int
+
+        static let missing = CoverGrade(level: -1, face: 0)
+
+        static func < (a: CoverGrade, b: CoverGrade) -> Bool {
+            a.level != b.level ? a.level < b.level : a.face < b.face
+        }
+    }
+
+    /// The smallest face a cover counts, in the analyzer's 1,280-pixel render:
+    /// big enough for People to start someone from (`PeopleClusterer`). The
+    /// concert's crowd was 16 to 33.
+    static let coverFacePixels = PeopleClusterer.seedPixels
+
+    /// Each photo's `CoverGrade`. Faces only where `faces`: the NAS's, where
+    /// People is on.
+    ///
+    /// A face counts where it's sure (`PeopleClusterer.minScore`), at least
+    /// `coverFacePixels`, and its center is inside the square a card cuts
+    /// from the middle of the photo: someone at the top of a tall photo is
+    /// off the card, and a cover chosen for them shows their shoulders.
+    /// Named means a face People gave to someone the owner named, and didn't
+    /// hide.
     ///
     /// Each photo looked up by its own keys, and each table reached through
-    /// a `LIMIT 1`, so Postgres can't decide to read a whole table instead.
-    /// As a join it did, all 70,000 rows of each, because a library has one
-    /// person's observations and faces: about 3.5 ms for 800 photos this way
-    /// against 8.5 ms, on a Mac with a library that size (2026-12-01).
+    /// a `LIMIT 1` or a key, so Postgres can't decide to read a whole table
+    /// instead. As a join it did, all 70,000 rows of each, because a library
+    /// has one person's observations and faces. About 6.5 ms for 800 photos,
+    /// on a Mac with a library that size and People's names (2026-12-01).
     static func coverGrades(
         of assetIDs: Set<UUID>, userID: UUID, faces: Bool, on sql: any SQLDatabase
-    ) async throws -> [UUID: Int] {
+    ) async throws -> [UUID: CoverGrade] {
         guard !assetIDs.isEmpty else { return [:] }
         struct Row: Decodable {
             let id: UUID
-            let grade: Int
+            let level: Int
+            let face: Int
         }
         let rows = try await sql.raw("""
             SELECT a.id,
                    (CASE
                         WHEN a.derived_at IS NULL OR a.media_type <> 'photo'
                              OR COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false) THEN 0
+                        WHEN seen.named IS NOT NULL THEN 4
+                        WHEN seen.anyone IS NOT NULL THEN 3
+                        WHEN COALESCE(o.aesthetic, 0) > \(unsafeRaw: String(goodLooking)) THEN 2
                         ELSE 1
-                             + CASE WHEN COALESCE(o.aesthetic, 0) > \(unsafeRaw: String(goodLooking))
-                                    THEN 1 ELSE 0 END
-                             + CASE WHEN \(bind: faces) AND COALESCE((
-                                        SELECT true FROM nas_faces f
-                                        WHERE f.user_id = \(bind: userID) AND f.sha256 = a.sha256
-                                          AND f.frame_ms IS NULL
-                                          AND f.score >= \(bind: PeopleClusterer.minScore)
-                                          AND f.size_px >= \(bind: PeopleClusterer.minPixels)
-                                        LIMIT 1
-                                    ), false) THEN 3 ELSE 0 END
-                    END)::int AS grade
+                    END)::int AS level,
+                   (CASE
+                        WHEN a.derived_at IS NULL OR a.media_type <> 'photo'
+                             OR COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false) THEN 0
+                        ELSE COALESCE(seen.named, seen.anyone, 0)
+                    END)::int AS face
             FROM unnest(\(bind: Array(assetIDs))::uuid[]) AS c(id)
             JOIN LATERAL (
-                SELECT id, sha256, derived_at, media_type FROM assets WHERE assets.id = c.id LIMIT 1
+                SELECT id, sha256, derived_at, media_type,
+                       -- How far in from each edge the card's square starts,
+                       -- as a fraction of the photo.
+                       greatest(0, (1 - COALESCE(NULLIF(height, 0), 1)::float8
+                                      / COALESCE(NULLIF(width, 0), 1)) / 2) AS mx,
+                       greatest(0, (1 - COALESCE(NULLIF(width, 0), 1)::float8
+                                      / COALESCE(NULLIF(height, 0), 1)) / 2) AS my
+                FROM assets WHERE assets.id = c.id LIMIT 1
             ) a ON true
             LEFT JOIN LATERAL (
                 SELECT m.is_utility, m.tags, m.aesthetic FROM media_observations m
                 WHERE m.user_id = \(bind: userID) AND m.sha256 = a.sha256 LIMIT 1
             ) o ON true
+            LEFT JOIN LATERAL (
+                SELECT max(f.size_px) FILTER (WHERE EXISTS (
+                           SELECT 1 FROM person_faces pf
+                           JOIN people pe ON pe.id = pf.person_id
+                           WHERE pf.user_id = f.user_id AND pf.sha256 = f.sha256
+                             AND pf.ordinal = f.ordinal AND pf.state IN ('auto', 'confirmed')
+                             AND pe.name IS NOT NULL AND NOT pe.hidden
+                       ))::int AS named,
+                       max(f.size_px)::int AS anyone
+                FROM nas_faces f
+                WHERE \(bind: faces) AND f.user_id = \(bind: userID) AND f.sha256 = a.sha256
+                  AND f.frame_ms IS NULL
+                  AND f.score >= \(bind: PeopleClusterer.minScore)
+                  AND f.size_px >= \(bind: coverFacePixels)
+                  AND f.box[1] + f.box[3] / 2 BETWEEN a.mx AND 1 - a.mx
+                  AND f.box[2] + f.box[4] / 2 BETWEEN a.my AND 1 - a.my
+            ) seen ON true
             """).all(decoding: Row.self)
-        return Dictionary(rows.map { ($0.id, $0.grade) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(
+            rows.map { ($0.id, CoverGrade(level: $0.level, face: $0.face)) },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
 
     // MARK: - Formatting

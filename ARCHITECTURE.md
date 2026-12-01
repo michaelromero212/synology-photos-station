@@ -1719,11 +1719,14 @@ equally good photos are broken by a fixed `coverSeed`, frozen on the covers
 shown on November 24, 2026, the last day they turned. A cover now
 changes only when its album's photos do: its photo deleted, or a better one
 added. The year that leads an Over the Years card is the one with the best
-photo: someone's face in it (the NAS's faces, where People is on, held to
-People's own size and confidence bar), then one the phone rated good-looking,
-then any photo, never a video or a screenshot while a photo is there. Each year
-offers its days' best few. Between years equally good, a fixed turn decides
-(`coverTurn`), so a card keeps its cover until its photos change
+photo: someone the owner named in People, then anyone's face, then one the
+phone rated good-looking, then any photo, never a video or a screenshot while a
+photo is there. A face counts only where People is on, at 40 pixels or more in
+the analyzer's render, sure enough for People, and inside the square the card
+shows; a concert crowd's faces along the bottom edge once made a hazy stage the
+cover. Each year offers its days' best few, and within a year the biggest such
+face wins. Between years equally good, a fixed turn decides (`coverTurn`), so a
+card keeps its cover until its photos change
 (`CollectionsController.coverFirst`). Shared libraries and Recently Added keep
 showing their newest photo, as before.
 
