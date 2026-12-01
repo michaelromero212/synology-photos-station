@@ -330,6 +330,13 @@ struct CollectionsController: RouteCollection {
             Self.withPeople(card, people: whoIsWho, occasion: occasionByKey[card.key])
         }
 
+        // Over the Years, each card led by its year with the best photo.
+        let overTheYears = try await Self.coverFirst(
+            Self.withTrips(traditions, trips: everyTrip, today: today),
+            dayCovers: Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first }),
+            userID: device.userID, faces: curation.enabled && curation.showsPeople, on: req.sql
+        )
+
         let answer = CollectionsResponse(
             hero: hero.map(mark),
             trips: Self.featuredTrips(
@@ -349,8 +356,7 @@ struct CollectionsController: RouteCollection {
             allTrips: trips.map(mark),
             allOccasions: occasions.map { mark(yearMarked($0.summary)) },
             featured: featured.map(mark),
-            traditions: Self.withTrips(traditions, trips: everyTrip, today: today)
-                .map { Self.withPeople($0, people: whoIsWho) },
+            traditions: overTheYears.map { Self.withPeople($0, people: whoIsWho) },
             wideTrips: Self.featuredTrips(
                 unfeaturedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:)),
                 limit: Self.wideLimit
@@ -2820,13 +2826,14 @@ struct CollectionsController: RouteCollection {
                     .map { CivilDay.number(year: $0, month: start.month, day: start.day) }
                     .first { $0 > todayNumber }
             }
-            // Which year leads the card, held as Over the Years holds it.
+            // Which year leads the card, held as Over the Years holds it, and
+            // every year's, for `coverFirst` to choose from.
             let turned = rotated(newest, by: coverTurn)
             return Tradition(
                 id: "trip:\(name.lowercased())", title: name,
                 subtitle: [every, "\(years.count) years · \(first)–\(last)"].compactMap { $0 }.joined(separator: " · "),
                 count: newest.reduce(0) { $0 + $1.count },
-                coverAssetIDs: Array(turned.compactMap(\.coverAssetIDs.first).prefix(coverDepth)),
+                coverAssetIDs: turned.compactMap(\.coverAssetIDs.first),
                 years: Array(newest.prefix(YearlyPatterns.yearLimit).reversed()),
                 next: next.map(CivilDay.stamp), naming: nil
             )
@@ -3034,6 +3041,16 @@ struct CollectionsController: RouteCollection {
 
     /// Northern-hemisphere seasons, matching the household this is for and the
     /// same assumption the holiday table already makes.
+    ///
+    /// Named by the season and its year, "Fall 2026", never "Last fall". In
+    /// American speech "last fall" is the fall of the year before: said in
+    /// December, it meant 2025, while the card held Thanksgiving from the
+    /// week before. Americans also count fall to the solstice, so December 1
+    /// is still fall to them. A name with its year is right whenever it's
+    /// read (his question, 2026-12-01).
+    ///
+    /// The year is in the name, so the line under it gives only the months,
+    /// with a year only where winter crosses one.
     static func completedSeason(before today: Date) -> Season? {
         let year = utc.component(.year, from: today)
         let month = utc.component(.month, from: today)
@@ -3041,17 +3058,22 @@ struct CollectionsController: RouteCollection {
         // Each entry: the season that has most recently *ended* by this month.
         switch month {
         case 3...5:
-            return Season(name: "Last winter", span: "December \(year - 1) – February \(year)",
+            return Season(name: "Winter \(year - 1)–\(String(format: "%02d", year % 100))",
+                          span: "December \(year - 1) – February \(year)",
                           from: "\(year - 1)-12-01", to: "\(year)-02-29")
         case 6...8:
-            return Season(name: "Last spring", span: "March – May \(year)",
+            return Season(name: "Spring \(year)", span: "March – May",
                           from: "\(year)-03-01", to: "\(year)-05-31")
         case 9...11:
-            return Season(name: "Last summer", span: "June – August \(year)",
+            return Season(name: "Summer \(year)", span: "June – August",
                           from: "\(year)-06-01", to: "\(year)-08-31")
-        default:
-            return Season(name: "Last fall", span: "September – November \(year)",
+        case 12:
+            return Season(name: "Fall \(year)", span: "September – November",
                           from: "\(year)-09-01", to: "\(year)-11-30")
+        default:
+            // January and February: the fall of the year before.
+            return Season(name: "Fall \(year - 1)", span: "September – November",
+                          from: "\(year - 1)-09-01", to: "\(year - 1)-11-30")
         }
     }
 
@@ -3807,6 +3829,126 @@ struct CollectionsController: RouteCollection {
     /// keyed by (person, file), so it never changes a count.
     static func observed(by userID: UUID) -> SQLQueryString {
         "LEFT JOIN media_observations o ON o.user_id = \(bind: userID) AND o.sha256 = a.sha256"
+    }
+
+    /// Over the Years' covers, with the year that has the best photo in front.
+    ///
+    /// Which year led a card used to be the turn alone (`coverTurn`), and a
+    /// turn takes whatever it lands on. On his "Birthday on September 20" it
+    /// landed on a concert twice: first a video frame of a dark arena, then,
+    /// once videos went to the back (2026-11-25), a photo of the stage
+    /// through haze, gray from edge to edge, on a card with five years of
+    /// birthdays to choose from (2026-12-01).
+    ///
+    /// So every year offers its best few, and what's in them decides. First
+    /// a photo with someone's face in it, then one the person's own phone
+    /// rated good-looking, then any photo that's drawn. Never a screenshot,
+    /// and never a video while a photo is there. The faces are the NAS's, and
+    /// only where People is on, held to People's own bar (`PeopleClusterer`):
+    /// clear enough to be someone and big enough not to be a crowd or a
+    /// stage. Between years as good as each other, the turn still decides, so
+    /// a card keeps its cover until its photos change.
+    ///
+    /// Expects each tradition's `coverAssetIDs` to hold the first cover of
+    /// every year in the turn's order, as `traditions` and `tripTraditions`
+    /// make them, and leaves the first `coverDepth`. A year's card carries
+    /// only two covers, to keep the answer small, so its days' own few come
+    /// from `dayCovers`: each day's best `coverDepth`, as the occasions query
+    /// already chose them.
+    static func coverFirst(
+        _ traditions: [Tradition], dayCovers: [String: [UUID]], userID: UUID, faces: Bool,
+        on sql: any SQLDatabase
+    ) async throws -> [Tradition] {
+        let offered = traditions.map { offeredCovers($0, dayCovers: dayCovers) }
+        var candidates = Set<UUID>()
+        for byLead in offered { for covers in byLead.values { candidates.formUnion(covers) } }
+        for tradition in traditions { candidates.formUnion(tradition.coverAssetIDs) }
+        let grades = try await coverGrades(of: candidates, userID: userID, faces: faces, on: sql)
+        return zip(traditions, offered).map { coverFirst($0, offered: $1, grades: grades) }
+    }
+
+    /// Each year's covers to choose from, found by the one that stands for
+    /// the year in the turn: its card's own, then the rest of its days'.
+    static func offeredCovers(_ tradition: Tradition, dayCovers: [String: [UUID]]) -> [UUID: [UUID]] {
+        var offeredBy: [UUID: [UUID]] = [:]
+        for year in tradition.years {
+            guard let lead = year.coverAssetIDs.first else { continue }
+            var covers = year.coverAssetIDs
+            for day in days(inKey: year.key) {
+                for id in dayCovers[day] ?? [] where !covers.contains(id) { covers.append(id) }
+            }
+            offeredBy[lead] = covers
+        }
+        return offeredBy
+    }
+
+    /// One tradition's covers by `grades`. See
+    /// `coverFirst(_:dayCovers:userID:faces:on:)`.
+    static func coverFirst(_ tradition: Tradition, offered offeredBy: [UUID: [UUID]], grades: [UUID: Int]) -> Tradition {
+        // A year past the latest 25 has only the one it stands by.
+        let grade = { (id: UUID) in grades[id] ?? -1 }
+        let picks = tradition.coverAssetIDs.enumerated().map { turn, lead -> (cover: UUID, grade: Int, turn: Int) in
+            let offered = offeredBy[lead] ?? [lead]
+            // The first of the year's best: its covers are in `coverOrder`.
+            let top = offered.map(grade).max() ?? -1
+            let cover = offered.first { grade($0) == top } ?? lead
+            return (cover, top, turn)
+        }
+        let covers = picks
+            .sorted { $0.grade != $1.grade ? $0.grade > $1.grade : $0.turn < $1.turn }
+            .prefix(coverDepth)
+            .map(\.cover)
+        return Tradition(
+            id: tradition.id, title: tradition.title, subtitle: tradition.subtitle,
+            count: tradition.count, coverAssetIDs: Array(covers),
+            years: tradition.years, next: tradition.next, naming: tradition.naming
+        )
+    }
+
+    /// How good a cover each photo would make, higher being better: 3 for a
+    /// face, plus 1 for good-looking, plus 1 for being a photo that's drawn
+    /// and isn't a screenshot or a document; 0 for anything else.
+    ///
+    /// Each photo looked up by its own keys, and each table reached through
+    /// a `LIMIT 1`, so Postgres can't decide to read a whole table instead.
+    /// As a join it did, all 70,000 rows of each, because a library has one
+    /// person's observations and faces: about 3.5 ms for 800 photos this way
+    /// against 8.5 ms, on a Mac with a library that size (2026-12-01).
+    static func coverGrades(
+        of assetIDs: Set<UUID>, userID: UUID, faces: Bool, on sql: any SQLDatabase
+    ) async throws -> [UUID: Int] {
+        guard !assetIDs.isEmpty else { return [:] }
+        struct Row: Decodable {
+            let id: UUID
+            let grade: Int
+        }
+        let rows = try await sql.raw("""
+            SELECT a.id,
+                   (CASE
+                        WHEN a.derived_at IS NULL OR a.media_type <> 'photo'
+                             OR COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false) THEN 0
+                        ELSE 1
+                             + CASE WHEN COALESCE(o.aesthetic, 0) > \(unsafeRaw: String(goodLooking))
+                                    THEN 1 ELSE 0 END
+                             + CASE WHEN \(bind: faces) AND COALESCE((
+                                        SELECT true FROM nas_faces f
+                                        WHERE f.user_id = \(bind: userID) AND f.sha256 = a.sha256
+                                          AND f.frame_ms IS NULL
+                                          AND f.score >= \(bind: PeopleClusterer.minScore)
+                                          AND f.size_px >= \(bind: PeopleClusterer.minPixels)
+                                        LIMIT 1
+                                    ), false) THEN 3 ELSE 0 END
+                    END)::int AS grade
+            FROM unnest(\(bind: Array(assetIDs))::uuid[]) AS c(id)
+            JOIN LATERAL (
+                SELECT id, sha256, derived_at, media_type FROM assets WHERE assets.id = c.id LIMIT 1
+            ) a ON true
+            LEFT JOIN LATERAL (
+                SELECT m.is_utility, m.tags, m.aesthetic FROM media_observations m
+                WHERE m.user_id = \(bind: userID) AND m.sha256 = a.sha256 LIMIT 1
+            ) o ON true
+            """).all(decoding: Row.self)
+        return Dictionary(rows.map { ($0.id, $0.grade) }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: - Formatting

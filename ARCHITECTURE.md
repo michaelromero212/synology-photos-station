@@ -1691,7 +1691,9 @@ turn. The NAS sends `featured`, up to six cards, in this order:
 2. **The day's highlights:** the latest trip, last season, the latest holiday
    or occasion, a place you haven't been in a while (one of the first three
    such places), and one older trip and one older occasion. They're drawn from
-   that wider pool and shuffled.
+   that wider pool and shuffled. The season is named with its year ("Fall
+   2026", "Winter 2025–26"), never "Last fall", which to an American in
+   December means the fall of the year before.
 3. **Featured photos:** at most two, dealt into random places after the cards
    tied to today. These are photos the person's own phone rated well, never a
    screenshot or a receipt, at least a month old, from two different days. Each
@@ -1716,9 +1718,14 @@ be more random (2026-11-24).
 equally good photos are broken by a fixed `coverSeed`, frozen on the covers
 shown on November 24, 2026, the last day they turned. A cover now
 changes only when its album's photos do: its photo deleted, or a better one
-added. The year that leads an Over the Years card is fixed the same way
-(`coverTurn`). Shared libraries and Recently Added keep showing their newest
-photo, as before.
+added. The year that leads an Over the Years card is the one with the best
+photo: someone's face in it (the NAS's faces, where People is on, held to
+People's own size and confidence bar), then one the phone rated good-looking,
+then any photo, never a video or a screenshot while a photo is there. Each year
+offers its days' best few. Between years equally good, a fixed turn decides
+(`coverTurn`), so a card keeps its cover until its photos change
+(`CollectionsController.coverFirst`). Shared libraries and Recently Added keep
+showing their newest photo, as before.
 
 **The app holds still too.** The page used to draw its saved copy, ask the NAS
 as you arrived, and swap the answer in while you were looking. Now every screen

@@ -292,6 +292,54 @@ LEAD=$(T field date:02-09 coverAssetIDs | python3 -c "import sys, ast; print(ast
 check "and its cover is a photo, from the year with photos" "photo 2015-02-09" \
   "$(q "SELECT media_type || ' ' || local_captured_at::date FROM assets WHERE id = '$LEAD'")"
 
+echo "The year with the best photo leads its card"
+# March 3 in 2012, 2013 and 2014, before the library's baseline, every photo
+# drawn. The turn lands on 2013. His "Birthday on September 20" was led by a
+# concert stage seen through haze while other years had his family in them
+# (2026-12-01): what's in the photos decides, and the turn only between
+# equals.
+photos 2012-03-03 4; photos 2013-03-03 4; photos 2014-03-03 4
+q "UPDATE assets SET derived_at = now() WHERE sha256 LIKE 'TRAD%'
+     AND local_captured_at::date IN ('2012-03-03', '2013-03-03', '2014-03-03')" >/dev/null
+lead(){ T field date:03-03 coverAssetIDs | python3 -c "import sys, ast; print(ast.literal_eval(sys.stdin.read().strip())[0].lower())"; }
+day_of(){ q "SELECT local_captured_at::date FROM assets WHERE id = '$1'"; }
+# face <photo> <YuNet's confidence> <pixels>: a face the NAS found in it.
+face(){ q "INSERT INTO nas_analysis (user_id, sha256, analyzer_version, models, status, frames, face_count)
+    SELECT '$USER_ID', sha256, 1, 'smoke', 'done', 1, 1 FROM assets WHERE id = '$1'
+    ON CONFLICT DO NOTHING;
+  INSERT INTO nas_faces (user_id, sha256, ordinal, box, landmarks, score, size_px, sharpness)
+    SELECT '$USER_ID', a.sha256, (SELECT count(*) FROM nas_faces f WHERE f.sha256 = a.sha256),
+           '{0.4,0.3,0.2,0.2}', '{0.45,0.35,0.55,0.35,0.5,0.4,0.46,0.45,0.54,0.45}', $2, $3, 50
+    FROM assets a WHERE a.id = '$1'" >/dev/null; }
+check "naming March 3 for every year" "204" "$(name 2014-03-03 "Kite day")"
+page
+check "three years, one card" "Kite day 2012|Kite day 2013|Kite day 2014" "$(T years date:03-03)"
+check "all alike, the turn picks the year" "2013-03-03" "$(day_of "$(lead)")"
+check "one cover a year, as before" "3" \
+  "$(T field date:03-03 coverAssetIDs | python3 -c "import sys, ast; print(len(ast.literal_eval(sys.stdin.read().strip())))")"
+observe 2012-03-03 0
+page
+check "a year the phone rated good-looking goes ahead of the turn" "2012-03-03" "$(day_of "$(lead)")"
+# A face in one of 2014's photos, its last by the order covers are chosen in,
+# so only a look past each year's first cover finds it.
+FACED=$(q "SELECT a.id FROM assets a WHERE a.local_captured_at::date = '2014-03-03'
+           ORDER BY md5(a.id::text || '2026-11-24') DESC LIMIT 1")
+face "$FACED" 0.95 120
+page
+check "without People, a face doesn't count" "2012-03-03" "$(day_of "$(lead)")"
+q "UPDATE users SET nas_analysis = 'shadow' WHERE id = '$USER_ID'" >/dev/null
+page
+check "with People, a photo with someone in it leads, from any of its year's covers" "$FACED" "$(lead)"
+# Faces People wouldn't count, in the good-looking year: a far-off one, as a
+# singer on a stage is, and one the detector isn't sure of, as the back of a
+# head in a crowd is. Either would put 2012 ahead if it counted.
+CROWD=$(q "SELECT a.id FROM assets a WHERE a.local_captured_at::date = '2012-03-03' LIMIT 1")
+face "$CROWD" 0.95 12; face "$CROWD" 0.5 120
+page
+check "a face too small or too unsure to be someone doesn't" "$FACED" "$(lead)"
+check "and the years still read oldest first" "Kite day 2012|Kite day 2013|Kite day 2014" "$(T years date:03-03)"
+q "UPDATE users SET nas_analysis = 'off' WHERE id = '$USER_ID'" >/dev/null
+
 echo "Next year"
 photos 2026-12-25 5; photos 2026-04-05 5
 page 2026-12-27
@@ -299,6 +347,27 @@ check "this Christmas joins the moment its photos do" "6 years · 2021–2026" "
 check "at the end, the latest" "Christmas 2026" "$(T years holiday:Christmas | tr '|' '\n' | tail -1)"
 check "and this April 5, quiet as it was" "8 years · 2019–2026" "$(T field date:04-05 subtitle)"
 has "though it fell on Easter Sunday" "Easter 2026" "$(T occasions)"
+
+echo "The season the top row looks back on"
+# Named by the season and its year. "Last fall" on December 1 meant the fall
+# of 2025 to anyone reading it, over a card that held the Thanksgiving of the
+# week before (his question, 2026-12-01). And in January it asked for a fall
+# still to come, so there was no card at all. The row is dealt, so two weeks
+# of it, to be sure the season comes up.
+seasons(){ for d in "$@"; do curl -s "$API/v1/spaces/$SPACE/collections?date=$d" -H "$AUTH"; echo; done |
+  python3 -c "
+import sys, json
+seen = set()
+for line in sys.stdin:
+    if line.strip():
+        for c in json.loads(line).get('featured') or []:
+            if c['kind'] == 'season': seen.add(c['title'] + ' · ' + str(c.get('subtitle')))
+print('|'.join(sorted(seen)))"; }
+fortnight(){ for d in $(seq 1 14); do printf "$1-%02d " "$d"; done; }
+check "in December, the fall just past is Fall 2026" "Fall 2026 · September – November" \
+  "$(seasons $(fortnight 2026-12))"
+check "and in January it still is" "Fall 2026 · September – November" "$(seasons $(fortnight 2027-01))"
+check "in November, the summer before it" "Summer 2026 · June – August" "$(seasons $(fortnight 2026-11))"
 
 echo "Switched off"
 settings '{"holidays":false}'

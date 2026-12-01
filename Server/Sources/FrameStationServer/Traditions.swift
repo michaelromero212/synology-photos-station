@@ -655,9 +655,13 @@ struct YearlyPatterns {
             // frame of a dark arena said nothing about a birthday (his word,
             // 2026-11-25). The next year in the same turn that has photos
             // leads instead, so a card led by photos keeps its cover.
+            //
+            // Every year's, not only the first few: what's in each photo
+            // decides the rest, and any year may have the one worth showing
+            // (`CollectionsController.coverFirst`).
             let turned = CollectionsController.rotated(summaries, by: CollectionsController.coverTurn)
             let leading = turned.filter { !videoOnly.contains($0.key) } + turned.filter { videoOnly.contains($0.key) }
-            let covers = Array(leading.compactMap(\.coverAssetIDs.first).prefix(CollectionsController.coverDepth))
+            let covers = leading.compactMap(\.coverAssetIDs.first)
 
             let next = Self.next(pattern, after: todayNumber, holidays: calendar)
             let tradition = Tradition(
