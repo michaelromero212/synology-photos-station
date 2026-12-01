@@ -180,4 +180,102 @@ final class LibrarySpanTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - The rail's marks
+
+    /// Real day keys, each with its height, head to tail.
+    private func dated(_ days: [(String, Double)]) -> LibrarySpan {
+        var start: [String: Double] = [:]
+        var height: [String: Double] = [:]
+        var running: Double = 0
+        for (key, h) in days {
+            start[key] = running
+            height[key] = h
+            running += h
+        }
+        return LibrarySpan(
+            total: running, start: start, height: height,
+            order: days.map(\.0), header: 34
+        )
+    }
+
+    /// Days through a year, one every few days, each the same height.
+    private func ordinaryDays(_ year: Int, every step: Int = 3, height: Double = 200) -> [(String, Double)] {
+        stride(from: 0, to: 360, by: step).map { offset in
+            let month = offset / 30 + 1, day = offset % 30 + 1
+            return (String(format: "%04d-%02d-%02d", year, month, day), height)
+        }
+    }
+
+    func testAYearSitsWhereTheDragArrivesAtItsFirstDay() {
+        let library = dated(ordinaryDays(2021) + ordinaryDays(2022, every: 7) + ordinaryDays(2023))
+        let marks = library.marks(viewport: screen)
+        XCTAssertEqual(marks.years.map(\.label), ["2021", "2022", "2023"])
+        for year in marks.years {
+            // A hair past the mark, as a pointer on its pixel is: the drag names
+            // the day whose top has passed the top of the screen.
+            let day = library.target(atFraction: year.fraction + 1e-9, viewport: screen)?.day
+            XCTAssertEqual(day.map { String($0.prefix(4)) }, year.label)
+            XCTAssertEqual(day.map { String($0.suffix(5)) }, "01-01")
+        }
+    }
+
+    func testOneEnormousDayTakesItsShareOfTheRail() {
+        // Romero Family on 2026-12-01: 1,673 photographs on one day of October
+        // 2022, 213 videos on September 3, 2023, then three ordinary years.
+        // Counted by days, 2023 began 2 days into 362 and was squeezed off the
+        // top of the rail; measured, the big days are most of the library.
+        let library = dated(
+            [("2022-10-15", 40_000), ("2023-09-03", 6_000)]
+                + ordinaryDays(2024) + ordinaryDays(2025) + ordinaryDays(2026)
+        )
+        let years = Dictionary(uniqueKeysWithValues: library.marks(viewport: screen).years.map {
+            ($0.label, $0.fraction)
+        })
+        let travel = library.total - screen
+        XCTAssertEqual(years["2022"], 0)
+        XCTAssertEqual(years["2023"] ?? 0, 40_000 / travel, accuracy: 1e-9)
+        XCTAssertEqual(years["2024"] ?? 0, 46_000 / travel, accuracy: 1e-9)
+        // Well apart on any rail: 2023 starts a third of the way down, where
+        // counting days put it at 2 in 362, half a percent.
+        XCTAssertGreaterThan(years["2023"] ?? 0, 0.3)
+        XCTAssertGreaterThan((years["2024"] ?? 0) - (years["2023"] ?? 0), 0.05)
+    }
+
+    func testEachMonthIsMarkedOnceWhereItBegins() {
+        let library = dated([
+            ("2024-01-03", 300), ("2024-01-20", 300), ("2024-02-02", 300),
+            ("2024-04-11", 300), ("2025-01-01", 300),
+        ])
+        let marks = library.marks(viewport: 0)
+        XCTAssertEqual(marks.months.map(\.label), ["2024-01", "2024-02", "2024-04", "2025-01"])
+        XCTAssertEqual(marks.months.map(\.fraction), [0, 600.0 / 1500, 900.0 / 1500, 1200.0 / 1500])
+    }
+
+    func testMonthKeysMarkMonthsAndYearKeysMarkOnlyYears() {
+        let months = dated([("2023-08", 500), ("2023-09", 500), ("2024-01", 500)])
+        XCTAssertEqual(months.marks(viewport: 0).months.map(\.label), ["2023-08", "2023-09", "2024-01"])
+        let years = dated([("2022", 500), ("2023", 500)])
+        XCTAssertEqual(years.marks(viewport: 0).years.map(\.label), ["2022", "2023"])
+        XCTAssertTrue(years.marks(viewport: 0).months.isEmpty)
+    }
+
+    func testTheLastScreenSitsAtTheBottom() {
+        // Days that begin inside the last screen are all reached at the very
+        // bottom of the track, as the drag reaches them.
+        let library = dated([("2025-01-01", 5_000), ("2026-11-30", 300), ("2026-12-01", 300)])
+        let years = library.marks(viewport: screen).years
+        XCTAssertEqual(years.last?.label, "2026")
+        XCTAssertEqual(years.last?.fraction, 1)
+    }
+
+    func testALibraryShorterThanAScreenIsSpreadByHeight() {
+        let library = dated([("2025-03-01", 100), ("2026-03-01", 100)])
+        XCTAssertEqual(library.marks(viewport: screen).years.map(\.fraction), [0, 0.5])
+    }
+
+    func testKeysThatAreNotDatesAreLeftOff() {
+        let library = dated([("undated", 400), ("2024-05-01", 400)])
+        XCTAssertEqual(library.marks(viewport: 0).years.map(\.label), ["2024"])
+    }
 }

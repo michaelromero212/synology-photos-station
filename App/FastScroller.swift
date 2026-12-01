@@ -264,7 +264,9 @@ final class ScrollProgress {
     /// Set by the grid whenever the library's shape changes. Nil falls back to
     /// the scroll view's own geometry, which is what every platform without a
     /// square grid still uses.
-    @ObservationIgnored var span: LibrarySpan?
+    @ObservationIgnored var span: LibrarySpan? {
+        didSet { refreshRailMarks() }
+    }
 
     /// How tall the scroll view is, as it last reported itself.
     ///
@@ -272,7 +274,22 @@ final class ScrollProgress {
     /// overlay beside the grid, not inside it, so its own `GeometryReader`
     /// measures the track and not the viewport. Both ends of the library are
     /// one screen wide in this arithmetic — see `LibrarySpan.target`.
-    @ObservationIgnored var viewport: Double = 0
+    @ObservationIgnored var viewport: Double = 0 {
+        didSet { if viewport != oldValue { refreshRailMarks() } }
+    }
+
+    /// Where the rail's years and months sit, measured as the drag measures.
+    ///
+    /// Observed where `span` and `viewport` aren't, and set only when a mark
+    /// actually moves: the span is replaced on every layout and the viewport
+    /// reported on every scroll, and the rail should redraw for neither unless
+    /// a label goes somewhere new. Nil until the grid has measured the library.
+    private(set) var railMarks: RailMarks?
+
+    private func refreshRailMarks() {
+        let next = span.flatMap { $0.total > 0 ? $0.marks(viewport: viewport) : nil }
+        if next != railMarks { railMarks = next }
+    }
 
     /// The topmost day on screen, reported one-way by the scroll view.
     ///

@@ -19,13 +19,13 @@ import SwiftUI
 /// thumb that stands in for it at rest, or a trackpad's pointer at the edge.
 ///
 /// What it says is the part worth having. Synology's equivalent is a ruler:
-/// evenly spaced years, dots between. It tells you *when* and nothing about
-/// *what is there*, so every year looks alike whether you took four photographs
-/// that year or four thousand. Every bucket already carries a count — the
-/// manifest has always sent it and the scrubber never used it — so this draws
-/// the library's density instead. The August of a big vacation is a thick
-/// bright band; the February you photographed a package is a hairline. You can see
-/// where the substance of your library is before you drag anywhere.
+/// evenly spaced years, dots between, so every year looks alike whether you
+/// took four photographs that year or four thousand. This one is laid out by
+/// height, as the grid and the drag are: a year of four thousand takes its
+/// share of the rail, a year of four a sliver, and a label sits exactly where
+/// dragging arrives at its year. Months are ticks between. (It used to draw
+/// density bars placed by counting days, which a single day of 1,673
+/// photographs threw off by half the rail.)
 struct TimelineRail: View {
     let buckets: [TimelineBucket]
     let progress: ScrollProgress
@@ -234,18 +234,25 @@ struct TimelineRail: View {
     private func scrub(toFraction raw: Double) {
         isDragging = true
         dragFraction = raw.clamped(to: 0...1)
-        guard let bucket = buckets.bucket(atFraction: dragFraction) else { return }
-        // The day under the pointer, measured the way the grid is measured —
-        // by height, not by photograph count. The pill was naming one month
-        // while the scroll went to another; see `LibrarySpan.target`. Falls
-        // back to the item count only before the library has been measured.
+        guard let named = bucket(atFraction: dragFraction) else { return }
         let target = progress.span?.target(
             atFraction: dragFraction, viewport: progress.viewport
         )
-        let named = target.flatMap { spot in
-            buckets.first { $0.key == spot.day }
-        } ?? bucket
         onScrub(named, target)
+    }
+
+    /// The day at a point on the rail, measured the way the grid is measured —
+    /// by height, not by photograph count. The pill was naming one month while
+    /// the scroll went to another; see `LibrarySpan.target`. The hover pill
+    /// still counted photographs after the drag stopped, so it named a month
+    /// the drag wouldn't go to. Falls back to the count only before the library
+    /// has been measured.
+    private func bucket(atFraction fraction: Double) -> TimelineBucket? {
+        if let day = progress.span?.target(atFraction: fraction, viewport: progress.viewport)?.day,
+           let bucket = buckets.first(where: { $0.key == day }) {
+            return bucket
+        }
+        return buckets.bucket(atFraction: fraction)
     }
 
     private func endScrub() {
@@ -265,8 +272,8 @@ struct TimelineRail: View {
                 // — which moves only the line below — doesn't recount every
                 // bar and relay every year label sixty times a second.
                 Backdrop(
-                    buckets: buckets, height: height, slots: slots,
-                    barMaxWidth: barMaxWidth
+                    buckets: buckets, marks: progress.railMarks, height: height,
+                    slots: slots, barMaxWidth: barMaxWidth
                 )
                 .equatable()
                 position(height: height, fraction: fraction)
@@ -274,7 +281,7 @@ struct TimelineRail: View {
                 // The pill follows the pointer while hovering and the finger
                 // while dragging — whichever is asking.
                 if let asking = hoverFraction ?? (isDragging ? dragFraction : nil),
-                   let bucket = buckets.bucket(atFraction: asking) {
+                   let bucket = bucket(atFraction: asking) {
                     RailPill(
                         title: Self.pillTitle(for: bucket),
                         count: bucket.count
@@ -393,19 +400,35 @@ struct TimelineRail: View {
 /// on the library alone, not on where in it you are.
 private struct Backdrop: View, Equatable {
     let buckets: [TimelineBucket]
+    /// Years and months where the drag arrives at them. Nil until the grid has
+    /// measured the library, when the rail falls back to counting days.
+    let marks: RailMarks?
     let height: CGFloat
     let slots: Int
     let barMaxWidth: CGFloat
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            density(height: height)
-            years(height: height)
+            if let marks {
+                let years = Self.yearFractions(marks)
+                // A long tick only where a year is labeled, so every long tick
+                // has its year beside it; a year too thin for a label gets a
+                // month's.
+                let labeled = Set(Self.visibleYearMarks(
+                    years, height: height, minimumGap: Self.labelGap
+                ).map(\.year))
+                ticks(marks, labeled: labeled, height: height)
+                self.years(years, height: height)
+            } else {
+                density(height: height)
+                years(Self.yearFractions(buckets: buckets), height: height)
+            }
         }
     }
 
     static func == (a: Self, b: Self) -> Bool {
-        guard a.height == b.height, a.slots == b.slots, a.barMaxWidth == b.barMaxWidth else {
+        guard a.height == b.height, a.slots == b.slots, a.barMaxWidth == b.barMaxWidth,
+              a.marks == b.marks else {
             return false
         }
         // The same array, untouched, in the usual case — so a pointer, not a walk.
@@ -417,9 +440,56 @@ private struct Backdrop: View, Equatable {
         return shared || a.buckets == b.buckets
     }
 
+    // MARK: - Months
+
+    /// A tick where each month begins and a longer one where each year does,
+    /// at the point the drag arrives at it.
+    ///
+    /// Ticks rather than the density bars below, which measured how much is in
+    /// each stretch of the rail: laid out by height, as the drag is, every
+    /// stretch of the grid is as full as the next, and the bars would all be
+    /// one length. Where the months are is what's left to say, and it's the
+    /// thing you aim at.
+    private func ticks(_ marks: RailMarks, labeled: Set<String>, height: CGFloat) -> some View {
+        Canvas { context, size in
+            let thickness: CGFloat = 1.5
+            func tick(at fraction: Double, width: CGFloat, opacity: Double) {
+                let y = (size.height * CGFloat(fraction)).clamped(to: 0...max(0, size.height - thickness))
+                context.fill(
+                    Path(CGRect(x: size.width - width, y: y, width: width, height: thickness)),
+                    with: .color(.primary.opacity(opacity))
+                )
+            }
+            // A run of quiet years or months packs into a few points; closer
+            // than four they read as a stack of lines, not as marks. Years
+            // first, so a month never takes the place of the year it starts.
+            let gap: CGFloat = 4
+            var drawn: [CGFloat] = []
+            func clear(_ y: CGFloat) -> Bool {
+                !drawn.contains { abs($0 - y) < gap }
+            }
+            for year in marks.years where labeled.contains(year.label) {
+                let y = size.height * CGFloat(year.fraction)
+                guard clear(y) else { continue }
+                drawn.append(y)
+                tick(at: year.fraction, width: barMaxWidth, opacity: 0.9)
+            }
+            var lastMonth = -CGFloat.infinity
+            for month in marks.months {
+                let y = size.height * CGFloat(month.fraction)
+                guard y - lastMonth >= gap, clear(y) else { continue }
+                lastMonth = y
+                tick(at: month.fraction, width: barMaxWidth * 0.4, opacity: 0.5)
+            }
+        }
+        .shadow(color: .black.opacity(0.45), radius: 1.5)
+        .allowsHitTesting(false)
+    }
+
     // MARK: - The strip
 
     /// The library's density, as bars whose length is how much you shot then.
+    /// Only until the grid has measured the library; see `ticks`.
     ///
     /// Square-rooted rather than linear. One extraordinary two weeks — a
     /// wedding, a first vacation with a new camera — is often an order of
@@ -462,10 +532,9 @@ private struct Backdrop: View, Equatable {
 
     /// How much of the library sits in each slot of the rail.
     ///
-    /// By *bucket position* rather than by date, because that is what dragging
-    /// does: the scrubber maps a fraction to a bucket index, so a rail laid out
-    /// by date would disagree with the thing it is a picture of — you would
-    /// point at a band and land somewhere else.
+    /// By *bucket position*, which is only a stand-in for the height the drag
+    /// goes by, and a poor one when one day holds far more than the rest. Used
+    /// only until the grid has measured the library.
     static func weights(buckets: [TimelineBucket], slots: Int) -> [Double] {
         guard !buckets.isEmpty, slots > 0 else { return [] }
         var result = [Double](repeating: 0, count: slots)
@@ -478,21 +547,22 @@ private struct Backdrop: View, Equatable {
 
     // MARK: - Years
 
+    /// How close two year labels may come before the later one is left out.
+    static let labelGap: CGFloat = 20
+
     /// A year label where that year begins, and only for years you have.
     ///
     /// A rail carrying 2016 for a library with nothing from 2016 is a ruler
     /// pretending to be a library. Labels are dropped when they would collide
     /// rather than shrunk — an unreadable stack of years is worse than fewer.
-    private func years(height: CGFloat) -> some View {
+    private func years(_ fractions: [(year: String, fraction: Double)], height: CGFloat) -> some View {
         // Larger and white, with a shadow to stand on over a bright photo:
         // the thing you read the rail for, and it was the faintest thing on it.
         let font = Font.system(size: 12, weight: .semibold)
         let style = HierarchicalShapeStyle.primary
-        let minimumGap: CGFloat = 20
+        let minimumGap = Self.labelGap
         let lift: CGFloat = 8
-        let marks = Self.visibleYearMarks(
-            buckets: buckets, height: height, minimumGap: minimumGap
-        )
+        let marks = Self.visibleYearMarks(fractions, height: height, minimumGap: minimumGap)
 
         return ZStack(alignment: .topTrailing) {
             ForEach(marks, id: \.year) { mark in
@@ -516,9 +586,9 @@ private struct Backdrop: View, Equatable {
     /// total the drawing kept; SwiftUI may draw a list's rows in any order and
     /// more than once, so it wasn't a total anything could rely on.
     static func visibleYearMarks(
-        buckets: [TimelineBucket], height: CGFloat, minimumGap: CGFloat
+        _ fractions: [(year: String, fraction: Double)], height: CGFloat, minimumGap: CGFloat
     ) -> [(year: String, y: CGFloat)] {
-        let marks = yearMarks(buckets: buckets).map { (year: $0.year, y: height * CGFloat($0.fraction)) }
+        let marks = fractions.map { (year: $0.year, y: height * CGFloat($0.fraction)) }
         var kept: [(year: String, y: CGFloat)] = []
         for mark in marks {
             if let last = kept.last, mark.y - last.y < minimumGap { continue }
@@ -531,7 +601,14 @@ private struct Backdrop: View, Equatable {
         return kept
     }
 
-    static func yearMarks(buckets: [TimelineBucket]) -> [(year: String, fraction: Double)] {
+    /// Each year where the drag arrives at its first day.
+    static func yearFractions(_ marks: RailMarks) -> [(year: String, fraction: Double)] {
+        marks.years.map { (year: $0.label, fraction: $0.fraction) }
+    }
+
+    /// Each year where it begins among the days, counted rather than measured:
+    /// the fallback until the grid has measured the library.
+    static func yearFractions(buckets: [TimelineBucket]) -> [(year: String, fraction: Double)] {
         guard !buckets.isEmpty else { return [] }
         var seen = Set<String>()
         var marks: [(String, Double)] = []

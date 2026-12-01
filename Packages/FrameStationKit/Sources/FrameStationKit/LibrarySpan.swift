@@ -131,5 +131,80 @@ public struct LibrarySpan: Equatable {
         }
         return Target(day: day, rows: nil, unit: 0, offset: offset)
     }
+
+    // MARK: - The rail's marks
+
+    /// Where on the track dragging arrives at a day: the inverse of `target`,
+    /// which names a day from the moment its top passes the top of the screen.
+    ///
+    /// A library no taller than a screen has no travel, and every day would
+    /// sit at the top; it gets its days spread over the track by height
+    /// instead, which is at least a picture of it.
+    public func fraction(ofDay key: String, viewport: Double) -> Double? {
+        guard total > 0, let begin = start[key] else { return nil }
+        let travel = total - max(viewport, 0)
+        let fraction = travel > 1 ? begin / travel : begin / total
+        return min(max(fraction, 0), 1)
+    }
+
+    /// The first day of every year and every month, where dragging arrives
+    /// at it.
+    ///
+    /// What the rail labels by. It once placed them by how many days came
+    /// before, while the drag, the line and the grid went by height; a dump
+    /// of 1,673 photographs on one day of October 2022 is one day in that
+    /// count and half the library in height, so 2022 and 2023 crowded the top
+    /// of the rail and "Sep 2023" turned up where the rail said 2025.
+    public func marks(viewport: Double) -> RailMarks {
+        var years: [RailMarks.Mark] = []
+        var months: [RailMarks.Mark] = []
+        var year: Substring = ""
+        var month: Substring = ""
+        for key in order {
+            let thisYear = key.prefix(4)
+            guard thisYear.count == 4, thisYear.allSatisfy(\.isASCIIDigit),
+                  let fraction = fraction(ofDay: key, viewport: viewport) else { continue }
+            if thisYear != year {
+                year = thisYear
+                years.append(.init(label: String(thisYear), fraction: fraction))
+            }
+            // Day and month keys carry a month; a year-zoomed library doesn't.
+            guard key.count >= 7 else { continue }
+            let thisMonth = key.prefix(7)
+            if thisMonth != month {
+                month = thisMonth
+                months.append(.init(label: String(thisMonth), fraction: fraction))
+            }
+        }
+        return RailMarks(years: years, months: months)
+    }
+}
+
+/// The years and months down the rail, as fractions of its track: the same
+/// measure as the drag that follows them. See `LibrarySpan.marks(viewport:)`.
+public struct RailMarks: Equatable, Sendable {
+    public struct Mark: Equatable, Sendable {
+        /// `2023`, or `2023-09` for a month.
+        public let label: String
+        /// 0 at the top of the track, 1 at the bottom.
+        public let fraction: Double
+
+        public init(label: String, fraction: Double) {
+            self.label = label
+            self.fraction = fraction
+        }
+    }
+
+    public var years: [Mark]
+    public var months: [Mark]
+
+    public init(years: [Mark], months: [Mark]) {
+        self.years = years
+        self.months = months
+    }
+}
+
+private extension Character {
+    var isASCIIDigit: Bool { isASCII && isNumber }
 }
 

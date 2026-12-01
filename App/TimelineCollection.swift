@@ -1597,6 +1597,14 @@ struct TimelineCollection: UIViewRepresentable {
         private func report() {
             guard !isUpdating, let view, let layout, view.bounds.height > 0 else { return }
             let height = layout.contentHeight
+            // The scrubber's map of the library, once the layout has measured
+            // it. `updateUIView` publishes one too, but its first can come
+            // before the grid has a width, a map of height 0 that nothing
+            // replaced until the days changed: the drag, the line and the
+            // rail's years all fell back to counting photographs on an iPad.
+            if parent.progress.span?.total != Double(height) {
+                parent.progress.span = layout.span(keys: keys)
+            }
             let offset = contentY
             let report = ScrollReport(
                 offset: Double(offset),
