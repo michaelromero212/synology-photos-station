@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 import pillow_heif
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 
 # Bumped whenever the same file would give a different answer: a new model, a
 # new render size, a new sampling rule. The server analyzes again whatever an
@@ -61,6 +61,12 @@ VIDEO_FORMATS = {"mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "avi", "mpegts"}
 
 ort.disable_telemetry_events()
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+# A photo whose end is missing (a 2014 JPEG with its tail zeroed on some old
+# disk) is read as far as it goes, the rest left flat, as vips reads it for the
+# thumbnails and the phones for their own analysis. Refused, it sat "failed"
+# for good and the NAS's progress stayed one short of the library. A file that
+# decodes in full gives the same bytes as before, so ANALYZER_VERSION stays.
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 pillow_heif.register_heif_opener()
 Image.init()
 # The ones this Pillow can open. MPO isn't an opener of its own: the JPEG

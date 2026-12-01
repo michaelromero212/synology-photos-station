@@ -5,7 +5,7 @@
 Checks:
 - the models match their pinned hashes;
 - photos decode (a HEIC with an iOS 18 HDR gain map, a rotated JPEG, a PNG
-  with transparency), and so do videos;
+  with transparency, a JPEG cut short), and so do videos;
 - the same file gives the same bytes twice;
 - paths outside the allowed roots are refused.
 
@@ -144,6 +144,18 @@ def main():
         rgba = np.dstack([gradient(640, 480), np.full((480, 640), 128, dtype=np.uint8)])
         Image.fromarray(rgba, "RGBA").save(png)
         check_frames("PNG with transparency", analyzer.analyze(png, "photo"), 1)
+
+        # A JPEG whose second half is zeros, as an old copy's tail can be. It's
+        # read as far as it goes, as vips and the phones read it, not refused.
+        cut = os.path.join(work, "cut-short.jpg")
+        with open(jpeg, "rb") as f:
+            whole = f.read()
+        with open(cut, "wb") as f:
+            f.write(whole[: len(whole) // 2] + bytes(len(whole) - len(whole) // 2))
+        try:
+            check_frames("JPEG cut short", analyzer.analyze(cut, "photo"), 1)
+        except core.Rejected as r:
+            check("JPEG cut short is read as far as it goes", False, r.code)
 
         clip = os.path.join(work, "clip.mp4")
         codec = make_video(clip)
