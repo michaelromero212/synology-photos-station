@@ -20,6 +20,9 @@ struct InformationPanel: View {
     /// picture, and hides the "add a location" row entirely — there is no point
     /// inviting an edit the panel cannot carry out.
     var onEditLocation: (() -> Void)?
+    /// Supplied by hosts that can re-date the photo. Nil leaves the date as a
+    /// plain heading, as for someone who may only view the library.
+    var onEditDate: (() -> Void)?
     /// What the person's own devices recognized in the photo. Nil until it has
     /// been analyzed, and then there's no section at all.
     var observation: AssetObservationDetail?
@@ -238,13 +241,37 @@ struct InformationPanel: View {
 
     // MARK: - Date
 
+    /// Clickable when the host can re-date the photo, with "Adjust" beside it,
+    /// as Photos has it: the date is where people look when it's wrong, so
+    /// that's where fixing it starts, not only in a menu.
+    @ViewBuilder
     private var dateBlock: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(Self.longDate(detail.capturedAt, offset: detail.capturedTZOffset))
-                .font(.headline)
-            if let filename = detail.filename {
-                Text(filename).font(.subheadline).foregroundStyle(.secondary)
+        let block = HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.longDate(detail.capturedAt, offset: detail.capturedTZOffset))
+                    .font(.headline)
+                if let filename = detail.filename {
+                    Text(filename).font(.subheadline).foregroundStyle(.secondary)
+                }
             }
+            if onEditDate != nil {
+                Spacer(minLength: 8)
+                Text("Adjust")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.tint)
+            }
+        }
+        if let onEditDate {
+            Button(action: onEditDate) {
+                block.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Adjust date and time, \(Self.longDate(detail.capturedAt, offset: detail.capturedTZOffset))")
+            #if os(macOS)
+            .help("Edit Date & Time")
+            #endif
+        } else {
+            block
         }
     }
 

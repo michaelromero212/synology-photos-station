@@ -84,6 +84,9 @@ put(){
 # redate <library> <asset> <capturedAt> → status, as the app's Adjust Date sends it
 redate(){ code -X POST "$API/v1/spaces/$1/assets/capture-time" -H "$A" -H 'Content-Type: application/json' \
   -d "{\"items\":[{\"assetID\":\"$2\",\"capturedAt\":\"$3\"}]}"; }
+# redate_clock <library> <asset> <capturedAt> → status, sent as the photo's own clock
+redate_clock(){ code -X POST "$API/v1/spaces/$1/assets/capture-time" -H "$A" -H 'Content-Type: application/json' \
+  -d "{\"items\":[{\"assetID\":\"$2\",\"capturedAt\":\"$3\",\"isWallClock\":true}]}"; }
 sha6(){ q "SELECT left(sha256, 6) FROM assets WHERE id = '$1'"; }
 rows_in(){ q "SELECT count(*) FROM browse_entries be JOIN space_assets sa ON sa.id = be.space_asset_id
               WHERE sa.asset_id = '$1' AND be.path LIKE '%/$2/%'"; }
@@ -162,6 +165,26 @@ check "its file moves with its row" "$HOMES/owner/$TRIP/2022/02/IMG_9.jpg" \
 exists "and is there" "$HOMES/owner/$TRIP/2022/02/IMG_9.jpg"
 [ "$(until_there "$HOMES/member/$TRIP/2022/02/IMG_9.jpg" "" 15)" != never ] && ok "the member's copy follows" \
   || bad "the member's copy follows" "$HOMES/member/$TRIP/2022/02/IMG_9.jpg" "missing"
+
+echo "Re-dated by the photo's own clock"
+# What the app shows and edits is the photo's clock, carried as UTC. Sent as
+# such, the NAS applies the photo's own offset: 10:30 PM on May 31 in a UTC-4
+# place is 02:30 on June 1 in UTC, and the photo belongs in May.
+check "the NAS says it can" "1" \
+  "$(curl -s "$API/health" | grep -c '"capture-time-wall-clock"')"
+W=$(put "$LIB" IMG_W.jpg 2024-03-10T16:00:00Z)
+q "UPDATE assets SET captured_tz_off = -14400, local_captured_at = '2024-03-10 12:00:00' WHERE id = '$W'" >/dev/null
+until_there "$OWN/2024/03/IMG_W.jpg" >/dev/null
+check "set to 10:30 PM on May 31, its own clock" "200" "$(redate_clock "$LIB" "$W" 2024-05-31T22:30:00Z)"
+check "its clock is what was asked" "2024-05-31 22:30:00" \
+  "$(q "SELECT to_char(local_captured_at, 'YYYY-MM-DD HH24:MI:SS') FROM assets WHERE id = '$W'")"
+check "the moment is that clock in its own zone" "2024-06-01 02:30:00" \
+  "$(q "SELECT to_char(captured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') FROM assets WHERE id = '$W'")"
+[ "$(until_there "$MEM/2024/05/IMG_W.jpg" "" 15)" != never ] && ok "and its copies go to May, not June" \
+  || bad "and its copies go to May, not June" "$MEM/2024/05/IMG_W.jpg" "$(ls "$MEM/2024" 2>/dev/null | tr '\n' ' ')"
+check "a moment, as older apps send, still means a moment" "200" "$(redate "$LIB" "$W" 2024-05-31T22:30:00Z)"
+check "so its clock is four hours earlier" "2024-05-31 18:30:00" \
+  "$(q "SELECT to_char(local_captured_at, 'YYYY-MM-DD HH24:MI:SS') FROM assets WHERE id = '$W'")"
 
 echo "The walk gets past copies it can't move"
 # 600 rows first in the walk's order that it must step over: rebuilt photos

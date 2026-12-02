@@ -11,8 +11,15 @@ import SwiftUI
 /// was wrong by a fixed amount and everything should slide together, or these
 /// all happened at one moment. One photo gets no choice at all, because there
 /// isn't one to make.
+///
+/// Every time in it is the photo's own clock, carried as UTC as the timeline
+/// carries it, so the picker and the "Currently" line are shown in UTC: a
+/// photo taken at 3:00 PM reads 3:00 PM wherever this device is.
+/// `CaptureTimeEdit.request` says how it goes to the NAS.
 struct DateTimeEditorSheet: View {
     let items: [TimelineItem]
+    /// The NAS takes the photo's own clock (`ServerCapability.wallClockDates`).
+    let wallClock: Bool
     /// Applies the plan and reports how many took, plus how many files moved.
     let apply: ([EditCaptureTimeRequest.Item]) async -> MediaEditResponse?
     let onFinished: (String?) -> Void
@@ -21,23 +28,31 @@ struct DateTimeEditorSheet: View {
     @State private var target: Date
     @State private var isWorking = false
     @State private var failure: String?
+    /// What it says now, when the host knows better than the timeline item:
+    /// Info after an edit that left the viewer open.
+    private let current: Date?
 
     init(
         items: [TimelineItem],
+        current: Date? = nil,
+        wallClock: Bool,
         apply: @escaping ([EditCaptureTimeRequest.Item]) async -> MediaEditResponse?,
         onFinished: @escaping (String?) -> Void
     ) {
         self.items = items
+        self.current = current
+        self.wallClock = wallClock
         self.apply = apply
         self.onFinished = onFinished
         // Opens on the earliest shot's own time, so the common correction —
         // nudging a wrong time zone — starts from the real value rather than
         // from today.
         _target = State(
-            initialValue: CaptureTimeEdit.anchor(in: items)?.capturedAt ?? Date()
+            initialValue: current ?? CaptureTimeEdit.anchor(in: items)?.capturedAt ?? Date()
         )
     }
 
+    private static let clockZone = TimeZone(secondsFromGMT: 0) ?? .gmt
     private var anchor: TimelineItem? { CaptureTimeEdit.anchor(in: items) }
     private var isBulk: Bool { items.count > 1 }
 
@@ -49,11 +64,12 @@ struct DateTimeEditorSheet: View {
                         "Date & Time", selection: $target,
                         displayedComponents: [.date, .hourAndMinute]
                     )
+                    .environment(\.timeZone, Self.clockZone)
                 } header: {
                     Text(isBulk ? "New time for the earliest item" : "New date and time")
                 } footer: {
-                    if let original = anchor?.capturedAt {
-                        Text("Currently \(original.formatted(date: .abbreviated, time: .shortened)).")
+                    if let original = isBulk ? anchor?.capturedAt : (current ?? anchor?.capturedAt) {
+                        Text("Currently \(original.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: Self.clockZone))).")
                     }
                 }
 
@@ -118,7 +134,10 @@ struct DateTimeEditorSheet: View {
         isWorking = true
         failure = nil
         Task {
-            let plan = CaptureTimeEdit.plan(items: items, mode: mode, target: target)
+            let plan = CaptureTimeEdit.request(
+                CaptureTimeEdit.plan(items: items, mode: mode, target: target),
+                wallClock: wallClock
+            )
             guard let result = await apply(plan) else {
                 isWorking = false
                 failure = "Couldn't change the date. Nothing was moved."

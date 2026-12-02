@@ -49,6 +49,7 @@ struct HealthController: RouteCollection {
                 ServerCapability.deletedPreview,
                 ServerCapability.searchSuggestions,
                 ServerCapability.largeFaces,
+                ServerCapability.wallClockDates,
             ]
         )
     }

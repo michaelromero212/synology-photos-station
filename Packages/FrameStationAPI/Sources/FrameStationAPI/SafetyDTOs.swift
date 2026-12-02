@@ -21,6 +21,10 @@ public enum ServerCapability {
     /// `?size=768`. A NAS without it sends its small one whatever is asked,
     /// which a device would otherwise keep as the large one.
     public static let largeFaces = "large-faces"
+    /// Edit Date & Time can send the photo's own clock rather than a moment
+    /// (`EditCaptureTimeRequest.Item.isWallClock`), and the NAS applies each
+    /// photo's own UTC offset.
+    public static let wallClockDates = "capture-time-wall-clock"
 }
 
 // MARK: - Reports

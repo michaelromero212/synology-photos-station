@@ -439,7 +439,10 @@ struct TimelineView: View {
         // nobody is fixing a timestamp with a remote.
         #if !os(tvOS)
         .sheet(isPresented: $showDateEditor) {
-            DateTimeEditorSheet(items: editingItems) { plan in
+            DateTimeEditorSheet(
+                items: editingItems,
+                wallClock: session.supports(ServerCapability.wallClockDates)
+            ) { plan in
                 try? await session.client?.setCaptureTimes(spaceID: space.id, items: plan)
             } onFinished: { done in
                 showDateEditor = false
@@ -454,6 +457,7 @@ struct TimelineView: View {
                 // waiting for the next poll would leave a visibly wrong grid.
                 Task { await store?.refresh() }
             }
+            .task { await session.loadCapabilities() }
         }
         #endif
         #if !os(tvOS)

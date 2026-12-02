@@ -209,4 +209,31 @@ final class MediaEditTests: XCTestCase {
         let plan = CaptureTimeEdit.plan(items: items, mode: .shift, target: .now)
         XCTAssertEqual(Set(plan.map(\.assetID)), Set(items.map(\.assetID)))
     }
+
+    /// 3:00 PM on Oct 13, 2026, the photo's own clock, carried as UTC.
+    private let threePM = Date(timeIntervalSince1970: 1_791_903_600)   // 2026-10-13T15:00:00Z
+
+    /// A NAS that takes the photo's clock gets it as it is, marked as such.
+    func testAWallClockRequestSendsTheClockAsItIs() {
+        let plan = [EditCaptureTimeRequest.Item(assetID: UUID(), capturedAt: threePM)]
+        let sent = CaptureTimeEdit.request(plan, wallClock: true)
+        XCTAssertEqual(sent[0].capturedAt, threePM)
+        XCTAssertEqual(sent[0].isWallClock, true)
+        XCTAssertEqual(sent[0].assetID, plan[0].assetID)
+    }
+
+    /// An older NAS takes a moment: the clock read in this device's zone.
+    /// 3:00 PM in New York in October (UTC-4) is 19:00Z; in January (UTC-5),
+    /// 20:00Z. Unchanged, it would have been taken as 15:00Z, four hours early.
+    func testAnOlderNASGetsTheClockReadInTheDevicesZone() throws {
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let plan = [EditCaptureTimeRequest.Item(assetID: UUID(), capturedAt: threePM)]
+        let sent = CaptureTimeEdit.request(plan, wallClock: false, zone: newYork)
+        XCTAssertNil(sent[0].isWallClock)
+        XCTAssertEqual(sent[0].capturedAt.timeIntervalSince(threePM), 4 * 3600, accuracy: 0.001)
+
+        let january = threePM.addingTimeInterval(92 * 86_400)        // 2027-01-13T15:00:00Z
+        let winter = CaptureTimeEdit.moment(fromClock: january, in: newYork)
+        XCTAssertEqual(winter.timeIntervalSince(january), 5 * 3600, accuracy: 0.001)
+    }
 }

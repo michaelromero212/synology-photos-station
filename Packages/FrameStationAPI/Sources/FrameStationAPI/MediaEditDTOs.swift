@@ -125,10 +125,18 @@ public struct EditCaptureTimeRequest: Codable, Sendable {
     public struct Item: Codable, Sendable, Hashable {
         public let assetID: UUID
         public let capturedAt: Date
+        /// True when `capturedAt` is the photo's own clock carried as UTC, as
+        /// `TimelineItem.capturedAt` is: 3:00 PM where it was taken is sent as
+        /// 15:00Z, and the NAS applies the photo's own UTC offset to find the
+        /// moment. Nil or false: `capturedAt` is the moment itself, as before.
+        /// Only sent to a NAS that lists `ServerCapability.wallClockDates`; an
+        /// older one would take the clock for the moment.
+        public let isWallClock: Bool?
 
-        public init(assetID: UUID, capturedAt: Date) {
+        public init(assetID: UUID, capturedAt: Date, isWallClock: Bool? = nil) {
             self.assetID = assetID
             self.capturedAt = capturedAt
+            self.isWallClock = isWallClock
         }
     }
 

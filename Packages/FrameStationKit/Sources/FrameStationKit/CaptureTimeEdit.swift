@@ -10,8 +10,15 @@ import Foundation
 /// should slide together. This is those two, named.
 ///
 /// Pure arithmetic, and deliberately client-side. The server takes a list of
-/// absolute timestamps, so the sheet can show precisely what it is about to
-/// apply — and neither side has to reimplement the other's idea of "shift".
+/// timestamps, so the sheet can show precisely what it is about to apply — and
+/// neither side has to reimplement the other's idea of "shift".
+///
+/// Every time here is the photo's own clock, carried as UTC, because that's
+/// what `TimelineItem.capturedAt` is: a photo taken at 3:00 PM in New York is
+/// 15:00Z. The sheet shows and edits it in UTC so it reads 3:00 PM, and
+/// `request` says how to send it. Until 12-01 the plan went out as moments,
+/// so the picker opened four or five hours early and Apply moved the photo by
+/// that much even when nothing was changed.
 public enum CaptureTimeEdit {
     public enum Mode: String, CaseIterable, Sendable {
         /// Everything slides by the same amount, keeping the gaps between shots.
@@ -51,5 +58,33 @@ public enum CaptureTimeEdit {
                 )
             }
         }
+    }
+
+    /// A plan, ready to send. To a NAS with `ServerCapability.wallClockDates`
+    /// the clock goes as it is, and the NAS applies each photo's own UTC
+    /// offset, so a photo from another time zone comes out right too. An
+    /// older NAS takes a moment, so the clock is read in `zone`, this device's:
+    /// right for every photo taken in the zone the device is in.
+    public static func request(
+        _ plan: [EditCaptureTimeRequest.Item], wallClock: Bool, zone: TimeZone = .current
+    ) -> [EditCaptureTimeRequest.Item] {
+        plan.map {
+            wallClock
+                ? EditCaptureTimeRequest.Item(assetID: $0.assetID, capturedAt: $0.capturedAt, isWallClock: true)
+                : EditCaptureTimeRequest.Item(assetID: $0.assetID, capturedAt: moment(fromClock: $0.capturedAt, in: zone))
+        }
+    }
+
+    /// The moment a clock reading carried as UTC means in `zone`: 15:00Z read
+    /// in New York in October is 19:00Z.
+    public static func moment(fromClock clock: Date, in zone: TimeZone) -> Date {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        var there = Calendar(identifier: .gregorian)
+        there.timeZone = zone
+        let parts = utc.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second, .nanosecond], from: clock
+        )
+        return there.date(from: parts) ?? clock
     }
 }

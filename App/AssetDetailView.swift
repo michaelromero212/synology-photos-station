@@ -337,6 +337,9 @@ struct AssetDetailView: View {
     @State private var showSlideshow = false
     @State private var showTagEditor = false
     @State private var showDateEditor = false
+    /// Set when the photo was re-dated from Info, so the viewer leaves once
+    /// Info has finished closing rather than in the middle of it.
+    @State private var leaveAfterInfo = false
     @State private var isWorking = false
     @Environment(\.dismiss) private var dismiss
     /// This viewer's place among the open ones — what moves the floating tab
@@ -566,14 +569,27 @@ struct AssetDetailView: View {
                 Task { await model.flash(message.text) }
             }
         }
-        .sheet(isPresented: $showInfo) {
-            InformationSheet(model: currentModel, session: session) { showInfo = false }
+        .sheet(isPresented: $showInfo, onDismiss: {
+            // Re-dated from Info: the photo belongs to another day now, so
+            // back to the grid, as after Edit Date & Time in the menu.
+            if leaveAfterInfo {
+                leaveAfterInfo = false
+                leave()
+            }
+        }) {
+            InformationSheet(model: currentModel, session: session, onRedated: {
+                leaveAfterInfo = true
+                showInfo = false
+            }) { showInfo = false }
         }
         .sheet(item: $addRequest) { _ in
             addToSharedAlbum(currentItem, model: currentModel)
         }
         .sheet(isPresented: $showDateEditor) {
-            DateTimeEditorSheet(items: [currentItem]) { plan in
+            DateTimeEditorSheet(
+                items: [currentItem],
+                wallClock: session.supports(ServerCapability.wallClockDates)
+            ) { plan in
                 try? await session.client?.setCaptureTimes(spaceID: space.id, items: plan)
             } onFinished: { done in
                 showDateEditor = false
@@ -583,6 +599,7 @@ struct AssetDetailView: View {
                 // keep swiping through a list that has quietly gone stale.
                 if done != nil { leave() }
             }
+            .task { await session.loadCapabilities() }
         }
         .sheet(isPresented: $showTagEditor) {
             TagEditorSheet(
@@ -2222,10 +2239,22 @@ private struct InformationSheet: View {
     /// closes it, so a second dismissal inside the panel would be a control that
     /// competes with the one the user just pressed.
     var isInspector = false
+    /// Called once the photo has been re-dated from the panel. The iPhone and
+    /// iPad viewer leaves for the grid, as after Edit Date & Time in its menu;
+    /// nil stays on the photo with the panel showing its new date.
+    var onRedated: (() -> Void)? = nil
     let onDone: () -> Void
 
     @State private var showCreditEditor = false
     @State private var showLocationEditor = false
+    @State private var showDateEditor = false
+
+    /// Anyone who may add to the library may re-date what's in it, as the
+    /// server has it (`MediaEditController.editCaptureTime`): not a viewer.
+    private func mayEditDate(_ detail: AssetDetail) -> Bool {
+        guard let space = session.spaces.first(where: { $0.id == detail.spaceID }) else { return false }
+        return space.role != .viewer
+    }
 
     /// In a shared space, for its owner or for whoever the photo counts as
     /// added by. See `SpacePermissions.mayChangeCredit`.
@@ -2279,6 +2308,7 @@ private struct InformationSheet: View {
                 detail: detail,
                 onEditCredit: mayEditCredit(detail) ? { showCreditEditor = true } : nil,
                 onEditLocation: { showLocationEditor = true },
+                onEditDate: mayEditDate(detail) ? { showDateEditor = true } : nil,
                 observation: model.observation,
                 nasObservation: model.nasObservation,
                 peopleSection: model.photoPeople.flatMap { found in
@@ -2310,6 +2340,29 @@ private struct InformationSheet: View {
                         Task { await model.loadDetail(client) }
                     }
                 }
+            }
+            .sheet(isPresented: $showDateEditor) {
+                DateTimeEditorSheet(
+                    items: [model.item],
+                    // The clock Info shows, which an edit that left the viewer
+                    // open has already moved on from the timeline item's.
+                    current: detail.capturedTZOffset.flatMap { offset in
+                        detail.capturedAt?.addingTimeInterval(TimeInterval(offset))
+                    },
+                    wallClock: session.supports(ServerCapability.wallClockDates)
+                ) { plan in
+                    try? await session.client?.setCaptureTimes(spaceID: detail.spaceID, items: plan)
+                } onFinished: { done in
+                    showDateEditor = false
+                    guard done != nil else { return }
+                    // Re-read, so the panel shows the date the server now has,
+                    // then let the host decide whether the viewer stays.
+                    if let client = session.client {
+                        Task { await model.loadDetail(client) }
+                    }
+                    onRedated?()
+                }
+                .task { await session.loadCapabilities() }
             }
             .sheet(isPresented: $showCreditEditor) {
                 CreditEditorSheet(

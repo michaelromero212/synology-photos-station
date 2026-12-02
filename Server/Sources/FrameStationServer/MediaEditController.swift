@@ -361,15 +361,34 @@ struct MediaEditController: RouteCollection {
                         assetID: item.assetID, spaceID: spaceID, on: sql
                     ) else { continue }
 
-                    try await sql.raw("""
-                        UPDATE assets
-                        SET captured_at = \(bind: item.capturedAt),
-                            local_captured_at =
-                                (\(bind: item.capturedAt)
-                                 + COALESCE(captured_tz_off, 0) * interval '1 second')
-                                AT TIME ZONE 'UTC'
-                        WHERE id = \(bind: item.assetID)
-                        """).run()
+                    // The photo's own clock (what the app shows and edits), or
+                    // a moment. Either way `local_captured_at` stays the
+                    // moment plus the photo's own offset, as derivation keeps it.
+                    struct Moment: Decodable { let capturedAt: Date }
+                    let moment: Moment?
+                    if item.isWallClock == true {
+                        moment = try await sql.raw("""
+                            UPDATE assets
+                            SET local_captured_at = \(bind: item.capturedAt) AT TIME ZONE 'UTC',
+                                captured_at =
+                                    ((\(bind: item.capturedAt) AT TIME ZONE 'UTC')
+                                     - COALESCE(captured_tz_off, 0) * interval '1 second')
+                                    AT TIME ZONE 'UTC'
+                            WHERE id = \(bind: item.assetID)
+                            RETURNING captured_at AS "capturedAt"
+                            """).first(decoding: Moment.self)
+                    } else {
+                        moment = try await sql.raw("""
+                            UPDATE assets
+                            SET captured_at = \(bind: item.capturedAt),
+                                local_captured_at =
+                                    (\(bind: item.capturedAt)
+                                     + COALESCE(captured_tz_off, 0) * interval '1 second')
+                                    AT TIME ZONE 'UTC'
+                            WHERE id = \(bind: item.assetID)
+                            RETURNING captured_at AS "capturedAt"
+                            """).first(decoding: Moment.self)
+                    }
 
                     // Other devices learn about this the same way they learn
                     // about everything else — the photo has to re-bucket on
@@ -380,8 +399,8 @@ struct MediaEditController: RouteCollection {
                     )
                     updated += 1
 
-                    if let path = target.storagePath,
-                       let destination = Self.relocationTarget(for: path, newDate: item.capturedAt) {
+                    if let path = target.storagePath, let moment,
+                       let destination = Self.relocationTarget(for: path, newDate: moment.capturedAt) {
                         moves.append((path, destination))
                     }
                 }
