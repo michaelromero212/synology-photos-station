@@ -425,6 +425,16 @@ on Btrfs. A hand-taken `pgdump-before-*.sql.gz` in `backups/` is superseded once
 the deploy is confirmed, so remove the older ones (see "Cleaning up after a
 deploy").
 
+**A migration's running time is downtime.** It runs before the server answers
+anything, so every app gets "Couldn't reach your NAS" until it's done. Time it
+before shipping: run it on the dev library inside `BEGIN … ROLLBACK` with
+`\timing on`, and work out how it grows with the NAS's row counts. A correlated
+subquery per row (`UPDATE … SET x = (SELECT … WHERE … OR …)`) grows as rows ×
+table and took about 5 minutes on the NAS for 1,952 rows (0043, 2026-12-01),
+where a set-based `UPDATE … FROM (SELECT DISTINCT ON …)` doing the same work ran
+20× faster on the dev library. And let the redeploy script wait for `/health` long
+enough: 0043's script gave up after 2 minutes, with the server still migrating.
+
 ---
 
 ## Gotchas, each one earned
