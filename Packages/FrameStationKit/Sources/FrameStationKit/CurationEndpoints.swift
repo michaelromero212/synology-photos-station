@@ -50,27 +50,6 @@ extension FrameStationClient {
         try await post("v1/spaces/\(spaceID)/curation/observations", body: request)
     }
 
-    /// What this person's devices saw in one photo. Nil when it hasn't been
-    /// analyzed, and from a server that predates curation.
-    public func observation(spaceID: UUID, assetID: UUID) async throws -> AssetObservationDetail? {
-        do {
-            return try await get("v1/spaces/\(spaceID)/assets/\(assetID)/observation")
-        } catch FrameStationClientError.http(status: 404, reason: _) {
-            return nil
-        }
-    }
-
-    /// What the NAS's own analyzer saw in one photo or video. Nil when it
-    /// hasn't, for anyone it doesn't analyze, and from a server that predates
-    /// it.
-    public func nasObservation(spaceID: UUID, assetID: UUID) async throws -> NASObservationDetail? {
-        do {
-            return try await get("v1/spaces/\(spaceID)/assets/\(assetID)/nas-observation")
-        } catch FrameStationClientError.http(status: 404, reason: _) {
-            return nil
-        }
-    }
-
     /// Photos the NAS calls a birthday whose writing this person's devices
     /// haven't read at `readingVersion`, newest first. Always empty for
     /// someone without People. Nil from a server that predates reading it.

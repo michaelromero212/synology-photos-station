@@ -70,6 +70,10 @@ struct DateTimeEditorSheet: View {
                 } footer: {
                     if let original = isBulk ? anchor?.capturedAt : (current ?? anchor?.capturedAt) {
                         Text("Currently \(original.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: Self.clockZone))).")
+                            // A Mac's grouped form puts footers on the right,
+                            // in the body's color; iOS's are like this already.
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -87,6 +91,8 @@ struct DateTimeEditorSheet: View {
                         Text(mode == .shift
                              ? "Every item moves by the same amount, so the order and spacing between them stay as they were."
                              : "Every item is set to exactly this date and time.")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -108,6 +114,10 @@ struct DateTimeEditorSheet: View {
                     }
                 }
             }
+            // Grouped everywhere, as the Mac's other sheets are: the Mac's
+            // default lays a Form out in two columns, which clipped the
+            // picker's label and the folder note in a sheet this narrow.
+            .formStyle(.grouped)
             .navigationTitle("Edit Date & Time")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -126,7 +136,8 @@ struct DateTimeEditorSheet: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 420)
+        // Sized to what it holds: one photo has no Apply choice to show.
+        .frame(minWidth: 440, minHeight: isBulk ? 440 : 280)
         #endif
     }
 

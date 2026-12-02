@@ -38,15 +38,10 @@ final class AssetDetailModel {
     /// schedule — see `loadPreview`.
     private var hasLoadedPreview = false
     private var isLoadingPreview = false
-    /// What this person's devices recognized in the photo, for the Information
-    /// panel. See `loadObservation`.
-    var observation: AssetObservationDetail?
-    /// What the NAS's analyzer saw, for someone it analyzes. Nil otherwise.
-    var nasObservation: NASObservationDetail?
     /// Who the NAS found in it, for someone with People: their own library,
     /// analyzed by the NAS. Nil otherwise, and then no People section.
     var photoPeople: PhotoPeopleResponse?
-    private var hasLoadedObservation = false
+    private var hasLoadedPeople = false
 
     let item: TimelineItem
     private let spaceID: UUID
@@ -158,16 +153,12 @@ final class AssetDetailModel {
 
     /// Fetched when the Information panel opens rather than with the photo, so
     /// swiping through a day costs nothing extra. Quiet on failure on purpose,
-    /// unlike `loadDetail`: a photo not analyzed yet, or a NAS that predates
-    /// curation, simply has no Detected section.
-    func loadObservation(_ client: FrameStationClient) async {
-        guard !hasLoadedObservation else { return }
-        hasLoadedObservation = true
-        async let device = try? await client.observation(spaceID: spaceID, assetID: item.assetID)
-        async let nas = try? await client.nasObservation(spaceID: spaceID, assetID: item.assetID)
-        async let people = try? await client.photoPeople(spaceID: spaceID, assetID: item.assetID)
-        (observation, nasObservation) = await (device, nas)
-        photoPeople = await people ?? nil
+    /// unlike `loadDetail`: a photo nobody's been found in, or a NAS without
+    /// People, simply has no People section.
+    func loadPeople(_ client: FrameStationClient) async {
+        guard !hasLoadedPeople else { return }
+        hasLoadedPeople = true
+        photoPeople = (try? await client.photoPeople(spaceID: spaceID, assetID: item.assetID)) ?? nil
     }
 
     /// Never swallow the error here. An earlier version caught and ignored it,
@@ -2309,8 +2300,6 @@ private struct InformationSheet: View {
                 onEditCredit: mayEditCredit(detail) ? { showCreditEditor = true } : nil,
                 onEditLocation: { showLocationEditor = true },
                 onEditDate: mayEditDate(detail) ? { showDateEditor = true } : nil,
-                observation: model.observation,
-                nasObservation: model.nasObservation,
                 peopleSection: model.photoPeople.flatMap { found in
                     found.faces.isEmpty ? nil : AnyView(
                         PhotoPeopleSection(
@@ -2321,7 +2310,7 @@ private struct InformationSheet: View {
                 }
             )
             .task {
-                if let client = session.client { await model.loadObservation(client) }
+                if let client = session.client { await model.loadPeople(client) }
             }
             .sheet(isPresented: $showLocationEditor) {
                 LocationEditorSheet(
