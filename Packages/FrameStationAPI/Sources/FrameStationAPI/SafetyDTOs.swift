@@ -25,6 +25,12 @@ public enum ServerCapability {
     /// (`EditCaptureTimeRequest.Item.isWallClock`), and the NAS applies each
     /// photo's own UTC offset.
     public static let wallClockDates = "capture-time-wall-clock"
+    /// A file whose probe carried `UploadProbeRequest.commit` is committed by
+    /// the NAS the moment its last chunk lands, so a phone that iOS has
+    /// suspended needn't be woken to finish it. A second commit of the same
+    /// upload, the phone's own included, answers with the first one's result,
+    /// and a chunk sent to a finished upload is accepted rather than refused.
+    public static let uploadAutoCommit = "upload-autocommit"
 }
 
 // MARK: - Reports

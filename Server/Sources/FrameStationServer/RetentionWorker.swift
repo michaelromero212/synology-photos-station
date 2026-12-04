@@ -29,7 +29,8 @@ extension Retention {
 /// (`forget`), by their devices and by the NAS's analyzer, faces included, so
 /// a photo deleted for good leaves nothing about itself behind. And it clears
 /// away uploads that were started and never finished
-/// (`sweepAbandonedUploads`), which nothing else ever did.
+/// (`sweepAbandonedUploads`), which nothing else ever did, and the record of
+/// when each chunk arrived once it's 90 days old (`sweepChunkArrivals`).
 actor RetentionWorker {
     private let app: Application
     private let interval: Duration
@@ -129,6 +130,40 @@ actor RetentionWorker {
         } catch {
             app.logger.error("uploads: clearing abandoned uploads failed: \(String(reflecting: error))")
         }
+
+        do {
+            let arrivals = try await Self.sweepChunkArrivals(on: sql)
+            if arrivals > 0 {
+                app.logger.info("uploads: removed \(arrivals) chunk arrival record(s) older than \(Self.chunkArrivalDays) days")
+            }
+        } catch is CancellationError {
+        } catch {
+            app.logger.error("uploads: clearing old chunk arrivals failed: \(String(reflecting: error))")
+        }
+    }
+
+    // MARK: - Chunk arrivals
+
+    /// How long the record of when each chunk arrived is kept
+    /// (`upload_chunk_arrivals`). Long enough to look back on how a backup
+    /// went weeks later; it's a diagnostic, not part of anyone's library.
+    static let chunkArrivalDays = 90
+
+    /// Deletes chunk arrival records older than `chunkArrivalDays`. Returns how
+    /// many went.
+    ///
+    /// Cheap: the index 0044 made on `received_at` finds them, and an hourly
+    /// pass only ever has an hour's worth to remove.
+    static func sweepChunkArrivals(on sql: any SQLDatabase) async throws -> Int {
+        struct CountRow: Decodable { let count: Int }
+        return try await sql.raw("""
+            WITH gone AS (
+                DELETE FROM upload_chunk_arrivals
+                WHERE received_at < now() - (\(bind: chunkArrivalDays) * interval '1 day')
+                RETURNING 1
+            )
+            SELECT count(*)::int AS count FROM gone
+            """).first(decoding: CountRow.self)?.count ?? 0
     }
 
     // MARK: - Abandoned uploads

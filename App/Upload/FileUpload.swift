@@ -10,6 +10,7 @@ import CryptoKit
 import FrameStationAPI
 import FrameStationKit
 import Foundation
+import os
 
 /// The resumable upload, from a file on disk to a committed asset.
 ///
@@ -63,12 +64,27 @@ enum FileUpload {
     /// resumes from exactly there. Defaults to nil, so the Mac drop and the
     /// share sheet — both of which are someone standing there watching — behave
     /// exactly as before.
+    ///
+    /// On iOS, `handOff` queues every chunk of the file with iOS at once rather
+    /// than a couple at a time — see `handOffChunks` for why that is what makes
+    /// cellular as quick as Wi-Fi. `preparation`, when given, is released the
+    /// moment the file is in iOS's hands, so the caller's next file can start
+    /// getting ready while this one is still on the wire. `sourceIsScratch`
+    /// says `file` is a copy made for this upload and may be deleted as soon as
+    /// its chunks are written, which halves the disk a large video needs.
+    ///
+    /// `onlyUnmetered` puts "Wi-Fi Only" on every chunk request, so iOS itself
+    /// holds a queued chunk back on cellular or a personal hotspot.
     static func send(
         file: URL,
         descriptor: UploadDescriptor,
         to spaceID: UUID,
         client: FrameStationClient,
         isAutomaticBackup: Bool = false,
+        handOff: Bool = true,
+        onlyUnmetered: Bool = false,
+        sourceIsScratch: Bool = false,
+        preparation: AsyncLimiter.Permit? = nil,
         shouldContinue: (@Sendable () async -> Bool)? = nil,
         onPhase: (@Sendable (Phase) -> Void)? = nil
     ) async throws -> Result {
@@ -78,10 +94,15 @@ enum FileUpload {
 
         let digest = try hashFile(at: file)
 
+        // The commit goes with the probe, so a NAS that can will commit the
+        // file itself when its last chunk lands: the app may be asleep by then.
+        // See `ServerCapability.uploadAutoCommit`. A NAS that can't ignores it.
+        let commitRequest = descriptor.commitRequest(spaceID: spaceID)
         let probe = try await client.probeUpload(
             UploadProbeRequest(
                 spaceID: spaceID, sha256: digest, byteSize: size,
-                filename: descriptor.filename, isAutomaticBackup: isAutomaticBackup
+                filename: descriptor.filename, isAutomaticBackup: isAutomaticBackup,
+                commit: commitRequest
             )
         )
 
@@ -116,12 +137,32 @@ enum FileUpload {
 
         case .need, .partial:
             guard let uploadID = probe.uploadID else { throw UploadError.noUploadSession }
+            #if os(iOS)
+            if handOff {
+                try await handOffChunks(
+                    probe: probe, uploadID: uploadID, file: file, client: client,
+                    total: size, onlyUnmetered: onlyUnmetered,
+                    sourceIsScratch: sourceIsScratch, preparation: preparation,
+                    shouldContinue: shouldContinue, onPhase: onPhase
+                )
+            } else {
+                try await sendChunks(
+                    probe: probe, uploadID: uploadID, file: file, client: client,
+                    total: size, onlyUnmetered: onlyUnmetered,
+                    shouldContinue: shouldContinue, onPhase: onPhase
+                )
+            }
+            #else
             try await sendChunks(
                 probe: probe, uploadID: uploadID, file: file, client: client,
-                total: size, shouldContinue: shouldContinue, onPhase: onPhase
+                total: size, onlyUnmetered: onlyUnmetered,
+                shouldContinue: shouldContinue, onPhase: onPhase
             )
+            #endif
+            // A NAS that committed the file itself answers with that commit's
+            // result, so this is the same call either way.
             let committed = try await client.commitUpload(
-                uploadID: uploadID, descriptor.commitRequest(spaceID: spaceID)
+                uploadID: uploadID, commitRequest
             )
             #if os(iOS)
             // Before the thumbnail handover below, not after it. The grid can
@@ -174,6 +215,7 @@ enum FileUpload {
         file: URL,
         client: FrameStationClient,
         total: Int64,
+        onlyUnmetered: Bool,
         shouldContinue: (@Sendable () async -> Bool)?,
         onPhase: (@Sendable (Phase) -> Void)?
     ) async throws {
@@ -244,9 +286,10 @@ enum FileUpload {
                     #if os(iOS)
                     // Through the background session, so a chunk in flight when
                     // iOS suspends us still lands.
-                    let request = try await client.chunkUploadRequest(
+                    var request = try await client.chunkUploadRequest(
                         uploadID: uploadID, index: index
                     )
+                    if onlyUnmetered { request.restrictToUnmetered() }
                     let (_, response) = try await BackgroundTransfers.shared.upload(
                         request, fromFile: part
                     ) { sentInChunk in
@@ -278,6 +321,251 @@ enum FileUpload {
             try await group.waitForAll()
         }
     }
+
+    #if os(iOS)
+    /// Disk kept free while chunk files are written ahead. A phone nearly out
+    /// of space has bigger problems than a slow upload, so below this a file
+    /// is staged a few chunks at a time instead of all at once.
+    private static let stagingReserve: Int64 = 1_500_000_000
+
+    /// Hands every missing chunk of the file to iOS at once, then waits for
+    /// them to land.
+    ///
+    /// Why all at once: iOS keeps sending a suspended app's background-session
+    /// tasks at full speed only if they were queued while the app was in
+    /// front. Two chunks at a time meant that once the app was put away, every
+    /// later chunk was queued from the background, which iOS treats as
+    /// discretionary and holds for Wi-Fi. That is the 11-26 cellular upload: a
+    /// 1.74 GB video that took five hours, finishing only when the phone got
+    /// home. Queued whole, the video carries on at whatever the cellular link
+    /// gives it, and the NAS commits it when the last chunk lands
+    /// (`ServerCapability.uploadAutoCommit`), so nothing waits for the app.
+    ///
+    /// Chunks iOS is already sending for this upload — from before a relaunch,
+    /// or a run that was paused — are waited for, not sent twice. One queued
+    /// from the background is promoted when the app comes to the front (see
+    /// `BackgroundTransfers.promoteDeferredChunks`), so it needn't be here.
+    ///
+    /// Each chunk is its own file, because a background upload can only send a
+    /// whole file. Written ahead as far as the disk allows (`stagingReserve`);
+    /// past that, a chunk is written as an earlier one lands.
+    private static func handOffChunks(
+        probe: UploadProbeResponse,
+        uploadID: UUID,
+        file: URL,
+        client: FrameStationClient,
+        total: Int64,
+        onlyUnmetered: Bool,
+        sourceIsScratch: Bool,
+        preparation: AsyncLimiter.Permit?,
+        shouldContinue: (@Sendable () async -> Bool)?,
+        onPhase: (@Sendable (Phase) -> Void)?
+    ) async throws {
+        let transfers = BackgroundTransfers.shared
+        let chunkSize = Int64(probe.chunkSize)
+        func length(of index: Int) -> Int64 {
+            max(min(chunkSize, total - Int64(index) * chunkSize), 0)
+        }
+        let progress = ChunkProgress(
+            alreadySent: total - probe.missingChunks.reduce(0) { $0 + length(of: $1) },
+            total: total
+        )
+        // A photo is one chunk and a video many, and each waits in its own
+        // queue, so a photo never waits behind a video's chunks.
+        let lane: BackgroundTransfers.Lane = probe.chunkCount == 1 ? .small : .large
+
+        let missing = Set(probe.missingChunks)
+        var adopted = await transfers.outstandingChunks(uploadID: uploadID)
+            .filter { missing.contains($0.key) }
+        var stopped: [ChunkTransfer] = []
+        for (index, transfer) in adopted {
+            let allowsCellular = transfer.task.originalRequest?.allowsCellularAccess ?? true
+            let notStarted = transfer.task.countOfBytesSent == 0
+            // Queued before "Wi-Fi Only" changed. Stopped if it may no longer
+            // use cellular; queued again if it now may and hasn't started.
+            let wrongNetwork = (onlyUnmetered && allowsCellular)
+                || (!onlyUnmetered && !allowsCellular && notStarted)
+            if wrongNetwork {
+                transfer.task.cancel()
+                stopped.append(transfer)
+                adopted[index] = nil
+            }
+        }
+        // Their files are the ones about to be written again, and a stopped
+        // task deletes its file when it finishes. So it finishes first.
+        for transfer in stopped { _ = try? await transfers.completion(of: transfer) }
+        let toQueue = probe.missingChunks.filter { adopted[$0] == nil }
+
+        enum Finished: Sendable { case chunk, watcher }
+
+        try await withThrowingTaskGroup(of: Finished.self) { group in
+            do {
+                // While the chunks travel, the caller can still say stop —
+                // backup switched off, or the phone has left Wi-Fi under "Wi-Fi
+                // Only". Asked every second rather than before every chunk,
+                // since the chunks are no longer sent one by one.
+                if let shouldContinue {
+                    group.addTask {
+                        while !Task.isCancelled {
+                            try await Task.sleep(for: .seconds(1))
+                            if await !shouldContinue() { throw UploadError.pausedByCaller }
+                        }
+                        return .watcher
+                    }
+                }
+                var traveling = 0
+                for (index, transfer) in adopted {
+                    let bytes = length(of: index)
+                    group.addTask {
+                        let response = try await transfers.completion(of: transfer) { sent in
+                            onPhase?(.sending(sent: progress.sending(index, sent: sent), total: total))
+                        }
+                        // Finished, so iOS is done with its file — the run that
+                        // wrote it isn't here to clear it up.
+                        try? FileManager.default.removeItem(
+                            at: ChunkTag.fileURL(uploadID: uploadID, index: index)
+                        )
+                        try checkChunk(response, index: index)
+                        onPhase?(.sending(sent: progress.finished(index, bytes: bytes), total: total))
+                        return .chunk
+                    }
+                    traveling += 1
+                }
+
+                if !toQueue.isEmpty {
+                    let handle = try FileHandle(forReadingFrom: file)
+                    defer { try? handle.close() }
+                    for index in toQueue {
+                        if let shouldContinue, await !shouldContinue() {
+                            throw UploadError.pausedByCaller
+                        }
+                        // Out of room: wait for a chunk to land and free its
+                        // file. With nothing traveling, write it regardless, so
+                        // a full phone still makes progress a chunk at a time.
+                        while traveling > 0, !hasRoom(for: length(of: index)) {
+                            if try await group.next() == .chunk { traveling -= 1 }
+                        }
+                        let part = ChunkTag.fileURL(uploadID: uploadID, index: index)
+                        // In a pool of its own, as in `hashFile`: the read comes
+                        // back autoreleased and should be gone once it's on disk.
+                        let written: Bool = try autoreleasepool {
+                            try handle.seek(toOffset: UInt64(index) * UInt64(probe.chunkSize))
+                            let data = try handle.read(upToCount: probe.chunkSize) ?? Data()
+                            guard !data.isEmpty else { return false }
+                            try data.write(to: part, options: .atomic)
+                            return true
+                        }
+                        guard written else { continue }
+                        var request = try await client.chunkUploadRequest(
+                            uploadID: uploadID, index: index
+                        )
+                        if onlyUnmetered { request.restrictToUnmetered() }
+                        let transfer = await transfers.handOff(
+                            request, fromFile: part, uploadID: uploadID, index: index,
+                            lane: lane
+                        )
+                        let bytes = length(of: index)
+                        group.addTask {
+                            let response: URLResponse
+                            do {
+                                response = try await transfers.completion(of: transfer) { sent in
+                                    onPhase?(.sending(
+                                        sent: progress.sending(index, sent: sent), total: total
+                                    ))
+                                }
+                            } catch is CancellationError {
+                                // Only the wait ended. iOS is still sending
+                                // this chunk, from this file.
+                                throw CancellationError()
+                            } catch {
+                                try? FileManager.default.removeItem(at: part)
+                                throw error
+                            }
+                            try? FileManager.default.removeItem(at: part)
+                            try checkChunk(response, index: index)
+                            onPhase?(.sending(
+                                sent: progress.finished(index, bytes: bytes), total: total
+                            ))
+                            return .chunk
+                        }
+                        traveling += 1
+                    }
+                }
+
+                // Every chunk is in iOS's hands. The source has done its job,
+                // and the caller's next file can start getting ready.
+                if sourceIsScratch { try? FileManager.default.removeItem(at: file) }
+                await preparation?.release()
+
+                while traveling > 0 {
+                    if try await group.next() == .chunk { traveling -= 1 }
+                }
+                group.cancelAll()
+            } catch {
+                // Told to stop — backup switched off, or "Wi-Fi Only" and the
+                // phone has left Wi-Fi — or the NAS refused a chunk for good:
+                // whatever iOS still holds for this file goes too. What landed
+                // stays on the NAS for the next probe.
+                //
+                // Anything else leaves iOS sending, a 408 included. On 12-04,
+                // over HTTP/2, iOS opened a stream for every chunk of a video
+                // at once and fed a few at a time; the proxy gave up on one
+                // that waited a minute for its first byte, and the app stopped
+                // all 27 of the video's chunks over it. The retry a moment
+                // later queued them again from the background, where iOS may
+                // hold them for Wi-Fi: the five-hour upload this design exists
+                // to prevent. Left alone they are still queued from the front,
+                // and the next try's probe finds them and waits instead.
+                switch error {
+                case UploadError.pausedByCaller:
+                    await transfers.cancel(uploadID: uploadID)
+                case UploadError.chunkRejected(let status, _)
+                    where TransferFailure.classify(httpStatus: status) != .unreachable:
+                    await transfers.cancel(uploadID: uploadID)
+                default:
+                    break
+                }
+                handOffLog.error(
+                    "stopped waiting on \(uploadID.uuidString, privacy: .public): \(Self.describe(error), privacy: .public)"
+                )
+                // The waits end now; the chunks don't.
+                group.cancelAll()
+                throw error
+            }
+        }
+    }
+
+    /// An error's kind and code, without the URL a `URLError` carries.
+    private static func describe(_ error: any Error) -> String {
+        if let url = error as? URLError { return "URLError \(url.code.rawValue)" }
+        return String(reflecting: error)
+    }
+
+    private static let handOffLog = Logger(
+        subsystem: "com.michaelromero.FrameStation", category: "upload"
+    )
+
+    /// Turns anything but a 2xx into the error that names the chunk.
+    private static func checkChunk(_ response: URLResponse, index: Int) throws {
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode)
+        else {
+            throw UploadError.chunkRejected(
+                (response as? HTTPURLResponse)?.statusCode ?? -1, index
+            )
+        }
+    }
+
+    /// Whether `bytes` more can be written ahead and still leave
+    /// `stagingReserve` free.
+    private static func hasRoom(for bytes: Int64) -> Bool {
+        let folder = FileManager.default.temporaryDirectory
+        guard let free = try? folder.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage else { return true }
+        return free - bytes > stagingReserve
+    }
+    #endif
 
     /// How much of one file has been sent, with chunks finishing out of order.
     ///
@@ -398,6 +686,19 @@ enum FileUpload {
         }
     }
     #endif
+}
+
+extension URLRequest {
+    /// "Wi-Fi Only", said to iOS: never over cellular, a personal hotspot, or
+    /// Low Data Mode. Each covers what another misses — `isExpensive` once
+    /// reported a cellular-only phone as unmetered (see `ConnectionMonitor`),
+    /// and a hotspot is reached over Wi-Fi. iOS holds a queued request until a
+    /// network it may use comes along.
+    mutating func restrictToUnmetered() {
+        allowsCellularAccess = false
+        allowsExpensiveNetworkAccess = false
+        allowsConstrainedNetworkAccess = false
+    }
 }
 
 enum UploadError: LocalizedError {

@@ -50,6 +50,7 @@ struct HealthController: RouteCollection {
                 ServerCapability.searchSuggestions,
                 ServerCapability.largeFaces,
                 ServerCapability.wallClockDates,
+                ServerCapability.uploadAutoCommit,
             ]
         )
     }

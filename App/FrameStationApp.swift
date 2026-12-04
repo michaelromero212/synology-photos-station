@@ -141,7 +141,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
         // session finishes. The box states that assumption explicitly instead
         // of weakening the property's type to hide the warning.
         let box = UncheckedSendableBox(completionHandler)
-        BackgroundTransfers.shared.setSystemCompletionHandler { box.value() }
+        BackgroundTransfers.shared.setSystemCompletionHandler(for: identifier) { box.value() }
     }
 
     func application(

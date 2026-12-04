@@ -944,7 +944,7 @@ final class BackupEngine {
 
     /// Every reason a run may send right now: backup switched on, a network
     /// "Wi-Fi Only" allows, and power "Only While Charging" allows. Asked before
-    /// each file, and before each chunk of one.
+    /// each file, and while each one is on its way.
     private var maySend: Bool {
         settings.enabled && allowedOnCurrentNetwork && allowedOnCurrentPower
     }
@@ -1417,12 +1417,25 @@ final class BackupEngine {
             let result = try await AssetUploader.send(
                 asset, descriptor: item.descriptor, to: spaceID, client: client,
                 resource: resource, isAutomaticBackup: true,
-                // Asked before every chunk, so a file that is part-way up when
-                // the phone leaves the house stops there rather than finishing
-                // over cellular — or when backup is switched off, or the phone
-                // comes off its charger under "Only While Charging". `drainLane`
+                // The whole file goes to iOS at once, so it keeps going at full
+                // speed once the app is put away, on cellular too. Not under
+                // "Only While Charging": iOS can't be told to wait for power,
+                // and a file it was sending would carry on off the charger. That
+                // setting keeps sending a couple of chunks at a time, each asked
+                // about first.
+                handOff: !settings.chargingOnly,
+                // And iOS itself keeps every chunk off cellular under "Wi-Fi
+                // Only", including ones still queued after the app is suspended.
+                onlyUnmetered: settings.wifiOnly,
+                // Asked before every chunk is queued, and every second while a
+                // file's chunks travel, so a file that is part-way up when the
+                // phone leaves the house stops there rather than finishing over
+                // cellular — or when backup is switched off, or the phone comes
+                // off its charger under "Only While Charging". `drainLane`
                 // re-checks the same gates between items; this is the same
-                // question asked often enough to matter on a video.
+                // question asked often enough to matter on a video. While the
+                // app is suspended nothing asks, which is why "Wi-Fi Only" also
+                // rides on the requests themselves.
                 //
                 // Unwrapped before the hop, not optional-chained across it.
                 // `self?.x` inside the `MainActor.run` closure reads the

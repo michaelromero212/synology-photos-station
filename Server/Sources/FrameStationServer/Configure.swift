@@ -227,6 +227,23 @@ func startBackgroundWork(_ app: Application) async {
     // ./FrameStationServer invite` is enough to strand a job on a live system.
     guard app.running != nil else { return }
 
+    // Claims to finish an upload (`UploadController.claimFinish`) left by a
+    // server that stopped partway through one. This is the only server, so
+    // any claim it finds at start is a dead one, and leaving it would turn
+    // away the phone's commits of that file for ten minutes. Here and not in
+    // `configure`, which runs for one-off commands too: an `invite` run beside
+    // a live server must not let go of a finish that server has under way.
+    do {
+        try await app.withPinnedConnection { sql in
+            try await sql.raw("""
+                UPDATE upload_sessions SET commit_claimed_at = NULL
+                WHERE commit_claimed_at IS NOT NULL AND committed_at IS NULL
+                """).run()
+        }
+    } catch {
+        app.logger.error("uploads: couldn't clear unfinished commit claims: \(String(reflecting: error))")
+    }
+
     // Heal any live asset that reached the grid without a thumbnail, or
     // whose thumbnail job ran out of tries, and only then start the lanes.
     // Thumbnails outrank everything else in the queue, but only the ones

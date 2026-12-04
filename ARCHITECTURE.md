@@ -476,6 +476,37 @@ That's why the upload can `await` a background task: if the continuation dies
 with the process, the work still finishes. The `await` is a convenience for the
 common case, not the correctness mechanism.
 
+**A whole file goes to iOS at once.** iOS sends a background task at full speed
+after the app is suspended only if it was queued while the app was in front; one
+queued from the background is discretionary and can wait hours for Wi-Fi and
+power. On 11-26 that made a 1.74 GB video take five hours over cellular: the app
+queued two chunks at a time, so every later chunk was queued from the background.
+So `FileUpload.handOffChunks` queues every chunk of a file while the app is in
+front, and the NAS commits the file itself when the last one lands
+(`upload-autocommit`, below). A chunk that does get queued from the background is
+tagged so and queued again when the app comes back (`promoteDeferredChunks`).
+Backups under "Only While Charging" still send a couple of chunks at a time,
+since iOS can't be told to wait for a charger.
+
+**Two queues.** A background session sends strictly in the order its tasks were
+queued and ignores task priority, so with one session every photo queued after a
+video waited for all of it (three minutes behind 417 MB in the 12-04 lab).
+`BackgroundTransfers.Lane` puts one-chunk files in one session and the chunks of
+anything bigger in another, each with its own connections, so photos share the
+link with a video instead of queueing behind it. Over HTTP/2, which DSM's proxy
+speaks, each session is one connection and iOS runs several of its chunks at
+once (about seven in the lab); the per-host connection limits only bite over
+HTTP/1.1.
+
+**A run that stops waiting leaves the chunks with iOS.** Only being told to stop
+(backup off, "Wi-Fi Only" off Wi-Fi) or a chunk the NAS refused cancels what iOS
+holds for a file. Any other failure ends the wait and nothing else: the chunks
+stay queued from the front, and the next probe finds them by their
+`taskDescription` (`fs-chunk <upload> <index>`) and waits on them rather than
+sending them again from wherever the app is then. Several runs may wait on one
+chunk: the same photo saved twice is two files with one hash, and the NAS gives
+both one upload.
+
 Wake-ups use two kinds of request, and both run the same wake-up
 (`BackupRuntime.wake`). A `BGProcessingTask` gets minutes and can require external
 power, which is what a backlog needs; iOS decides when, typically overnight on
@@ -879,6 +910,14 @@ appends to `change_log` in the same transaction as the change.
 4. `commit` → server re-verifies the hash, moves `incoming/` → `blobs/`,
    extracts EXIF, enqueues thumbnails, inserts `assets` + `space_assets` +
    `change_log` in one transaction.
+
+   Or the server does it itself (`upload-autocommit`, migration 0044): a probe
+   may carry the commit request, and the chunk that completes the file commits
+   it before answering. The client's own `commit` afterwards gets the stored
+   result. One finisher at a time, by `commit_claimed_at` (claims expire after
+   ten minutes and are cleared at startup); others wait for its result. Each
+   chunk's arrival is kept for 90 days in `upload_chunk_arrivals`, which is how
+   an upload's timing is read back afterwards.
 
 **Large files must be client-chunked.** iOS background `URLSession` upload
 tasks cannot resume mid-file — a failed transfer restarts from zero, which

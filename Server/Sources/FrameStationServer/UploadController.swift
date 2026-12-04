@@ -41,6 +41,44 @@ struct UploadController: RouteCollection {
         let filename: String
         let chunkCount: Int
         let committed: Bool
+        /// Another request holds the claim to finish it (`claimFinish`).
+        let finishing: Bool
+        let assetID: UUID?
+        let spaceAssetID: UUID?
+        let changeSeq: Int64?
+        let deduplicated: Bool?
+
+        /// What its commit made, when that is on record. Nil for an upload
+        /// committed before migration 0044 kept it.
+        var result: CommitUploadResponse? {
+            guard let assetID, let spaceAssetID, let changeSeq, let deduplicated else { return nil }
+            return CommitUploadResponse(
+                assetID: assetID, spaceAssetID: spaceAssetID,
+                deduplicated: deduplicated, changeSeq: changeSeq
+            )
+        }
+    }
+
+    /// The commit a probe sent ahead, as `upload_sessions.commit_request`
+    /// keeps it until the last chunk lands.
+    ///
+    /// Dates as Foundation's own number, not the ISO 8601 the wire uses: that
+    /// keeps whole seconds only, and what comes back out has to be the very
+    /// request the probe carried, so a file committed here is recorded exactly
+    /// as the phone's own commit would have recorded it. Storage, not the wire,
+    /// so `FrameStationCoding` doesn't apply.
+    enum PendingCommit {
+        static func encode(_ request: CommitUploadRequest) throws -> String {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .deferredToDate
+            return String(decoding: try encoder.encode(request), as: UTF8.self)
+        }
+
+        static func decode(_ text: String) throws -> CommitUploadRequest {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .deferredToDate
+            return try decoder.decode(CommitUploadRequest.self, from: Data(text.utf8))
+        }
     }
 
     // MARK: - Probe
@@ -56,6 +94,11 @@ struct UploadController: RouteCollection {
         }
         guard input.byteSize > 0 else {
             throw Abort(.badRequest, reason: "byteSize must be positive.")
+        }
+        // For this probe's library and no other: the contributor check below
+        // is what lets the NAS commit it later without the phone.
+        if let commit = input.commit, commit.spaceID != input.spaceID {
+            throw Abort(.badRequest, reason: "commit.spaceID must be the probe's spaceID.")
         }
 
         try await SpaceAccess.requireContributor(
@@ -109,6 +152,11 @@ struct UploadController: RouteCollection {
         // bigint and Postgres has no repeat(text, bigint) overload. It must be a
         // ByteBuffer — [UInt8] binds as a Postgres array, not bytea.
         let emptyMask = ByteBuffer(bytes: [UInt8](repeating: 0, count: (chunkCount + 7) / 8))
+        // Kept so the NAS can commit the file the moment its last chunk lands
+        // (`autoCommit`). A re-probe replaces it, nil included: the latest
+        // prober's word is the one that counts, and an older app that probes
+        // again commits for itself, as it always has.
+        let pendingCommit = try input.commit.map(PendingCommit.encode)
 
         // Without waiting for the disk to confirm it, the way `uploadChunk`
         // notes a chunk. Waiting made every file's first request wait on hard
@@ -125,14 +173,15 @@ struct UploadController: RouteCollection {
                 guard let row = try await sql.raw("""
                     INSERT INTO upload_sessions
                         (user_id, space_id, device_id, sha256, byte_size, filename,
-                         chunk_size, chunk_count, received_mask)
+                         chunk_size, chunk_count, received_mask, commit_request)
                     VALUES
                         (\(bind: device.userID), \(bind: input.spaceID), \(bind: device.deviceID),
                          \(bind: sha), \(bind: input.byteSize), \(bind: input.filename),
                          \(bind: Self.chunkSize), \(bind: chunkCount),
-                         \(bind: emptyMask))
+                         \(bind: emptyMask), \(bind: pendingCommit)::jsonb)
                     ON CONFLICT (user_id, sha256) WHERE committed_at IS NULL
-                    DO UPDATE SET updated_at = now(), space_id = EXCLUDED.space_id
+                    DO UPDATE SET updated_at = now(), space_id = EXCLUDED.space_id,
+                                  commit_request = EXCLUDED.commit_request
                     RETURNING id
                     """).first(decoding: IDRow.self) else {
                     throw Abort(.internalServerError, reason: "Could not open upload session.")
@@ -197,13 +246,26 @@ struct UploadController: RouteCollection {
 
     @Sendable
     func uploadChunk(req: Request) async throws -> ChunkAcceptedResponse {
+        // From the start, so the log line of a file committed here counts the
+        // time its last chunk took to be written as well.
+        var timing = CommitTiming()
         let device = try req.auth.require(AuthenticatedDevice.self)
         let uploadID = try req.parameters.require("uploadID", as: UUID.self)
         let index = try req.parameters.require("index", as: Int.self)
 
         let session = try await loadSession(uploadID: uploadID, userID: device.userID, on: req.sql)
-        guard !session.committed else {
-            throw Abort(.conflict, reason: "This upload was already committed.")
+        // Finished, or being finished, so there's nothing for this chunk to
+        // add. The phone hands iOS a whole file's chunks at once and the NAS
+        // commits the file when the last one lands, so iOS can still deliver
+        // one it had queued after the file is done. Refusing it only made the
+        // phone retry a chunk the file no longer needs. While it's being
+        // finished every chunk is in by definition, and writing this one again
+        // would write into a file that is being hashed and moved.
+        if session.committed || session.finishing {
+            return ChunkAcceptedResponse(
+                receivedChunks: session.chunkCount, chunkCount: session.chunkCount,
+                missingChunks: []
+            )
         }
         guard index >= 0, index < session.chunkCount else {
             throw Abort(.badRequest, reason: "Chunk index out of range.")
@@ -243,15 +305,26 @@ struct UploadController: RouteCollection {
         // against its SHA-256 before it is kept. Waiting cost every chunk — and
         // so every photo — a trip to hard drives that were busy writing
         // thumbnails. The commit that records the photo still waits, as it must.
+        //
+        // The arrival goes in with it (`upload_chunk_arrivals`), under the same
+        // terms: a record of when each chunk came, so a past upload can show
+        // whether the phone sent steadily or in bursts. Only if the session is
+        // still there, as the note of the chunk is.
+        let chunkBytes = buffer.readableBytes
         try await req.withPinnedConnection { sql in
             try await sql.raw("BEGIN").run()
             do {
                 try await sql.raw("SET LOCAL synchronous_commit TO OFF").run()
                 try await sql.raw("""
-                    UPDATE upload_sessions
-                    SET received_mask = set_bit(received_mask, \(bind: index), 1),
-                        updated_at = now()
-                    WHERE id = \(bind: uploadID)
+                    WITH noted AS (
+                        UPDATE upload_sessions
+                        SET received_mask = set_bit(received_mask, \(bind: index), 1),
+                            updated_at = now()
+                        WHERE id = \(bind: uploadID)
+                        RETURNING id
+                    )
+                    INSERT INTO upload_chunk_arrivals (upload_id, idx, bytes)
+                    SELECT id, \(bind: index)::int, \(bind: chunkBytes)::int FROM noted
                     """).run()
                 try await sql.raw("COMMIT").run()
             } catch {
@@ -264,11 +337,69 @@ struct UploadController: RouteCollection {
             uploadID: uploadID, chunkCount: session.chunkCount, on: req.sql
         )
 
-        return ChunkAcceptedResponse(
+        let accepted = ChunkAcceptedResponse(
             receivedChunks: session.chunkCount - missing.count,
             chunkCount: session.chunkCount,
             missingChunks: missing
         )
+        if missing.isEmpty {
+            timing.mark("chunk")
+            await autoCommit(session: session, device: device, req: req, timing: timing)
+        }
+        return accepted
+    }
+
+    /// Commits a file whose last chunk just landed, with the commit its probe
+    /// sent ahead (`UploadProbeRequest.commit`), so the phone needn't be awake
+    /// for it. Does nothing for an upload whose probe sent none, as from an
+    /// older app, which commits for itself.
+    ///
+    /// The reason is cellular. The phone hands iOS a whole file's chunks at
+    /// once so they keep going at full speed after the app is suspended, and
+    /// the app may well be asleep when the last one lands. On 11-26 a 1.74 GB
+    /// video took five hours because the app had to be woken for every step.
+    ///
+    /// Never throws: the chunk itself was accepted either way, and the phone's
+    /// own commit, or its next probe, brings any real problem to light. Nor does
+    /// it wait when another request already holds the file (`finish`); that
+    /// one reports for both.
+    private func autoCommit(
+        session: SessionRow, device: AuthenticatedDevice, req: Request, timing: CommitTiming
+    ) async {
+        struct PendingRow: Decodable { let commitRequest: String? }
+        var timing = timing
+        do {
+            guard let text = try await req.sql.raw("""
+                SELECT commit_request::text AS "commitRequest" FROM upload_sessions
+                WHERE id = \(bind: session.id) AND committed_at IS NULL
+                """).first(decoding: PendingRow.self)?.commitRequest
+            else { return }
+            let input = try PendingCommit.decode(text)
+
+            // Checked at the probe, but access can be taken away while a file
+            // is on its way, and the phone isn't here to be told.
+            try await SpaceAccess.requireContributor(
+                spaceID: input.spaceID, userID: session.userID, on: req.sql
+            )
+            timing.mark("checks")
+
+            switch try await finish(
+                session: session, input: input, device: device,
+                waitForOthers: false, req: req, timing: &timing
+            ) {
+            case .here(let result):
+                let summary = timing.summary
+                req.logger.info(
+                    "auto-committed \(session.filename) (\(session.byteSize) bytes, dedup: \(result.deduplicated)) when its last chunk landed in \(summary)"
+                )
+            case .elsewhere, .busy:
+                break
+            }
+        } catch {
+            req.logger.warning(
+                "auto-commit of \(session.filename) (upload \(session.id)) failed, left to the phone: \(String(reflecting: error))"
+            )
+        }
     }
 
     // MARK: - Commit
@@ -283,8 +414,16 @@ struct UploadController: RouteCollection {
         var timing = CommitTiming()
 
         let session = try await loadSession(uploadID: uploadID, userID: device.userID, on: req.sql)
-        guard !session.committed else {
-            throw Abort(.conflict, reason: "This upload was already committed.")
+        if session.committed {
+            // Most often the NAS committed it when its last chunk landed
+            // (`autoCommit`) and this is the phone catching up, so it gets
+            // what that commit made. One committed before migration 0044,
+            // which kept no result, gets the refusal it always got.
+            guard let earlier = session.result else {
+                throw Abort(.conflict, reason: "This upload was already committed.")
+            }
+            req.logger.debug("commit of \(session.filename) answered with its earlier result")
+            return earlier
         }
 
         try await SpaceAccess.requireContributor(
@@ -300,6 +439,173 @@ struct UploadController: RouteCollection {
 
         timing.mark("checks")
 
+        switch try await finish(
+            session: session, input: input, device: device,
+            waitForOthers: true, req: req, timing: &timing
+        ) {
+        case .here(let result):
+            let summary = timing.summary
+            req.logger.info(
+                "committed \(session.filename) (\(session.byteSize) bytes, dedup: \(result.deduplicated)) in \(summary)"
+            )
+            return result
+        case .elsewhere(let result):
+            let summary = timing.summary
+            req.logger.info(
+                "commit of \(session.filename) answered with the result of the one already under way, in \(summary)"
+            )
+            return result
+        case .busy:
+            // Only without waiting, which this doesn't ask for.
+            throw Abort(.conflict, reason: "This upload is already being committed.")
+        }
+    }
+
+    // MARK: - Finish
+
+    /// How long a claim to finish an upload holds before another request may
+    /// take it over: far past the slowest real finish, a large video's hash
+    /// and move, so only a server that died partway leaves one this old.
+    static let finishClaimSeconds = 600
+
+    /// How long a commit waits for another request's finish before giving up.
+    static let finishWait: Duration = .seconds(120)
+
+    /// How a `finish` ended for the request that asked for it.
+    private enum Finish {
+        /// This request put the file together and recorded it.
+        case here(CommitUploadResponse)
+        /// Another request did, and this is what it made.
+        case elsewhere(CommitUploadResponse)
+        /// Another request has it, finished or under way, and this one was
+        /// told not to wait.
+        case busy
+    }
+
+    /// Puts an upload's file together and records it, once, however many
+    /// requests ask. The phone's commit and the chunk that completes the file
+    /// (`autoCommit`) both come here.
+    ///
+    /// One finisher per upload, by claim. Two at once used to break the file:
+    /// `assemble` discards staging when it's done, so the second found nothing,
+    /// failed with a `BlobStoreError` and deleted the session, and the phone
+    /// was told its finished upload had failed. Now the first to claim the
+    /// upload finishes it; a later one waits, when `waitForOthers`, and
+    /// answers with what the first made. A finish that fails without deleting
+    /// the upload lets go, so a waiting commit takes it up itself.
+    private func finish(
+        session: SessionRow, input: CommitUploadRequest, device: AuthenticatedDevice,
+        waitForOthers: Bool, req: Request, timing: inout CommitTiming
+    ) async throws -> Finish {
+        let deadline = ContinuousClock.now + Self.finishWait
+        while true {
+            if try await claimFinish(uploadID: session.id, req: req) {
+                return .here(try await finishClaimed(
+                    session: session, input: input, device: device, req: req, timing: &timing
+                ))
+            }
+            guard waitForOthers else { return .busy }
+            if let result = try await awaitFinish(
+                uploadID: session.id, userID: session.userID, until: deadline, on: req.sql
+            ) {
+                timing.mark("waited")
+                return .elsewhere(result)
+            }
+            // Let go without finishing, and the upload is still here: try it
+            // here, unless the wait has already run out.
+            guard ContinuousClock.now < deadline else {
+                throw Abort(.conflict, reason: "This upload is still being committed.")
+            }
+        }
+    }
+
+    /// Takes the claim to finish an upload. False when it's committed already
+    /// or another request holds a claim younger than `finishClaimSeconds`.
+    ///
+    /// One statement, so two requests can't both take it: the second's update
+    /// waits on the first's row lock, then finds the claim set and matches
+    /// nothing. Without waiting for the disk, like a chunk's note: a claim lost
+    /// to a power cut was held by a server that is gone too, and the commit
+    /// that follows waits for the disk, which makes this durable with it.
+    private func claimFinish(uploadID: UUID, req: Request) async throws -> Bool {
+        let lifetime = Self.finishClaimSeconds
+        return try await req.withPinnedConnection { sql -> Bool in
+            try await sql.raw("BEGIN").run()
+            do {
+                try await sql.raw("SET LOCAL synchronous_commit TO OFF").run()
+                let claimed = try await sql.raw("""
+                    UPDATE upload_sessions SET commit_claimed_at = now()
+                    WHERE id = \(bind: uploadID) AND committed_at IS NULL
+                      AND (commit_claimed_at IS NULL
+                           OR commit_claimed_at < now() - (\(bind: lifetime) * interval '1 second'))
+                    RETURNING id
+                    """).first(decoding: IDRow.self) != nil
+                try await sql.raw("COMMIT").run()
+                return claimed
+            } catch {
+                try? await sql.raw("ROLLBACK").run()
+                throw error
+            }
+        }
+    }
+
+    /// Waits for another request's finish, reading the session every 250 ms.
+    /// Returns what it made, or nil if it let go without finishing and the
+    /// upload is still there to try again.
+    ///
+    /// Throws 404 when the session goes, which is how a failed finish ends
+    /// (`finishClaimed`), and what the phone gets for that upload from then
+    /// on; 409 when the wait runs out.
+    private func awaitFinish(
+        uploadID: UUID, userID: UUID, until deadline: ContinuousClock.Instant,
+        on sql: any SQLDatabase
+    ) async throws -> CommitUploadResponse? {
+        while true {
+            let session = try await loadSession(uploadID: uploadID, userID: userID, on: sql)
+            if session.committed {
+                guard let result = session.result else {
+                    throw Abort(.conflict, reason: "This upload was already committed.")
+                }
+                return result
+            }
+            guard session.finishing else { return nil }
+            guard ContinuousClock.now < deadline else {
+                throw Abort(.conflict, reason: "This upload is still being committed.")
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    /// The finish itself, under the claim `claimFinish` took: checks the file
+    /// against its hash, moves it into the blob store, reads it, and records
+    /// it, which clears the claim with the rest. Any failure lets go of the
+    /// claim, so a later commit can try again.
+    private func finishClaimed(
+        session: SessionRow, input: CommitUploadRequest, device: AuthenticatedDevice,
+        req: Request, timing: inout CommitTiming
+    ) async throws -> CommitUploadResponse {
+        let uploadID = session.id
+        do {
+            return try await assembleAndRecord(
+                session: session, input: input, device: device, req: req, timing: &timing
+            )
+        } catch {
+            // Let go, so a waiting commit or a later one can try again. A
+            // failure that deleted the session leaves no row, and this matches
+            // nothing.
+            try? await req.sql.raw("""
+                UPDATE upload_sessions SET commit_claimed_at = NULL
+                WHERE id = \(bind: uploadID) AND committed_at IS NULL
+                """).run()
+            throw error
+        }
+    }
+
+    private func assembleAndRecord(
+        session: SessionRow, input: CommitUploadRequest, device: AuthenticatedDevice,
+        req: Request, timing: inout CommitTiming
+    ) async throws -> CommitUploadResponse {
+        let uploadID = session.id
         let fileExtension = BlobStore.fileExtension(for: session.filename)
         let blob: URL
         do {
@@ -355,11 +661,6 @@ struct UploadController: RouteCollection {
         )
 
         timing.mark("record")
-
-        let summary = timing.summary
-        req.logger.info(
-            "committed \(session.filename) (\(session.byteSize) bytes, dedup: \(result.deduplicated)) in \(summary)"
-        )
         return result
     }
 
@@ -367,6 +668,9 @@ struct UploadController: RouteCollection {
     /// the change, the activity, what the file says, and the jobs that render
     /// it. Shared by `commit` and `BackgroundUploadController`, which differ only
     /// in how the bytes arrived.
+    ///
+    /// With an `uploadID`, it also marks that upload committed in the same
+    /// transaction, with what the commit made (`markCommitted`).
     ///
     /// One copy per library. Two uploads of the same file can race: the app's
     /// own and the one iOS sends in the background, or two of the person's
@@ -423,16 +727,15 @@ struct UploadController: RouteCollection {
                       AND a.sha256 = \(bind: sha256)
                     LIMIT 1
                     """).first(decoding: PlacedRow.self) {
-                    if let uploadID {
-                        try await sql.raw("""
-                            UPDATE upload_sessions SET committed_at = now() WHERE id = \(bind: uploadID)
-                            """).run()
-                    }
-                    try await sql.raw("COMMIT").run()
-                    return CommitUploadResponse(
+                    let result = CommitUploadResponse(
                         assetID: placed.assetID, spaceAssetID: placed.id,
                         deduplicated: true, changeSeq: 0
                     )
+                    if let uploadID {
+                        try await Self.markCommitted(uploadID: uploadID, result: result, on: sql)
+                    }
+                    try await sql.raw("COMMIT").run()
+                    return result
                 }
 
                 let alreadyStored = try await sql.raw("""
@@ -550,25 +853,46 @@ struct UploadController: RouteCollection {
                     }
                 }
 
-                if let uploadID {
-                    try await sql.raw("""
-                        UPDATE upload_sessions SET committed_at = now() WHERE id = \(bind: uploadID)
-                        """).run()
-                }
-
-                try await sql.raw("COMMIT").run()
-
-                return CommitUploadResponse(
+                let result = CommitUploadResponse(
                     assetID: asset.id,
                     spaceAssetID: placement.id,
                     deduplicated: alreadyStored,
                     changeSeq: seq
                 )
+                if let uploadID {
+                    try await Self.markCommitted(uploadID: uploadID, result: result, on: sql)
+                }
+
+                try await sql.raw("COMMIT").run()
+
+                return result
             } catch {
                 try? await sql.raw("ROLLBACK").run()
                 throw error
             }
         }
+    }
+
+    /// Marks an upload committed, inside `record`'s transaction, with what the
+    /// commit made, and lets go of the claim to finish it.
+    ///
+    /// The result is kept so a second commit of the same upload answers with
+    /// it rather than a refusal: the NAS commits a file when its last chunk
+    /// lands (`autoCommit`), and the phone, when it next wakes, commits it too
+    /// and needs to learn what it became.
+    private static func markCommitted(
+        uploadID: UUID, result: CommitUploadResponse, on sql: any SQLDatabase
+    ) async throws {
+        try await sql.raw("""
+            UPDATE upload_sessions
+            SET committed_at = now(),
+                commit_claimed_at = NULL,
+                asset_id = \(bind: result.assetID),
+                space_asset_id = \(bind: result.spaceAssetID),
+                change_seq = \(bind: result.changeSeq),
+                deduplicated = \(bind: result.deduplicated)
+            WHERE id = \(bind: uploadID)
+            """).run()
     }
 
     /// Runs `body` inside a savepoint, so a failure in it undoes only its own
@@ -819,7 +1143,14 @@ struct UploadController: RouteCollection {
                    byte_size   AS "byteSize",
                    filename,
                    chunk_count AS "chunkCount",
-                   (committed_at IS NOT NULL) AS committed
+                   (committed_at IS NOT NULL) AS committed,
+                   (commit_claimed_at IS NOT NULL
+                    AND commit_claimed_at >= now() - (\(bind: Self.finishClaimSeconds) * interval '1 second'))
+                       AS finishing,
+                   asset_id       AS "assetID",
+                   space_asset_id AS "spaceAssetID",
+                   change_seq     AS "changeSeq",
+                   deduplicated
             FROM upload_sessions
             WHERE id = \(bind: uploadID)
             """).first(decoding: SessionRow.self) else {

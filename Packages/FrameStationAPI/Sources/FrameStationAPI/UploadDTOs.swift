@@ -35,16 +35,29 @@ public struct UploadProbeRequest: Codable, Sendable {
     /// deleted should not come back on its own, but should come back if you ask
     /// for it. Defaults to false so a deliberate action is never refused.
     public let isAutomaticBackup: Bool
+    /// What the commit will say, sent ahead so the NAS can commit the file
+    /// itself when its last chunk arrives. See `ServerCapability.uploadAutoCommit`.
+    ///
+    /// The reason is cellular. iOS only sends a suspended app's chunks at full
+    /// speed if they were queued while the app was in front, so the app hands
+    /// over a whole file's chunks at once and may well be asleep when the last
+    /// one lands. Without this the photo waited, uploaded but not in the
+    /// library, until something woke the app to commit it.
+    ///
+    /// Its `spaceID` must be this request's. Nil, as from an older app, means
+    /// the phone commits as it always has.
+    public let commit: CommitUploadRequest?
 
     public init(
         spaceID: UUID, sha256: String, byteSize: Int64, filename: String,
-        isAutomaticBackup: Bool = false
+        isAutomaticBackup: Bool = false, commit: CommitUploadRequest? = nil
     ) {
         self.spaceID = spaceID
         self.sha256 = sha256
         self.byteSize = byteSize
         self.filename = filename
         self.isAutomaticBackup = isAutomaticBackup
+        self.commit = commit
     }
 
     /// Decoded with a default rather than as a required key.
@@ -62,6 +75,7 @@ public struct UploadProbeRequest: Codable, Sendable {
         filename = try container.decode(String.self, forKey: .filename)
         isAutomaticBackup =
             try container.decodeIfPresent(Bool.self, forKey: .isAutomaticBackup) ?? false
+        commit = try container.decodeIfPresent(CommitUploadRequest.self, forKey: .commit)
     }
 }
 

@@ -28,6 +28,8 @@ enum AssetUploader {
         client: FrameStationClient,
         resource: PHAssetResource? = nil,
         isAutomaticBackup: Bool = false,
+        handOff: Bool = true,
+        onlyUnmetered: Bool = false,
         shouldContinue: (@Sendable () async -> Bool)? = nil,
         onPhase: (@Sendable (Phase) -> Void)? = nil
     ) async throws -> Result {
@@ -35,18 +37,31 @@ enum AssetUploader {
             throw UploadError.noExportableResource
         }
 
+        // The export, hash and chunking are the heavy part, and only a few
+        // files do them at once (`UploadConcurrency.preparing`). Given back as
+        // soon as the file is in iOS's hands, so more lanes than that can be
+        // waiting on the network while the next file gets ready.
+        onPhase?(.preparing)
+        let preparation = await UploadConcurrency.preparing.permit()
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("fs-upload-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: scratch) }
+        defer {
+            try? FileManager.default.removeItem(at: scratch)
+            Task { await preparation.release() }
+        }
 
-        onPhase?(.preparing)
         try await PhotoLibraryScanner.export(resource, to: scratch)
 
         let result = try await FileUpload.send(
             file: scratch, descriptor: descriptor, to: spaceID, client: client,
             isAutomaticBackup: isAutomaticBackup,
+            handOff: handOff, onlyUnmetered: onlyUnmetered,
+            sourceIsScratch: true, preparation: preparation,
             shouldContinue: shouldContinue, onPhase: onPhase
         )
+        // Released already if the file was handed to iOS; for a file the NAS
+        // already had, or one sent a chunk at a time, it's released here.
+        await preparation.release()
 
         // Hand over a thumbnail while we still have the photo in our hands.
         //
