@@ -129,6 +129,31 @@ final class VideoPlaybackModel {
     /// True while a fresh link is being fetched for a clip that lost its own.
     /// The view shows a spinner for it, not an error. See `reconnect`.
     private(set) var isReconnecting = false
+    /// The player the clip had before a fresh link went in, paused on the
+    /// frame it was showing. It stays on screen under the new one, which is
+    /// up but invisible until it has the same moment to show; then this goes.
+    /// See `install`.
+    ///
+    /// A fresh link used to go into the same player, and a player handed a
+    /// new item has no picture until the new stream's first frame arrives.
+    /// So pressing play on a clip left paused for a few minutes, whose link
+    /// had run out, put up a second of black first (reported on the Mac,
+    /// 2026-12-05). The NAS signs links for five minutes, so a clip longer
+    /// than that went black for a moment partway through as well.
+    private(set) var outgoing: AVPlayer?
+    /// Whether the player that replaced `outgoing` is showing yet.
+    private(set) var showsIncoming = false
+    @ObservationIgnored private var incomingHasFrame = false
+    @ObservationIgnored private var incomingSeekLanded = false
+    @ObservationIgnored private var outgoingRelease: Task<Void, Never>?
+    /// Shows the fresh player even if its layer never says it has a frame,
+    /// so a clip can't play on behind the old one's still picture. At worst
+    /// that's the brief black this replaced. See `incomingLanded`.
+    @ObservationIgnored private var revealDeadline: Task<Void, Never>?
+    /// Set while a fresh link is fetched for a paused clip nobody has asked
+    /// to play yet, which shows no spinner and says nothing if it fails. See
+    /// `freshenLink`.
+    @ObservationIgnored private var renewingQuietly = false
     /// What `prepare` was asked for, kept so a fresh link can be fetched
     /// without the page having to ask again.
     @ObservationIgnored private var source: (
@@ -294,18 +319,27 @@ final class VideoPlaybackModel {
     ///
     /// Backs off over about half a minute, and gives up — showing the error,
     /// with Try Again — only when nothing in that time worked.
-    private func reconnect(because reason: String, at seconds: Double? = nil) {
+    ///
+    /// `quietly` for a paused clip nobody has asked to play: no spinner, one
+    /// try, and nothing said if it fails. Pressing play meanwhile makes it an
+    /// ordinary reconnect. See `freshenLink`.
+    private func reconnect(
+        because reason: String, at seconds: Double? = nil, quietly: Bool = false
+    ) {
         guard let source, recovery == nil else { return }
-        let resumeAt = seconds ?? position
         Diagnostics.shared.log(
-            .playback, "Reconnecting at \(Self.mmss(resumeAt)): \(reason)"
+            .playback, "Reconnecting at \(Self.mmss(seconds ?? position)): \(reason)"
         )
-        isReconnecting = true
+        renewingQuietly = quietly
+        if !quietly {
+            isReconnecting = true
+            isPlaying = false
+        }
         lastError = nil
-        isPlaying = false
         recovery = Task { [weak self] in
             var lastFailure: (any Error)?
             for (attempt, delay) in Self.reconnectDelays.enumerated() {
+                if attempt > 0, self?.renewingQuietly == true { break }
                 if delay > 0 {
                     try? await Task.sleep(for: .seconds(delay))
                 }
@@ -324,7 +358,8 @@ final class VideoPlaybackModel {
                     // leave the clip running with the controls saying paused.
                     self.recovery = nil
                     self.isReconnecting = false
-                    self.install(playback, at: resumeAt)
+                    self.renewingQuietly = false
+                    self.install(playback, at: seconds ?? self.livePosition)
                     return
                 } catch {
                     lastFailure = error
@@ -335,16 +370,39 @@ final class VideoPlaybackModel {
                 }
             }
             guard let self else { return }
-            Diagnostics.shared.log(.playback, "Gave up reconnecting")
             self.recovery = nil
             self.isReconnecting = false
+            // Nobody pressed play while it tried: the clip sits as it was, and
+            // play asks again, out loud.
+            if self.renewingQuietly {
+                self.renewingQuietly = false
+                Diagnostics.shared.log(.playback, "Couldn't renew the link ahead of play")
+                return
+            }
+            Diagnostics.shared.log(.playback, "Gave up reconnecting")
             self.lastError = lastFailure ?? URLError(.cannotConnectToHost)
             self.onLinkFree?()
         }
     }
 
-    /// Puts a fresh link in the player, at `seconds`, playing if the clip is
-    /// wanted. The same player, so the layer on screen never changes hands.
+    /// Where the clip is by the player's own clock, for a reconnect that
+    /// didn't say where to pick up. A link renewed mid-play goes on playing
+    /// while the fresh one is fetched, and `position` is where it was when
+    /// the fetch began: resumed there, the picture stepped back.
+    private var livePosition: Double {
+        guard !isSeeking, !isScrubbing,
+              let now = player?.currentTime().seconds, now.isFinite, now > 0
+        else { return position }
+        return now
+    }
+
+    /// Puts a fresh link in at `seconds`, playing if the clip is wanted.
+    ///
+    /// In a player of its own, with the one it replaces kept on screen until
+    /// the new one has a picture, so nothing on screen changes but the clip
+    /// carrying on. See `outgoing`. The same player still on a television,
+    /// whose player controller is built around one, and over AirPlay, whose
+    /// route belongs to the player.
     private func install(_ playback: PlaybackURLResponse, at seconds: Double) {
         noteLink(playback)
         let item = AVPlayerItem(url: playback.url)
@@ -352,25 +410,173 @@ final class VideoPlaybackModel {
         item.preferredForwardBufferDuration = wantsPlayback
             ? Self.playingForwardBuffer : Self.preloadForwardBuffer
         positionAtInstall = seconds
-        if let player {
+        let previous = player
+        let fresh: AVPlayer
+        if let previous, Self.keepsPlayer(previous) {
             untrackItem()
-            player.replaceCurrentItem(with: item)
-            trackItem(item, on: player)
+            previous.replaceCurrentItem(with: item)
+            trackItem(item, on: previous)
+            fresh = previous
         } else {
-            let player = AVPlayer(playerItem: item)
-            player.isMuted = isMuted
-            self.player = player
-            track(player)
-            Task { await describe(item) }
+            if let previous { handOver(from: previous) }
+            fresh = AVPlayer(playerItem: item)
+            fresh.isMuted = isMuted
+            player = fresh
+            track(fresh)
+            if previous == nil || duration == 0 { Task { await describe(item) } }
         }
         if seconds > 0 {
             position = seconds
-            player?.seek(
+            // Hopped rather than assumed on the main actor: a seek asked of an
+            // item that isn't ready yet completes whenever it does.
+            let landing = ObjectIdentifier(fresh)
+            fresh.seek(
                 to: CMTime(seconds: seconds, preferredTimescale: 600),
                 toleranceBefore: .zero, toleranceAfter: .zero
-            )
+            ) { [weak self] _ in
+                Task { @MainActor in self?.incomingLanded(landing) }
+            }
+        } else {
+            incomingLanded(ObjectIdentifier(fresh))
         }
         if wantsPlayback { start() }
+    }
+
+    private static func keepsPlayer(_ player: AVPlayer) -> Bool {
+        #if os(tvOS)
+        true
+        #else
+        player.isExternalPlaybackActive
+        #endif
+    }
+
+    /// The player a fresh link replaces: stopped where it is, and kept on
+    /// screen as `outgoing` if it has a picture there to keep. One already
+    /// covering for an earlier link stays, and this one, never shown, goes.
+    private func handOver(from previous: AVPlayer) {
+        if let observer { previous.removeTimeObserver(observer) }
+        observer = nil
+        startObserver?.invalidate()
+        startObserver = nil
+        untrackItem()
+        previous.pause()
+        outgoingRelease?.cancel()
+        outgoingRelease = nil
+        revealDeadline?.cancel()
+        revealDeadline = nil
+        if outgoing == nil, isShownOnPage {
+            outgoing = previous
+        } else {
+            previous.replaceCurrentItem(with: nil)
+        }
+        showsIncoming = false
+        incomingHasFrame = false
+        incomingSeekLanded = false
+    }
+
+    /// The players a page draws, bottom first: `outgoing`, while there is
+    /// one, and the clip's own.
+    var layeredPlayers: [AVPlayer] {
+        [outgoing, player].compactMap { $0 }
+    }
+
+    /// Whether `shown`'s layer is up but not yet to be seen: the fresh
+    /// player, until it has the picture `outgoing` is holding.
+    func waitsToShow(_ shown: AVPlayer) -> Bool {
+        outgoing != nil && shown === player && !showsIncoming
+    }
+
+    /// A layer drawing `shown` has a frame in it. See `outgoing`.
+    func layerHasPicture(_ shown: AVPlayer) {
+        guard shown === player, outgoing != nil else { return }
+        incomingHasFrame = true
+        revealIfReady()
+    }
+
+    /// The fresh player is where the clip was. Its layer has a frame then or
+    /// a moment after; `revealDeadline` covers one that never says so.
+    private func incomingLanded(_ fresh: ObjectIdentifier) {
+        guard let player, ObjectIdentifier(player) == fresh, outgoing != nil else { return }
+        incomingSeekLanded = true
+        revealIfReady()
+        guard !showsIncoming, outgoingRelease == nil else { return }
+        revealDeadline?.cancel()
+        revealDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let self, !Task.isCancelled, let player = self.player,
+                  ObjectIdentifier(player) == fresh, self.outgoing != nil,
+                  !self.showsIncoming, self.outgoingRelease == nil
+            else { return }
+            Diagnostics.shared.log(.playback, "Fresh link's picture shown without word of a frame")
+            self.incomingHasFrame = true
+            self.revealIfReady()
+        }
+    }
+
+    /// The fresh player is shown once its layer has a frame and its seek to
+    /// where the clip was has landed — a frame from the start, drawn first,
+    /// would flash by otherwise — and a beat after, for the frame the seek
+    /// landed on to reach the layer. Then `outgoing`, now covered, goes.
+    private func revealIfReady() {
+        guard outgoing != nil, !showsIncoming, outgoingRelease == nil,
+              incomingHasFrame, incomingSeekLanded
+        else { return }
+        outgoingRelease = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let self, !Task.isCancelled else { return }
+            Self.withoutAnimation { self.showsIncoming = true }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            self.outgoingRelease = nil
+            self.releaseOutgoing()
+        }
+    }
+
+    private func releaseOutgoing() {
+        outgoingRelease?.cancel()
+        outgoingRelease = nil
+        revealDeadline?.cancel()
+        revealDeadline = nil
+        guard let outgoing else { return }
+        outgoing.pause()
+        outgoing.replaceCurrentItem(with: nil)
+        Self.withoutAnimation {
+            self.outgoing = nil
+            showsIncoming = false
+        }
+        incomingHasFrame = false
+        incomingSeekLanded = false
+    }
+
+    /// A cut, not a fade: the change has to land in one frame even inside a
+    /// transaction the viewer is animating.
+    private static func withoutAnimation(_ change: () -> Void) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction, change)
+    }
+
+    /// Back in the app with this clip paused on screen, and its link about
+    /// to run out or already gone: a fresh one goes in now, quietly, so
+    /// pressing play starts the clip at once rather than after a round trip.
+    /// Nothing on screen changes (see `outgoing`), and a failure says
+    /// nothing: play asks again.
+    func freshenLink() {
+        guard player != nil, recovery == nil, !isPreparing, !wantsPlayback, !isPlaying,
+              !hasFinished, !restartsOnReturn, !isScrubbing, lastError == nil,
+              isShownOnPage, linkNeedsRenewing
+        else { return }
+        reconnect(because: "came back to it after its link ran out", at: position, quietly: true)
+    }
+
+    /// Play, while a fresh link is being fetched quietly: it plays when the
+    /// link is in, with the spinner up until then.
+    private func joinQuietRenewal() {
+        guard renewingQuietly else { return }
+        renewingQuietly = false
+        wantsPlayback = true
+        isReconnecting = true
+        needsLink()
     }
 
     /// Try Again, and the NAS coming back: a clip that gave up starts over
@@ -460,7 +666,10 @@ final class VideoPlaybackModel {
             }
             return
         }
-        guard recovery == nil else { return }
+        guard recovery == nil else {
+            joinQuietRenewal()
+            return
+        }
         if linkNeedsRenewing {
             reconnect(
                 because: "its link was about to run out", at: hasFinished ? 0 : position
@@ -984,7 +1193,16 @@ final class VideoPlaybackModel {
     // MARK: - Transport
 
     func togglePlayPause() {
-        guard let player, recovery == nil else { return }
+        guard let player else { return }
+        // A fresh link on its way, fetched quietly as the app came back:
+        // play waits for it, with the spinner up. See `freshenLink`.
+        guard recovery == nil else {
+            if renewingQuietly {
+                Diagnostics.shared.log(.action, "Play at \(Self.mmss(position)), link on its way")
+                joinQuietRenewal()
+            }
+            return
+        }
         if isPlaying {
             Diagnostics.shared.log(.action, "Pause at \(Self.mmss(position))")
             measure("paused")
@@ -1192,6 +1410,8 @@ final class VideoPlaybackModel {
     func stop() {
         recovery?.cancel()
         recovery = nil
+        renewingQuietly = false
+        releaseOutgoing()
         startWatch?.cancel()
         startWatch = nil
         isReconnecting = false
@@ -1255,6 +1475,7 @@ struct VideoPlayerView: View {
     /// Nil on macOS and tvOS, which have no monitor wired up yet; the wording
     /// falls back to classifying the error on its own.
     @Environment(\.connectionMonitor) private var connection
+    @Environment(\.scenePhase) private var scenePhase
     #if os(tvOS)
     @Environment(\.tvTransportActions) private var transportActions
     #endif
@@ -1271,7 +1492,18 @@ struct VideoPlayerView: View {
                 Image(platformImage: poster).resizable().scaledToFit()
             }
             #endif
+            #if os(tvOS)
             if let player = model.player {
+                // tvOS gets AVKit's own player controller, the control surface
+                // people already know: the remote's click, skip and
+                // swipe-to-scrub work natively, and it takes the viewer's
+                // actions as transport-bar menu items, which SwiftUI's
+                // `VideoPlayer` can't. Filling the screen keeps it the focus.
+                TVPlayerView(player: player, actions: transportActions)
+                    .ignoresSafeArea()
+            }
+            #else
+            if model.player != nil {
                 #if os(iOS)
                 // A bare layer, so a tap anywhere reaches the viewer and
                 // toggles chrome instead of being eaten by AVKit.
@@ -1290,32 +1522,18 @@ struct VideoPlayerView: View {
                 // swipe run along the axis the viewer actually sees. Rotating
                 // just this layer left the pager sliding the portrait way
                 // underneath a turned picture. See `AssetDetailView`.
-                PlayerLayerView(player: player) {
-                    model.isShownOnPage = true
-                    withAnimation(.easeOut(duration: 0.2)) { showsFirstFrame = true }
-                }
-                .overlay { skipZones }
-                #elseif os(macOS)
+                pictures.overlay { skipZones }
+                #else
                 // A bare layer, as on the phone, with the same transport over
                 // it (see `AssetDetailView.macVideoControls`). It used to be
                 // SwiftUI's `VideoPlayer` — AVKit's Mac bar, a different set of
                 // controls from the phone's — and that view says nothing about
                 // when it has a picture, so the poster went as soon as there was
                 // a player and every clip opened on black.
-                MacPlayerView(player: player) {
-                    model.isShownOnPage = true
-                    withAnimation(.easeOut(duration: 0.2)) { showsFirstFrame = true }
-                }
-                #else
-                // tvOS gets AVKit's own player controller, the control surface
-                // people already know: the remote's click, skip and
-                // swipe-to-scrub work natively, and it takes the viewer's
-                // actions as transport-bar menu items, which SwiftUI's
-                // `VideoPlayer` can't. Filling the screen keeps it the focus.
-                TVPlayerView(player: player, actions: transportActions)
-                    .ignoresSafeArea()
+                pictures
                 #endif
             }
+            #endif
             #if os(iOS) || os(macOS)
             // Over the layer until the layer has a frame of its own to show, and
             // then faded out. The poster used to go the moment there was a
@@ -1405,7 +1623,46 @@ struct VideoPlayerView: View {
         .onChange(of: model.hasFinished) { _, finished in
             if finished { onFinished() }
         }
+        // Back in the app, with this clip paused on screen: a link that ran
+        // out meanwhile is replaced now, so play doesn't wait on a fresh one.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, isActive else { return }
+            model.freshenLink()
+        }
     }
+
+    #if os(iOS) || os(macOS)
+    /// The clip's layer, and while a fresh link goes in, the player it
+    /// replaces under it, holding the frame it stopped on until the new one
+    /// has the same moment to show. See `VideoPlaybackModel.outgoing`.
+    ///
+    /// Keyed by player, so the layer already showing the frame stays that
+    /// layer as the new one arrives over it: a layer built again, even for
+    /// the same player, starts out empty.
+    private var pictures: some View {
+        ZStack {
+            ForEach(model.layeredPlayers, id: \.self) { shown in
+                layer(for: shown)
+                    .opacity(model.waitsToShow(shown) ? 0 : 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func layer(for shown: AVPlayer) -> some View {
+        #if os(iOS)
+        PlayerLayerView(player: shown) { firstFrame(of: shown) }
+        #else
+        MacPlayerView(player: shown) { firstFrame(of: shown) }
+        #endif
+    }
+
+    private func firstFrame(of shown: AVPlayer) {
+        model.isShownOnPage = true
+        model.layerHasPicture(shown)
+        withAnimation(.easeOut(duration: 0.2)) { showsFirstFrame = true }
+    }
+    #endif
 
     #if os(iOS)
     /// Double-tap either half to jump ten seconds, the way every video app now
