@@ -344,4 +344,27 @@ final class CollectionsDecodingTests: XCTestCase {
         XCTAssertEqual(held.title, card.title)
         XCTAssertEqual(card.withCovers(card.coverAssetIDs, versions: card.coverVersions), card)
     }
+
+    /// Delete a photo, or empty Recently Deleted, and the Albums page's count
+    /// changes as the NAS accepts it, ahead of the page's next answer. The
+    /// card comes and goes the way the server sends it: none for none.
+    func testRecentlyDeletedCountCanBeSetAhead() throws {
+        let empty = try decode(#"{"trips":[],"days":[],"revisits":[],"mediaTypes":[]}"#)
+        XCTAssertNil(empty.recentlyDeleted)
+
+        let one = empty.withRecentlyDeleted(count: 1)
+        XCTAssertEqual(one.recentlyDeleted?.kind, .recentlyDeleted)
+        XCTAssertEqual(one.recentlyDeleted?.count, 1)
+        XCTAssertEqual(one.recentlyDeleted?.title, "Recently Deleted")
+
+        let page = try decode("""
+            {"trips":[\(card("trip", "2026-07-18", "OBX Beach Week 2026"))],
+             "days":[],"revisits":[],"mediaTypes":[],
+             "recentlyDeleted":\(card("recentlyDeleted", "all", "Recently Deleted"))}
+            """)
+        XCTAssertEqual(page.withRecentlyDeleted(count: 15).recentlyDeleted?.count, 15)
+        XCTAssertNil(page.withRecentlyDeleted(count: 0).recentlyDeleted)
+        // Nothing else on the page moves.
+        XCTAssertEqual(page.withRecentlyDeleted(count: 0).trips, page.trips)
+    }
 }

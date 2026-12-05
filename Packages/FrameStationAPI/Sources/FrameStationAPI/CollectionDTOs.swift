@@ -171,6 +171,15 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         )
     }
 
+    /// The same card holding another number of photos.
+    public func withCount(_ count: Int) -> CollectionSummary {
+        CollectionSummary(
+            kind: kind, key: key, title: title, subtitle: subtitle, count: count,
+            coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition
+        )
+    }
+
     /// The same card under these covers, each with the version beside it.
     /// Itself when they're the ones it has.
     public func withCovers(_ assetIDs: [UUID], versions: [Int]?) -> CollectionSummary {
@@ -481,6 +490,36 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
             traditions: traditions?.map { $0.withCoverVersions(versions) },
             wideTrips: wideTrips?.map(fill),
             wideDays: wideDays?.map(fill),
+            people: people,
+            together: together
+        )
+    }
+
+    /// The same answer with `count` in Recently Deleted, and no card at all
+    /// for none, as the server sends it. For a count this device has just
+    /// changed, ahead of the server's next answer.
+    public func withRecentlyDeleted(count: Int) -> CollectionsResponse {
+        let card: CollectionSummary? = count > 0
+            ? recentlyDeleted?.withCount(count) ?? CollectionSummary(
+                kind: .recentlyDeleted, key: "all", title: "Recently Deleted",
+                subtitle: nil, count: count, coverAssetIDs: []
+            )
+            : nil
+        return CollectionsResponse(
+            hero: hero,
+            trips: trips,
+            days: days,
+            revisits: revisits,
+            mediaTypes: mediaTypes,
+            recentlyDeleted: card,
+            recentlyAdded: recentlyAdded,
+            favorites: favorites,
+            allTrips: allTrips,
+            allOccasions: allOccasions,
+            featured: featured,
+            traditions: traditions,
+            wideTrips: wideTrips,
+            wideDays: wideDays,
             people: people,
             together: together
         )

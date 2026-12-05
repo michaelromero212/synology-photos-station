@@ -28,15 +28,40 @@ final class ReportingStub: URLProtocol {
         let response = HTTPURLResponse(
             url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil
         )!
-        let body = url.path.hasSuffix("/playback")
-            ? Data(#"{"url":"https://nas.test/v1/stream/x","expiresAt":"2030-01-01T00:00:00Z","kind":"direct"}"#.utf8)
-            : Data()
+        let body: Data
+        if url.path.hasSuffix("/playback") {
+            body = Data(#"{"url":"https://nas.test/v1/stream/x","expiresAt":"2030-01-01T00:00:00Z","kind":"direct"}"#.utf8)
+        } else if url.path.hasSuffix("/deleted/restore") || url.path.hasSuffix("/deleted/purge") {
+            // As many as were asked for, as the NAS answers when all of them
+            // were still in Recently Deleted.
+            let asked = (try? JSONSerialization.jsonObject(with: Self.body(of: request)))
+                .flatMap { ($0 as? [String: Any])?["assetIDs"] as? [Any] }?.count ?? 0
+            body = Data(#"{"updated":\#(asked),"relocated":0}"#.utf8)
+        } else {
+            body = Data()
+        }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {}
+
+    /// A request's body, which `URLProtocol` may hand over as a stream.
+    private static func body(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            guard read > 0 else { break }
+            data.append(buffer, count: read)
+        }
+        return data
+    }
 }
 
 /// What the client's observers heard, from whichever thread they heard it on.
@@ -45,7 +70,18 @@ private final class Heard: @unchecked Sendable {
     private var _writes: [String] = []
     private var _outcomes: [TransferFailure?] = []
 
+    private var _deleted: [Int] = []
+    private var _deletedIn: [UUID] = []
+
     var writes: [String] { lock.withLock { _writes } }
+    var deleted: [Int] { lock.withLock { _deleted } }
+    var deletedIn: [UUID] { lock.withLock { _deletedIn } }
+    func deleted(in space: UUID, _ change: Int) {
+        lock.withLock {
+            _deletedIn.append(space)
+            _deleted.append(change)
+        }
+    }
     var outcomes: [TransferFailure?] { lock.withLock { _outcomes } }
 
     func write(_ path: String) { lock.withLock { _writes.append(path) } }
@@ -115,5 +151,24 @@ struct ClientReportingTests {
         #expect(heard.writes == ["/" + asset])
         // Still a success to the banner, as every answered request is.
         #expect(heard.outcomes.count == 2 && heard.outcomes.allSatisfy { $0 == nil })
+    }
+
+    /// The Albums page's Recently Deleted count changes as the NAS accepts
+    /// each of these, without waiting for the page to be asked for again.
+    @Test("Removing, restoring and deleting for good report Recently Deleted's change")
+    func recentlyDeletedChangesAreReported() async throws {
+        let heard = Heard()
+        let client = await client(heard: heard)
+        let space = UUID()
+        await client.observeRecentlyDeleted { heard.deleted(in: $0, $1) }
+
+        try await client.removeAsset(spaceID: space, assetID: UUID())
+        try await client.restore(spaceID: space, assetIDs: [UUID(), UUID()])
+        try await client.purge(spaceID: space, assetIDs: [UUID(), UUID(), UUID()])
+        // Nothing restored is nothing to report.
+        try await client.restore(spaceID: space, assetIDs: [])
+
+        #expect(heard.deleted == [1, -2, -3])
+        #expect(heard.deletedIn == [space, space, space])
     }
 }

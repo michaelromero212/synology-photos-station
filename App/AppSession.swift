@@ -441,6 +441,11 @@ final class AppSession {
                     self.noteWrite(path)
                 }
             }
+            await client.observeRecentlyDeleted { spaceID, change in
+                Task { @MainActor in
+                    self?.collectionsStores[spaceID]?.recentlyDeletedChanged(by: change)
+                }
+            }
         }
         self.loader = ThumbnailLoader(
             client: client, diskLimitBytes: CacheSettings.limit.bytes

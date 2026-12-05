@@ -42,12 +42,16 @@ final class CollectionsStore {
     @ObservationIgnored private var answered = 0
     /// Holds the covers still while the page is on screen. See `take`.
     @ObservationIgnored private var hold: CoverHold<CollectionsResponse>!
+    /// Recently Deleted's count as this device last changed it, and the last
+    /// request sent before that: its answer, or an earlier one's, still has
+    /// the old count. See `recentlyDeletedChanged`.
+    @ObservationIgnored private var deletedCount: (count: Int, asOfRequest: Int)?
 
     /// Everyone the People page lists, where the page's row has only the
     /// first twenty: asked for behind each answer with a People row, and kept
     /// on disk with the page, so the People page opens with all of them. It
     /// opened with the row's twenty and added everyone else a second or two
-    /// later, when its own request came back (his report on the Mac,
+    /// later, when its own request came back (reported on the Mac,
     /// 2026-12-01). See `askEveryone`.
     private(set) var everyone: [PersonSummary]?
     /// When the request behind `everyone` went out, so an older answer never
@@ -166,6 +170,9 @@ final class CollectionsStore {
               number > answered else { return }
         answered = number
         hasLoaded = true
+        // Asked after this device's last change to Recently Deleted, so it
+        // has the count; until one is, the count stays as the change left it.
+        if let deletedCount, number > deletedCount.asOfRequest { self.deletedCount = nil }
         let spaceID = spaceID
         Task.detached(priority: .utility) {
             AlbumsSnapshotStore.saveCollections(fresh, spaceID: spaceID)
@@ -310,7 +317,24 @@ final class CollectionsStore {
 
     /// Only when it's different: assigning an equal page still redraws it.
     private func draw(_ answer: CollectionsResponse) {
+        let answer = deletedCount.map { answer.withRecentlyDeleted(count: $0.count) } ?? answer
         if page != answer { page = answer }
+    }
+
+    /// Photos this device just put in Recently Deleted, or took out of it
+    /// (negative), as the NAS accepted it. The count says so now.
+    ///
+    /// It used to wait for the whole page to be asked for again: a moment for
+    /// the change to settle, then the NAS working out every trip, occasion
+    /// and count on it, a few seconds on a J4125. Delete a photo, or empty
+    /// Recently Deleted, and the old number sat there that long (reported
+    /// on the iPhone, 2026-12-05). The page's next answer is still asked for,
+    /// and has the final word.
+    func recentlyDeletedChanged(by change: Int) {
+        guard let page else { return }
+        let count = max(0, (page.recentlyDeleted?.count ?? 0) + change)
+        deletedCount = (count, asked)
+        draw(page)
     }
 
     // MARK: On screen

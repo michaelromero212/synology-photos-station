@@ -22,6 +22,7 @@ public actor FrameStationClient {
     private let session: URLSession
     private var outcomeObserver: (@Sendable (TransferFailure?) -> Void)?
     private var writeObserver: (@Sendable (String) -> Void)?
+    private var recentlyDeletedObserver: (@Sendable (UUID, Int) -> Void)?
 
     public init(configuration: Configuration, session: URLSession = .shared) {
         self.configuration = configuration
@@ -47,6 +48,24 @@ public actor FrameStationClient {
     /// endpoint can't leave those counts behind by being forgotten.
     public func observeWrites(_ observer: (@Sendable (String) -> Void)?) {
         writeObserver = observer
+    }
+
+    /// Hears how many photos a write the server accepted put into a library's
+    /// Recently Deleted, or took out of it (negative): a removal, a restore,
+    /// a deletion for good.
+    ///
+    /// For the count on the Albums page, which otherwise waits for the whole
+    /// page to be asked for again. Told by the three endpoints themselves, so
+    /// no caller can forget to.
+    public func observeRecentlyDeleted(_ observer: (@Sendable (UUID, Int) -> Void)?) {
+        recentlyDeletedObserver = observer
+    }
+
+    /// Told from the endpoints that change Recently Deleted. See
+    /// `observeRecentlyDeleted`.
+    func noteRecentlyDeleted(in spaceID: UUID, change: Int) {
+        guard change != 0 else { return }
+        recentlyDeletedObserver?(spaceID, change)
     }
 
     public func setToken(_ token: String?) {
@@ -158,6 +177,7 @@ public actor FrameStationClient {
             .delete, "v1/spaces/\(spaceID.uuidString)/assets/\(assetID.uuidString)",
             body: EmptyAlbumBody()
         )
+        noteRecentlyDeleted(in: spaceID, change: 1)
     }
 
     // MARK: - Albums

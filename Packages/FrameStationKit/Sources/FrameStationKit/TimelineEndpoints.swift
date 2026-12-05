@@ -180,20 +180,24 @@ extension FrameStationClient {
     /// Puts removed photographs back where they were.
     @discardableResult
     public func restore(spaceID: UUID, assetIDs: [UUID]) async throws -> MediaEditResponse {
-        try await post(
+        let result: MediaEditResponse = try await post(
             "v1/spaces/\(spaceID)/collections/deleted/restore",
             body: RestoreAssetsRequest(assetIDs: assetIDs)
         )
+        noteRecentlyDeleted(in: spaceID, change: -result.updated)
+        return result
     }
 
     /// Deletes removed photographs immediately, ahead of the 29-day sweep. The
     /// bytes go; there is no putting these back. The caller confirms first.
     @discardableResult
     public func purge(spaceID: UUID, assetIDs: [UUID]) async throws -> MediaEditResponse {
-        try await post(
+        let result: MediaEditResponse = try await post(
             "v1/spaces/\(spaceID)/collections/deleted/purge",
             body: PurgeAssetsRequest(assetIDs: assetIDs)
         )
+        noteRecentlyDeleted(in: spaceID, change: -result.updated)
+        return result
     }
 
     // MARK: - Media URLs
