@@ -588,6 +588,32 @@ faces are used for anything.
 - **Stopping it:** `docker compose stop analyzer`. The server waits for it.
 - **A model change:** bump `ANALYZER_VERSION` in `Analyzer/analyzer/core.py`.
   The server re-analyzes older rows in the background, newest first.
+- **A library update** (the lock, Python or the base image): prove the new set
+  on the J4125 before it ships, with real faces. Leave `ANALYZER_VERSION` alone
+  unless the answers move. No sudo is needed:
+  1. In a new folder in the SSH home, `chmod 700` it. Synology's ACLs ignore
+     `umask`.
+  2. Unpack python-build-standalone's `x86_64-unknown-linux-gnu-install_only`
+     build of the image's Python, checked against the release's `SHA256SUMS`.
+  3. Make two venvs, one with each lock (`git show HEAD:Analyzer/requirements.lock`
+     for the old one). Install each with `pip install --require-hashes
+     --only-binary :all: --no-deps -r <lock>`.
+  4. Fetch the models with `fetch_models.py`, which checks their SHA-256s.
+  5. Symlink about 80 photos with faces, HEIC and JPEG, from your own folders.
+  6. Run `Analyzer/tools/compare_library_sets.py run` in each venv at nice 19,
+     then `compare`.
+  7. Delete the folder and `~/.cache/pip`. The runs hold face templates.
+
+  On 2026-12-05 this checked numpy 2.5.5, ONNX Runtime 1.32.0, OpenCV 5.1.0
+  and pillow-heif 1.9.0. pillow-heif 1.9.0 carries libheif 1.23.7, which fixes
+  14 high-rated holes. The image moved to Debian 13 (trixie) the same day;
+  this procedure doesn't test the base image, so CI's `analyzer-image` job
+  checks that part. The sample was 80 photos with 196 faces:
+  - decoded pixels were identical;
+  - scene cosine was 0.9999998 or better;
+  - face templates were 0.999997 or better;
+  - boxes and scores were unchanged;
+  - it ran 7% faster (1.67 s → 1.56 s a photo).
 
 ## 9. Security checklist (spec §56), for this pipeline
 

@@ -14,14 +14,14 @@ ARG PYTHON_VERSION=3.12.16
 # ==============================================================================
 # Models: downloaded at pinned commits and checked by SHA-256, or the build stops
 # ==============================================================================
-FROM python:${PYTHON_VERSION}-slim-bookworm AS models
+FROM python:${PYTHON_VERSION}-slim-trixie AS models
 COPY Analyzer/models.json Analyzer/fetch_models.py /build/
 RUN python /build/fetch_models.py /build/models.json /models
 
 # ==============================================================================
 # Run
 # ==============================================================================
-FROM python:${PYTHON_VERSION}-slim-bookworm
+FROM python:${PYTHON_VERSION}-slim-trixie
 
 # ORT_DISABLE_TELEMETRY: ONNX Runtime ships Microsoft's telemetry, on by
 # default. Off, here and in the code (analyzer/__init__.py).

@@ -6,9 +6,9 @@
 #
 # Check a new set on the NAS's own CPU before shipping it (no AVX there): see
 # NAS-ANALYSIS.md, section 8.
-numpy==2.5.4
-onnxruntime==1.31.1
-opencv-python-headless==5.0.0.93
+numpy==2.5.5
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
 av==19.0.2
 pillow==13.0.0
-pillow-heif==1.8.1
+pillow-heif==1.9.0
