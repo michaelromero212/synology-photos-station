@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     # The same toolchain as .swift-version and the Dockerfile's SWIFT_VERSION.
     # The first step fails the job when the three disagree.
-    container: swift:6.4.0-jammy
+    container: swift:6.4.2-jammy
     # Inside a container GitHub runs steps with plain `sh`, which has no
     # `pipefail`; the Swift image has bash.
     defaults:
@@ -82,7 +82,7 @@ jobs:
     name: FrameStationKit tests
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
       - name: Toolchain
@@ -101,7 +101,7 @@ jobs:
     name: App targets
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
 

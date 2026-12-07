@@ -18,7 +18,7 @@
 # fail on its own: it quietly resolves older dependencies instead, which is how
 # this image shipped older TLS and certificate code than the lockfile named
 # for as long as this line said 6.0.
-ARG SWIFT_VERSION=6.4.0
+ARG SWIFT_VERSION=6.4.2
 
 # ==============================================================================
 # Build

@@ -444,9 +444,9 @@ enough: 0043's script gave up after 2 minutes, with the server still migrating.
 
 ### One toolchain everywhere
 
-CI builds with the same tools as this Mac: **Xcode 27** for the apps and the
+CI builds with the same tools as this Mac: **Xcode 27.2** for the apps and the
 Kit tests, on GitHub's `xcode-27` runner image, and the Swift it ships,
-**6.4.0**, for the server on Linux. Nothing moves on its own, and where a pin
+**6.4.2**, for the server on Linux. Nothing moves on its own, and where a pin
 can drift CI checks it:
 
 | What | Pinned in |
@@ -467,7 +467,12 @@ every build was green.
 move the three Swift pins and `cloud-setup.sh` to the Linux release of the Swift
 it ships (`swift --version` in its toolchain), re-resolve in `Server/` if
 dependencies should move too, and push it as one commit. CI says whether it all
-fits before anything is published.
+fits before anything is published. Check the runner has that Xcode first: the
+image's readme in `actions/runner-images`
+(`images/macos/xcode-27-arm64-Readme.md`) lists every Xcode it carries, its build
+and its path. A `DEVELOPER_DIR` that isn't there fails both macOS jobs at once.
+Match the build too, not only the version: 27.2 on this Mac and on the runner
+are both 27B52, at `/Applications/Xcode_27.2.app`.
 
 Until October 2026 CI ran Xcode 16.4 while this Mac moved through 26 to 27, and
 the gap showed up two ways. Code was bent to fit the older SDK — raw PhotoKit

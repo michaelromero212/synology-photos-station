@@ -14,7 +14,7 @@
 #
 # A setup script that fails stops sessions from starting, so this one always
 # exits 0 and says in its output why Swift is missing if it didn't install.
-SWIFT_VERSION=6.4.0
+SWIFT_VERSION=6.4.2
 
 # The steps run in a `bash -e` of their own. Written inline and followed by
 # `|| echo …`, a failed step would not stop them: bash ignores `set -e` inside
