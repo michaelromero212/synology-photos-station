@@ -571,8 +571,9 @@ enum Derivatives {
     ///    frame has to stay 4K.
     /// 2. To linear light, with the clip's transfer, colors, matrix and range
     ///    said outright, and the colors said again for the frame it hands on.
-    ///    ffmpeg 4.4's zscale otherwise takes them from the frame, and stops
-    ///    with "no path between colorspaces" when a frame doesn't carry them.
+    ///    zscale otherwise takes them from the frame, and the NAS's ffmpeg
+    ///    4.4 stopped with "no path between colorspaces" when a frame didn't
+    ///    carry them. Said outright, nothing is left for any version to guess.
     ///    `npl` set to reference white makes that white 1.0, SDR's white, so
     ///    everything below it lands about where SDR video puts it: 18% gray at
     ///    39% (SDR has it at 41%), a face at 65% HLG at 77%.

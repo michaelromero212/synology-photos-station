@@ -20,10 +20,26 @@
 # for as long as this line said 6.0.
 ARG SWIFT_VERSION=6.4.2
 
+# Both stages, and the server-linux job's container in ci.yml, are Ubuntu 26.04
+# (resolute), an LTS with standard support to 2031-05-29. It was chosen over
+# 24.04 for libheif: resolute's own archive has 1.21 with Ubuntu's security
+# fixes, where 24.04 has only 1.17.6 and a newer one came from a PPA whose last
+# build for 24.04 is from April 2025 (see the media pipeline below). CI's
+# version check doesn't look at this part of the tag, so move all three
+# together.
+#
+# Two things about resolute matter here. It lists its archives in deb822 form,
+# in /etc/apt/sources.list.d/ubuntu.sources: /etc/apt/sources.list is only a
+# comment there, and a change made to it does nothing, silently. And its cp,
+# chown and the rest of coreutils are the Rust rewrite, uutils, not GNU's. The
+# server runs two of them, `cp --reflink=always` for File Station copies
+# (CloneRoute.swift) and `chown`, and uutils does both the way GNU does: a
+# clone that fails is an error, never a quiet copy.
+
 # ==============================================================================
 # Build
 # ==============================================================================
-FROM swift:${SWIFT_VERSION}-jammy AS build
+FROM swift:${SWIFT_VERSION}-resolute AS build
 
 RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     && apt-get -q update \
@@ -74,7 +90,7 @@ RUN BIN_PATH="$(swift build --package-path /build/Server -c release --show-bin-p
 # ==============================================================================
 # Run
 # ==============================================================================
-FROM swift:${SWIFT_VERSION}-jammy-slim
+FROM swift:${SWIFT_VERSION}-resolute-slim
 
 RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     && apt-get -q update \
@@ -84,7 +100,9 @@ RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     # derivation worker refuses to start and logs which are missing.
     #   libvips-tools  thumbnails and the ThumbHash source render
     #   libheif1       HEIC/HEIF decode — most of an iPhone library
-    #   libexif / exiftool  EXIF, including lens and exposure
+    #   libexif / libimage-exiftool-perl  EXIF, including lens and exposure.
+    #                  Named as itself: `exiftool` is only a name it provides,
+    #                  which apt resolves to it while nothing else claims it
     #   ffmpeg         video probe and poster frames, HDR ones tone-mapped
     #                  with zscale (Ubuntu's ffmpeg links libzimg for it)
     #
@@ -95,30 +113,36 @@ RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     # trimming ever costs vips its HEIC loader, the build fails rather than
     # shipping an image that can't thumbnail an iPhone photo.
     #
-    # libheif comes from its developers' own archive, not Ubuntu's. Jammy ships
-    # 1.12 and even Noble only 1.17.6, and nothing before 1.18 can read the
-    # HEICs iOS 18 and later write: an HDR gain map (`tmap`, grouped by `grpl`)
-    # beside the picture. vips failed on them with "bad seek" and "Invalid
-    # input", and 77 photos from the Synology Shared Space import stayed gray.
+    # libheif has to be 1.18 or later: nothing older can read the HEICs iOS 18
+    # and later write, an HDR gain map (`tmap`, grouped by `grpl`) beside the
+    # picture. vips failed on them with "bad seek" and "Invalid input", and 77
+    # photos from the Synology Shared Space import stayed gray. 22.04 shipped
+    # 1.12 and 24.04 ships 1.17.6, so the image used to add its developers'
+    # PPA for it. resolute's own 1.21 is new enough and gets Ubuntu's security
+    # fixes, which the PPA stopped getting in April 2025, so every package
+    # here now comes from Ubuntu's archive and nothing else is trusted to
+    # sign one.
     # From 1.15 on, the HEVC decoder is a plugin package of its own, and
-    # without it libheif loads and then decodes nothing. Both checks below
+    # without it libheif loads and then decodes nothing. The checks below
     # catch either going wrong.
-    && apt-get -q install -y --no-install-recommends software-properties-common gpg-agent \
-    && add-apt-repository -y ppa:strukturag/libheif \
-    && apt-get -q update \
     && apt-get -q install -y --no-install-recommends \
-         libvips-tools libheif1 libheif-plugin-libde265 libexif12 exiftool ffmpeg \
+         libvips-tools libheif1 libheif-plugin-libde265 libexif12 libimage-exiftool-perl ffmpeg \
     # Intel's media driver, the build with its encoders: what lets an HDR clip's
     # away-from-home ladder be 10-bit HEVC made by the NAS processor itself
     # (see HDRVideo.swift). The free build only decodes HEVC on a J4125, and
     # 10-bit HEVC in software takes twice as long as the 8-bit H.264 it
     # replaces. It is in multiverse, and does nothing without the GPU passed
     # in (docker-compose.yml): the server then makes the H.264 ladder as before.
-    && add-apt-repository -y multiverse \
+    #
+    # multiverse is named in the deb822 sources directly, without
+    # add-apt-repository and the packages it needs, and then checked: every
+    # Components line has to list it. Ubuntu's image normally lists it
+    # already, and then the sed changes nothing.
+    && sed -i '/^Components:/{/ multiverse/!s/$/ multiverse/;}' /etc/apt/sources.list.d/ubuntu.sources \
+    && grep -q '^Components:' /etc/apt/sources.list.d/ubuntu.sources \
+    && ! grep '^Components:' /etc/apt/sources.list.d/ubuntu.sources | grep -vq ' multiverse' \
     && apt-get -q update \
     && apt-get -q install -y --no-install-recommends intel-media-va-driver-non-free \
-    && apt-get -q purge -y software-properties-common gpg-agent \
-    && apt-get -q autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Offline reverse-geocoding dataset, baked in so the container is
@@ -150,14 +174,17 @@ RUN vips -l 2>/dev/null | grep -q heif \
     && echo "vips: HEIF support present" \
     || (echo "ERROR: vips has no HEIF loader; HEIC photos would fail" && exit 1)
 
-# And not just present but new enough, and able to decode what a current iPhone
-# writes. The fixture is a synthetic gradient saved with an HDR gain map the way
-# iOS does (Scripts/fixtures/make-hdr-gain-map-heic.swift), with the same
-# `tmap`, `grpl` and `idat` boxes as the photos that failed.
+# And not just present but new enough, with its HEVC decoder, and able to
+# decode what a current iPhone writes. The fixture is a synthetic gradient saved
+# with an HDR gain map the way iOS does
+# (Scripts/fixtures/make-hdr-gain-map-heic.swift), with the same `tmap`, `grpl`
+# and `idat` boxes as the photos that failed.
 COPY Scripts/fixtures/hdr-gain-map.heic /tmp/hdr-gain-map.heic
 RUN version="$(dpkg-query -W -f='${Version}' libheif1)" \
     && (dpkg --compare-versions "$version" ge 1.18 \
         || (echo "ERROR: libheif $version is older than 1.18 and can't read iOS 18 HEICs" && exit 1)) \
+    && (dpkg-query -W -f='${Status}' libheif-plugin-libde265 2>/dev/null | grep -q 'ok installed' \
+        || (echo "ERROR: libheif has no HEVC decoder plugin; it would decode no HEIC at all" && exit 1)) \
     && (vips avg /tmp/hdr-gain-map.heic > /dev/null \
         || (echo "ERROR: vips can't decode a HEIC with an HDR gain map" && exit 1)) \
     && echo "libheif $version: decodes HEICs with HDR gain maps" \

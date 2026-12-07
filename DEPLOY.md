@@ -456,6 +456,34 @@ can drift CI checks it:
 | Swift in cloud sessions | `SWIFT_VERSION` in `Scripts/cloud-setup.sh`, the environment's setup script — paste it into the environment settings again after changing it |
 | Server dependencies | `Server/Package.resolved` — CI and the Dockerfile build with `--force-resolved-versions` and fail rather than deviate |
 
+The image's two stages and the `server-linux` container are also one Ubuntu,
+26.04 (resolute), named in their tags (`-resolute`, `-resolute-slim`). The
+check above compares versions only, so a move to another Ubuntu changes all
+three in one commit.
+
+Why 26.04 and not 24.04: libheif. The server needs 1.18 or later to read the
+HEICs iOS 18 and later write. 24.04's own is 1.17.6, so the image took a newer
+one from its developers' PPA, whose last build for 24.04 is from April 2025 and
+which has had none of the libheif security fixes since. 26.04's archive has
+1.21 with Ubuntu's security updates, so the PPA is gone: every package apt
+installs in the image comes from Ubuntu's archive, signed by Ubuntu. 26.04 is
+an LTS, supported to 2031-05-29.
+
+Moving off 22.04 changed more than the tags:
+
+- vips 8.12 to 8.18, ffmpeg 4.4 to 8.0, exiftool 12.40 to 13.50, and Intel's
+  media driver 22.3 to 26.1. This Mac's Homebrew vips (8.18), ffmpeg (8.1) and
+  exiftool (13.55) are now close to the image's, so the local smoke suites say
+  more about it than they did. Not everything: Homebrew's ffmpeg has no
+  zscale and no VA-API, so HDR posters are proven only by the image build,
+  and the HDR ladder only on the NAS.
+- apt's sources are the deb822 `/etc/apt/sources.list.d/ubuntu.sources`. The
+  Dockerfile adds multiverse there, for the Intel driver, and checks it took.
+- cp, chown and the rest of coreutils are uutils, the Rust rewrite, not GNU's.
+  The server runs `cp --reflink=always` for File Station copies and `chown`,
+  which uutils does the way GNU does. If a copy ever stops cloning on the NAS,
+  `apt-get install coreutils-from-gnu` in the Dockerfile brings GNU's back.
+
 Why the server's Swift follows the Mac's: `Package.resolved` is written by
 whatever Swift resolved it, and that's Xcode's. A Linux toolchain older than
 the lockfile doesn't fail — SwiftPM quietly re-resolves to older versions it

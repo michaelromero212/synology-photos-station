@@ -65,8 +65,9 @@ pass "vips (with HEIF), exiftool, ffmpeg and ffprobe present"
 # FaceCrop's own vips steps, on a photo whose red runs left to right and green
 # top to bottom, tagged "turn a quarter clockwise" as an iPhone photo held
 # upright is. Stood up, the face's top row goes from green to less green with
-# red unchanged. The image's vips (8.12) leaves the tag on what thumbnail
-# makes, so a last step that obeyed it turned the face a second time.
+# red unchanged. vips 8.12, the image's until Ubuntu 26.04, left the tag on
+# what thumbnail makes, so a last step that obeyed it turned the face a second
+# time. 8.18 resets the tag, and this still checks the face comes out upright.
 PHOTO='
   set -e; cd /tmp
   vips xyz xyz.v 400 300

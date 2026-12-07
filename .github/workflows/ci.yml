@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     # The same toolchain as .swift-version and the Dockerfile's SWIFT_VERSION.
     # The first step fails the job when the three disagree.
-    container: swift:6.4.2-jammy
+    container: swift:6.4.2-resolute
     # Inside a container GitHub runs steps with plain `sh`, which has no
     # `pipefail`; the Swift image has bash.
     defaults:
@@ -61,9 +61,11 @@ jobs:
         with:
           path: Server/.build
           # The toolchain is part of the key: one Swift's build products are no
-          # use to another, and restoring them only slows the build down.
-          key: spm-linux-${{ hashFiles('.swift-version') }}-${{ hashFiles('Server/Package.resolved') }}
-          restore-keys: spm-linux-${{ hashFiles('.swift-version') }}-
+          # use to another, and restoring them only slows the build down. So is
+          # the Ubuntu release, which .swift-version doesn't name: rename it
+          # here whenever the container above moves.
+          key: spm-linux-resolute-${{ hashFiles('.swift-version') }}-${{ hashFiles('Server/Package.resolved') }}
+          restore-keys: spm-linux-resolute-${{ hashFiles('.swift-version') }}-
 
       # Debug only. The `image` job's Dockerfile already does a release build,
       # so doing one here too roughly doubled the job for no extra signal —
@@ -94,9 +96,9 @@ jobs:
   # than left to the runner's default: a CI on an older SDK than the Mac never
   # compiles the newest code paths, and one that follows the runner's default
   # changes Xcode on GitHub's schedule instead of ours. Move this, the
-  # kit-tests job and the Mac together. `xcode-27` is GitHub's Xcode 27 image,
-  # in public preview; move to its macos-27 label when that is generally
-  # available.
+  # kit-tests job and the Mac together. `xcode-27` is GitHub's label for its
+  # Xcode 27 image, generally available; it carries more than one Xcode 27, so
+  # the path below, not the label, says which.
   apps:
     name: App targets
     runs-on: xcode-27

@@ -1014,9 +1014,11 @@ enum FaceCrop {
             square = level
         }
         // Never by the photo's rotation tag again: the first step stood the
-        // picture up, but the NAS's vips (8.12) leaves the tag on what it
-        // made, and a second thumbnail turned every tagged photo's face a
-        // second time. That was the sideways and upside-down circles.
+        // picture up, but vips 8.12, the NAS's until its image moved to Ubuntu
+        // 26.04, left the tag on what it made, and a second thumbnail turned
+        // every tagged photo's face a second time. That was the sideways and
+        // upside-down circles. 8.18 resets the tag once it has turned the
+        // picture; `--no-rotate` keeps that from mattering either way.
         // `Scripts/smoke-image.sh` checks it in the image that ships.
         // The large one is never enlarged: a face with fewer pixels in its
         // photo than that comes as it is, and the device draws it to size.
