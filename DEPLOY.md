@@ -81,7 +81,7 @@ directory: Operation not permitted`.
 
 ```bash
 cd ~ && R=michaelromero212/synology-photos-station
-want=$(gh run list --repo $R --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
+want=$(gh run list --repo $R --workflow ci.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
 want_migrations=$(gh api "repos/$R/contents/Server/Sources/FrameStationServer/Migrations/SQL?ref=$want" --jq '[.[] | select(.name | endswith(".sql"))] | length')
 health=$(ssh -o ConnectTimeout=8 -o LogLevel=ERROR nas 'curl -s http://127.0.0.1:8080/health')
 have=$(printf '%s' "$health" | sed -n 's/.*"revision"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p')
@@ -114,7 +114,10 @@ fetches — and asks the NAS which commit it is running: `/health` reports it as
 `main` publishes an image, a docs-only one included, so what counts is whether
 anything changed under `Server/`, `Packages/FrameStationAPI/` or
 `docker-compose.yml` in between — the same definition as "Checking what's
-deployed without touching the NAS" below. It also compares the migrations the
+deployed without touching the NAS" below. Only the CI workflow counts: GitHub
+Pages runs `pages-build-deployment` on every push too, and before
+`--workflow ci.yml` its success right after a push named a commit whose image
+CI was still building. It also compares the migrations the
 NAS has applied with the ones in that commit. Tested against the NAS: current,
 a build a week stale (it lists the 19 server files since), and one docs-only
 commit behind (current).
