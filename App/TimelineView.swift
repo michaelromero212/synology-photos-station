@@ -216,8 +216,14 @@ struct TimelineView: View {
     @State private var showTagEditor = false
     @State private var albumResult: String?
     @State private var selection = GridSelection()
+    #if os(iOS)
+    /// The selection's originals, while the share sheet is up. See
+    /// `PendingOriginals`.
+    @State private var sharing: PendingOriginals?
+    #else
     @State private var shareFiles: [DownloadedOriginal] = []
     @State private var showShare = false
+    #endif
     @State private var confirmDelete = false
     #endif
 
@@ -461,13 +467,15 @@ struct TimelineView: View {
         }
         #endif
         #if !os(tvOS)
-        .sheet(isPresented: $showShare, onDismiss: { selection.clear() }) {
-            #if os(iOS)
-            ShareSheet(originals: shareFiles) { savedToast = $0 }
-            #else
-            ShareSheet(items: shareFiles.map(\.url))
-            #endif
+        #if os(iOS)
+        .sheet(item: $sharing, onDismiss: { selection.clear() }) { pending in
+            ShareSheet(pending: pending, loader: session.loader) { savedToast = $0 }
         }
+        #else
+        .sheet(isPresented: $showShare, onDismiss: { selection.clear() }) {
+            ShareSheet(items: shareFiles.map(\.url))
+        }
+        #endif
         #if os(iOS)
         // Saving back to this iPhone, said out loud. See `ShareSheet`.
         .modifier(GridToast(message: $savedToast))
@@ -2155,12 +2163,10 @@ struct TimelineView: View {
         #if !os(tvOS)
         if selection.isActive {
             SelectionBar(selection: selection) {
-                Task {
-                    shareFiles = await selection.downloadOriginals(
-                        from: space, client: session.client
-                    )
-                    if !shareFiles.isEmpty { showShare = true }
-                }
+                // Up at once, the originals coming down behind it.
+                guard sharing == nil, let client = session.client, selection.count > 0
+                else { return }
+                sharing = PendingOriginals(selection.picked, client: client)
             } onAddToAlbum: {
                 addRequest = AddToAlbumRequest()
             } onDelete: {

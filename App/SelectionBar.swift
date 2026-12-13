@@ -257,11 +257,14 @@ struct SelectionBar<MoreContent: View>: View {
 #if os(iOS)
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [URL]
-    /// What `items` are on the NAS, when they're its originals. Save then goes
-    /// through `SaveToPhotosActivity`, which saves them so backup knows them,
-    /// and the system's own Save — which made every one a duplicate — is taken
-    /// out of the sheet.
-    var originals: [DownloadedOriginal] = []
+    /// The NAS's originals being shared, when they are. The sheet opens before
+    /// they have arrived — see `PendingOriginals`. Save goes through
+    /// `SaveToPhotosActivity`, which saves them so backup knows them, and the
+    /// system's own Save — which made every one a duplicate — is taken out of
+    /// the sheet.
+    var pending: PendingOriginals?
+    /// Where the header's picture comes from, for `pending`.
+    var loader: ThumbnailLoader?
     /// Told what to say once the sheet is done: that something was saved to
     /// this iPhone, or why it couldn't be. Not called for anything else.
     var onResult: ((ToastMessage) -> Void)?
@@ -271,23 +274,54 @@ struct ShareSheet: UIViewControllerRepresentable {
         self.onResult = onResult
     }
 
-    init(originals: [DownloadedOriginal], onResult: ((ToastMessage) -> Void)? = nil) {
-        self.items = originals.map(\.url)
-        self.originals = originals
+    init(
+        pending: PendingOriginals, loader: ThumbnailLoader?,
+        onResult: ((ToastMessage) -> Void)? = nil
+    ) {
+        self.items = []
+        self.pending = pending
+        self.loader = loader
         self.onResult = onResult
     }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let onResult = onResult
-        let save: [UIActivity] = originals.isEmpty ? [] : [
-            SaveToPhotosActivity(originals: originals) { reason in
+        let controller: UIActivityViewController
+        let count: Int
+        if let pending {
+            let failed: @Sendable () -> Void = {
+                guard pending.shouldReportFailure() else { return }
+                Task { @MainActor in
+                    onResult?(ToastMessage(text: PendingOriginals.failure, isFailure: true))
+                }
+            }
+            let providers = zip(pending.items, pending.downloads).map { item, download in
+                OriginalItemProvider(
+                    item, download: download, of: pending,
+                    thumbnail: loader?.cachedThumbnail(
+                        assetID: item.assetID, size: PhotoGridMetrics.thumbnailPixels,
+                        version: item.thumbnailVersion
+                    ) ?? loader?.cachedPlaceholder(assetID: item.assetID),
+                    onFailure: failed
+                )
+            }
+            let save = SaveToPhotosActivity(pending: pending) { reason in
                 onResult?(ToastMessage(text: reason, isFailure: true))
-            },
-        ]
-        let controller = UIActivityViewController(activityItems: items, applicationActivities: save)
-        if !save.isEmpty { controller.excludedActivityTypes = [.saveToCameraRoll] }
-        let count = items.count
+            }
+            controller = UIActivityViewController(
+                activityItems: providers, applicationActivities: [save]
+            )
+            controller.excludedActivityTypes = [.saveToCameraRoll]
+            ShareWaitIndicator.shared.sheet = controller
+            count = pending.items.count
+        } else {
+            controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            count = items.count
+        }
+        let pending = pending
         controller.completionWithItemsHandler = { type, completed, _, _ in
+            // Closed with nothing chosen: nothing will ask for the originals.
+            if type == nil, !completed { pending?.cancel() }
             guard completed, let saved = Self.savedMessage(for: type, count: count) else { return }
             onResult?(ToastMessage(text: saved))
         }

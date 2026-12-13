@@ -323,8 +323,9 @@ struct AssetDetailView: View {
     @State private var reporting: TimelineItem?
     /// Whoever added this photo, while blocking them is confirmed.
     @State private var blocking: BlockTarget?
-    @State private var shareFiles: [DownloadedOriginal] = []
-    @State private var showShare = false
+    /// This photo's original, while the share sheet is up. See
+    /// `PendingOriginals`.
+    @State private var sharing: PendingOriginals?
     @State private var showSlideshow = false
     @State private var showTagEditor = false
     @State private var showDateEditor = false
@@ -552,8 +553,8 @@ struct AssetDetailView: View {
                 startingAt: currentItem
             ) { showSlideshow = false }
         }
-        .sheet(isPresented: $showShare) {
-            ShareSheet(originals: shareFiles) { message in
+        .sheet(item: $sharing) { pending in
+            ShareSheet(pending: pending, loader: session.loader) { message in
                 // Saving back to this iPhone, said out loud — the share sheet
                 // closes without a word. See `ShareSheet`.
                 let model = currentModel
@@ -1584,15 +1585,31 @@ struct AssetDetailView: View {
                         showInfo = true
                     }
                     .frame(maxWidth: .infinity)
-                    // Not for a photo somebody else added to a shared album,
-                    // unless this person made the album. See
-                    // `SpacePermissions.mayRemove`.
-                    if space.allowsRemoving(addedBy: currentItem.uploadedBy, by: session.user?.id) {
-                        ViewerButton(symbol: "trash", label: "Remove") {
+                    // Always four, on every phone. Remove used to be left out
+                    // of a photo somebody else added to a shared library, so
+                    // family members saw three buttons spread across the
+                    // width and the owner four, for the same photo. Who may
+                    // remove it hasn't changed (`SpacePermissions.mayRemove`,
+                    // which the NAS enforces too): for anyone else the button
+                    // is dimmed, and pressing it says who can.
+                    let mayRemove = space.allowsRemoving(
+                        addedBy: currentItem.uploadedBy, by: session.user?.id
+                    )
+                    // The glyph is what dims: opacity on the button does
+                    // nothing inside the glass group, which draws the glass.
+                    ViewerButton(
+                        symbol: "trash", label: "Remove",
+                        tint: mayRemove ? .white : .white.opacity(0.4)
+                    ) {
+                        if mayRemove {
                             confirmDelete = true
+                        } else {
+                            let model = currentModel
+                            Task { await model.flash(SpacePermissions.removalRefusal) }
                         }
-                        .frame(maxWidth: .infinity)
                     }
+                    .accessibilityHint(mayRemove ? "" : SpacePermissions.removalRefusal)
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
@@ -1741,20 +1758,17 @@ struct AssetDetailView: View {
         }
     }
 
-    /// The original, fetched for the share sheet — to disk, as its own type.
-    /// See `GridSelection.downloadOriginals`.
+    /// The share sheet, up at once, with the original coming down behind it.
+    ///
+    /// This used to fetch the original first and open the sheet after, with
+    /// nothing on screen in between, and a download that failed ended there
+    /// without a word. Away from home or for a video that wait was long enough
+    /// that Share looked broken. See `PendingOriginals`.
     private func share() {
-        Task { [asset = currentItem] in
-            isWorking = true
-            defer { isWorking = false }
-            guard let client = session.client,
-                  let original = try? await DownloadedOriginal.fetch(
-                      asset, into: DownloadedOriginal.freshFolder(), client: client
-                  )
-            else { return }
-            shareFiles = [original]
-            showShare = true
-        }
+        // Once: a second press while the sheet is still coming up would
+        // start the downloads over and present it again.
+        guard sharing == nil, let client = session.client else { return }
+        sharing = PendingOriginals([currentItem], client: client)
     }
     #endif
 

@@ -233,8 +233,13 @@ extension FrameStationClient {
     ///
     /// The bytes are the NAS's own, untouched, which is what lets a copy saved
     /// back to the phone be recognized as the photo it already has.
+    ///
+    /// `progress` hears how much of the file has arrived, from 0 to 1, for
+    /// anyone waiting on a long video. It stays at 0 when the NAS doesn't say
+    /// how big the file is.
     public func downloadOriginal(
-        assetID: UUID, to directory: URL, name: String, fallbackExtension: String
+        assetID: UUID, to directory: URL, name: String, fallbackExtension: String,
+        progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         guard let url = originalURL(assetID: assetID) else {
             throw FrameStationClientError.invalidURL("original")
@@ -243,7 +248,9 @@ extension FrameStationClient {
         if let header = authorizationHeader() {
             request.setValue(header, forHTTPHeaderField: "Authorization")
         }
-        let (downloaded, response) = try await URLSession.shared.download(for: request)
+        let (downloaded, response) = try await URLSession.shared.download(
+            for: request, delegate: progress.map(DownloadProgressReporter.init)
+        )
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             try? FileManager.default.removeItem(at: downloaded)
             throw FrameStationClientError.http(
@@ -443,5 +450,23 @@ extension FrameStationClient {
         let response: DSMLoginResponse = try await post("v1/auth/dsm", body: body, authenticated: false)
         setToken(response.token)
         return response
+    }
+}
+
+/// Passes a download's progress on as it arrives. A task's own delegate, held
+/// by the task until it ends, so the observation lives exactly as long.
+private final class DownloadProgressReporter: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let report: @Sendable (Double) -> Void
+    private var observation: NSKeyValueObservation?
+
+    init(_ report: @escaping @Sendable (Double) -> Void) {
+        self.report = report
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let report = report
+        observation = task.progress.observe(\.fractionCompleted) { progress, _ in
+            report(progress.fractionCompleted)
+        }
     }
 }
