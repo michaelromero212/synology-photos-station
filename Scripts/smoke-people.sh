@@ -21,6 +21,8 @@
 #    with the age a child turned, from the cake where two photos of it say so
 #    and from first appearance otherwise; a family's Christmas under their
 #    name, and Over the Years knowing whose birthday comes round;
+#  - a card shows whoever it names, a featured photo's too, and a featured
+#    photo from a party too short to be an album still says whose it was;
 #  - People off forgets everyone and keeps no face templates; on, it's back;
 #  - face pictures are served, only to the owner;
 #  - Delete AI data takes it all.
@@ -500,6 +502,44 @@ curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/people/$E/me" -H "$A1" -H 'Conte
 check "the owner's own birthday isn't given to anyone else" "Birthday party" \
   "$(curl -s "$API/v1/spaces/$P1/collections?date=2026-10-12" -H "$A1" | python3 -c 'import sys,json; print(" ".join(c["title"] for c in (json.load(sys.stdin).get("allOccasions") or []) if c["key"] == "2025-08-09"))')"
 curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/people/$E/me" -H "$A1" -H 'Content-Type: application/json' -d '{"isMe":false}'
+
+echo "A card shows whoever it names"
+# His report (2026-12-14): "Greg's Birthday" was a photo of two other people
+# and a dog, and Greg at his cake was "September 25, 2013 · with Greg". Two
+# of Thomas's birthdays, each with his cake photographed badly and two good
+# photos of Emma: the photos the page used to put first. One is four photos
+# in one minute, too short to be an album, so it can only be a featured
+# photo, and that photo can only be one of hers.
+shows_kid(){ q "SELECT CASE WHEN EXISTS (SELECT 1 FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id = '$1' AND pf.person_id = '$K' AND pf.state IN ('auto', 'confirmed')) THEN 'yes' ELSE 'no' END"; }
+SHORT=(); n=0; for who in kid kid emma emma; do
+  n=$((n + 1)); SHORT+=("$(photo "short$n" $((540 + n * 60)) "2024-09-25" $who)")
+done
+LONG=(); n=0; for who in kid kid emma emma; do
+  n=$((n + 1)); LONG+=("$(photo "long$n" $((900 + n)) "2024-10-20" $who)")
+done
+until_true 180 '[ "$(kid_count)" = "29" ]'
+check "he's in his new photos" "29" "$(kid_count)"
+until_true 60 '[ "$(q "SELECT count(*) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE pf.person_id = '"'$E'"' AND a.id IN ('"'${SHORT[2]}', '${SHORT[3]}', '${LONG[2]}', '${LONG[3]}'"')")" = "4" ]'
+SEEN=$(python3 -c 'import json,sys; cake=[{"id":"birthday_cake","confidence":0.92}]; her=[{"id":"people","confidence":0.8}]; ids=sys.argv[1:]; print(json.dumps({"analysisVersion":1,"modelVersion":"smoke","observations":[{"assetID":a,"labels":cake if n % 4 < 2 else her,"aesthetic":0.05 if n % 4 < 2 else 0.4,"isUtility":False,"peopleCount":1,"animalCount":0} for n, a in enumerate(ids)]}))' "${SHORT[@]}" "${LONG[@]}")
+curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' -d "$SEEN" >/dev/null
+PAGE=$(curl -s "$API/v1/spaces/$P1/collections?date=2026-10-12" -H "$A1")
+album(){ echo "$PAGE" | python3 -c 'import sys,json; print(" ".join("%s|%s" % (c["title"], c["coverAssetIDs"][0]) for c in (json.load(sys.stdin).get("allOccasions") or []) if c["key"] == sys.argv[1]))' "$1"; }
+LONGCARD=$(album 2024-10-20)
+check "the party long enough to be an album is his" "Thomas's Birthday" "${LONGCARD%%|*}"
+check "and its cover shows him, not the better photos of Emma" "yes" "$(shows_kid "${LONGCARD##*|}")"
+check "the short one isn't an album" "" "$(album 2024-09-25)"
+# Which photos are featured is dealt by the date; find a day that deals one
+# of hers from the short party.
+FEAT=""
+for n in $(seq 0 150); do
+  d=$(python3 -c 'import datetime,sys; print(datetime.date(2026, 10, 12) + datetime.timedelta(days=int(sys.argv[1])))' "$n")
+  FEAT=$(curl -s "$API/v1/spaces/$P1/collections?date=$d" -H "$A1" | python3 -c 'import sys,json; print(" ".join("%s|%s" % (c["title"], c["coverAssetIDs"][0]) for c in (json.load(sys.stdin).get("featured") or []) if c["key"] == "2024-09-25"))')
+  [ -n "$FEAT" ] && break
+done
+check "a featured photo from a party too short for an album says whose it was" "Thomas's Birthday" "${FEAT%%|*}"
+check "and shows him, though the photo featured was hers" "yes" "$(shows_kid "${FEAT##*|}")"
+TCOVER=$(echo "$PAGE" | python3 -c 'import sys,json; print(" ".join(t["coverAssetIDs"][0] for t in (json.load(sys.stdin).get("traditions") or []) if t["title"] == sys.argv[1]))' "Thomas's Birthday")
+check "Over the Years shows whose birthday comes round" "yes" "$(shows_kid "$TCOVER")"
 
 echo "People off, and on again"
 check "People can be turned off" "200" "$(code -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"people":false}')"

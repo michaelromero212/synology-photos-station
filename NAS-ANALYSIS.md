@@ -338,6 +338,14 @@ faces are used for anything.
      - Otherwise, one or two people who are the focus (each in a third of
        the photos) go under the title, by first name: "with Thomas and
        Grandma". Never three or more.
+     - A card shows whoever it names (`showing`, 2026-12-14, after "Greg's
+       Birthday" showed two other people and a dog). Its cover is a photo of
+       the first person it names, their face big enough to be them (40
+       pixels) and where the card shows it, with the others it names where a
+       photo has them too, at the cake on a birthday, then the good-looking
+       photos and the bigger face. A cover that already shows them stays, a
+       featured photo too. Every card on the page, Over the Years and its
+       years included, from one look at those people's photos.
      - All of it is added as the page is drawn and never saved, so it follows
        names as they change and goes when People does.
    - **Level faces.** A face tilted in its photo (someone lying down, a baby
