@@ -47,7 +47,11 @@ git push origin main
 duration is bimodal: **~16 minutes** when anything under `Server/` or `Packages/`
 changed, and **under a minute** when nothing did — buildx hits its GHA cache and
 only republishes the manifest. Measured across six runs: 15.8, 15.1, 0.5, 0.5,
-0.4, 0.4. Pulling before it finishes gives `manifest unknown`.
+0.4, 0.4. Pulling before it finishes gives `manifest unknown`. Since 12-15 the
+first image build of each day (UTC) also fetches the image's Ubuntu packages
+afresh, about 80 seconds more plus the bigger push, so that a deploy always
+carries Ubuntu's latest security fixes: before then the cache kept serving the
+packages of 12-07 to every build (see `UBUNTU_PACKAGES_DATE` in the Dockerfile).
 
 `Server/Dockerfile` copies only `./Packages/FrameStationAPI` into the build, so
 an app-only commit (FrameStationKit, `App/`) never busts the compile layer. The

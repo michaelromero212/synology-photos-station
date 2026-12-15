@@ -172,6 +172,14 @@ jobs:
             type=sha,format=short
             type=raw,value=latest,enable={{is_default_branch}}
 
+      # The day the image's Ubuntu packages are fetched, read once so the Build
+      # and Push steps below agree on it: a run that crossed midnight UTC
+      # between them would otherwise push packages the smoke test never saw.
+      # The Dockerfile says why the date is there.
+      - name: Ubuntu packages date
+        id: packages
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build
         uses: docker/build-push-action@v7
         with:
@@ -184,8 +192,11 @@ jobs:
           load: true
           tags: framestation-server:ci
           labels: ${{ steps.meta.outputs.labels }}
-          # Reported by /health, so the NAS can say which commit it runs.
-          build-args: FRAMESTATION_REVISION=${{ github.sha }}
+          # The revision is reported by /health, so the NAS can say which
+          # commit it runs.
+          build-args: |
+            FRAMESTATION_REVISION=${{ github.sha }}
+            UBUNTU_PACKAGES_DATE=${{ steps.packages.outputs.date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -204,7 +215,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: FRAMESTATION_REVISION=${{ github.sha }}
+          build-args: |
+            FRAMESTATION_REVISION=${{ github.sha }}
+            UBUNTU_PACKAGES_DATE=${{ steps.packages.outputs.date }}
           cache-from: type=gha
 
       # Report what we just shipped. An image size that nobody measures only
