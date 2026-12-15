@@ -193,9 +193,11 @@ enum Derivatives {
 
             // Two steps, one JPEG encode: resize to a lossless intermediate,
             // then sharpen straight into the final JPEG. Sharpening the encoded
-            // thumbnail instead would re-compress it; going through `.v` keeps
-            // the only lossy step the final write.
-            let intermediate = directory.appendingPathComponent("thumb-\(size).v")
+            // thumbnail instead would re-compress it; going through a TIFF keeps
+            // the only lossy step the final write. TIFF rather than vips's own
+            // `.v`, which `UntrustedMedia` blocks with the loaders uploads
+            // mustn't reach; the thumbnails come out the same bytes either way.
+            let intermediate = directory.appendingPathComponent("thumb-\(size).tif")
             defer { try? FileManager.default.removeItem(at: intermediate) }
             try await Shell.runChecked(
                 "vips",
@@ -304,7 +306,8 @@ enum Derivatives {
         let output = try? await Shell.run(
             "ffprobe",
             ["-v", "error", "-select_streams", "a:0",
-             "-show_entries", "stream=codec_name", "-of", "csv=p=0", file.path],
+             "-show_entries", "stream=codec_name", "-of", "csv=p=0"]
+                + UntrustedMedia.ffmpegInput + [file.path],
             timeout: 120
         )
         let codec = output?.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -405,7 +408,7 @@ enum Derivatives {
         // Errors only when filtering, so what ffmpeg says on failing is the
         // reason rather than its banner.
         let arguments = (filter == nil ? ["-y"] : ["-y", "-v", "error"])
-            + seek + ["-i", video.path, "-frames:v", "1"]
+            + seek + UntrustedMedia.ffmpegInput + ["-i", video.path, "-frames:v", "1"]
             + (filter.map { ["-vf", $0] } ?? [])
             + ["-q:v", "3", destination.path]
         do {
@@ -520,9 +523,11 @@ enum Derivatives {
         // byte count then says exactly how big the image is.
         guard (try? await Shell.runChecked(
             "ffmpeg",
-            ["-y", "-v", "error", "-ss", String(format: "%.3f", time), "-i", video.path,
-             "-frames:v", "1", "-vf", "scale=\(side):\(side):flags=area,format=gray",
-             "-f", "rawvideo", raw.path],
+            ["-y", "-v", "error", "-ss", String(format: "%.3f", time)]
+                + UntrustedMedia.ffmpegInput
+                + ["-i", video.path,
+                   "-frames:v", "1", "-vf", "scale=\(side):\(side):flags=area,format=gray",
+                   "-f", "rawvideo", raw.path],
             timeout: 120
         )) != nil,
               let data = try? Data(contentsOf: raw), data.count == side * side
@@ -534,7 +539,8 @@ enum Derivatives {
     private static func duration(of video: URL) async -> Double? {
         guard let result = try? await Shell.run(
             "ffprobe",
-            ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video.path],
+            ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]
+                + UntrustedMedia.ffmpegInput + [video.path],
             timeout: 60
         ), result.status == 0 else { return nil }
         return Double(result.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines))

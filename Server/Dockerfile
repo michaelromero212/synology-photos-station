@@ -197,8 +197,8 @@ RUN version="$(dpkg-query -W -f='${Version}' libheif1)" \
         || (echo "ERROR: libheif $version is older than 1.18 and can't read iOS 18 HEICs" && exit 1)) \
     && (dpkg-query -W -f='${Status}' libheif-plugin-libde265 2>/dev/null | grep -q 'ok installed' \
         || (echo "ERROR: libheif has no HEVC decoder plugin; it would decode no HEIC at all" && exit 1)) \
-    && (vips avg /tmp/hdr-gain-map.heic > /dev/null \
-        || (echo "ERROR: vips can't decode a HEIC with an HDR gain map" && exit 1)) \
+    && (VIPS_BLOCK_UNTRUSTED=1 vips avg /tmp/hdr-gain-map.heic > /dev/null \
+        || (echo "ERROR: vips can't decode a HEIC with an HDR gain map, as the server runs it" && exit 1)) \
     && echo "libheif $version: decodes HEICs with HDR gain maps" \
     && rm /tmp/hdr-gain-map.heic
 

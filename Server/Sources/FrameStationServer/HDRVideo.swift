@@ -71,7 +71,8 @@ enum HDRVideo {
         guard let output = try? await Shell.run(
             "ffprobe",
             ["-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=color_transfer", "-of", "json", file.path],
+             "-show_entries", "stream=color_transfer", "-of", "json"]
+                + UntrustedMedia.ffmpegInput + [file.path],
             timeout: 120
         ), let stream = (try? JSONDecoder().decode(Output.self, from: output.stdout))?.streams.first
         else { return .sdr }
@@ -107,7 +108,8 @@ enum HDRVideo {
             "ffprobe",
             ["-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=color_transfer,color_primaries,color_space,color_range",
-             "-of", "json", file.path],
+             "-of", "json"]
+                + UntrustedMedia.ffmpegInput + [file.path],
             timeout: 120
         ), let stream = (try? JSONDecoder().decode(Output.self, from: output.stdout))?.streams.first
         else { return .sdr }

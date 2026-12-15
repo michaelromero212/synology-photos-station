@@ -979,7 +979,9 @@ enum FaceCrop {
             )
             still = frame
         }
-        var upright = work.appendingPathComponent("upright.v")
+        // The renders between here and the circle are TIFF, which vips reads
+        // under `UntrustedMedia`'s rules; its own `.v` it no longer will.
+        var upright = work.appendingPathComponent("upright.tif")
         try await Shell.runChecked("vips", ["thumbnail", still.path, upright.path, "1600"], timeout: 120)
         var width = try await dimension("width", of: upright)
         var height = try await dimension("height", of: upright)
@@ -990,7 +992,7 @@ enum FaceCrop {
         let wanted = max(w * Float(width), h * Float(height)) * margin
         if wanted < Float(size) {
             let bigger = min(Int((1600 * Float(size) / max(wanted, 1)).rounded(.up)), Self.largestRender)
-            let detailed = work.appendingPathComponent("detailed.v")
+            let detailed = work.appendingPathComponent("detailed.tif")
             try await Shell.runChecked(
                 "vips", ["thumbnail", still.path, detailed.path, "\(bigger)", "--size", "down"], timeout: 120
             )
@@ -1002,14 +1004,14 @@ enum FaceCrop {
         let cx = (x + w / 2) * Float(width), cy = (y + h / 2) * Float(height)
         let left = Int(min(max(cx - side / 2, 0), Float(width) - side))
         let top = Int(min(max(cy - side / 2, 0), Float(height) - side))
-        var square = work.appendingPathComponent("square.v")
+        var square = work.appendingPathComponent("square.tif")
         try await Shell.runChecked("vips", ["extract_area", upright.path, square.path,
                                             "\(left)", "\(top)", "\(Int(side))", "\(Int(side))"], timeout: 60)
         // A face can be tilted in the picture itself: someone lying down, a
         // baby held, a selfie from above. Turned upright by its eyes, to the
         // nearest quarter turn, as Photos draws its People.
         if let turn = uprightTurn(landmarks: face.landmarks, width: width, height: height) {
-            let level = work.appendingPathComponent("level.v")
+            let level = work.appendingPathComponent("level.tif")
             try await Shell.runChecked("vips", ["rot", square.path, level.path, turn], timeout: 60)
             square = level
         }
@@ -1060,8 +1062,8 @@ enum FaceCrop {
         of video: URL, atMS ms: Int, to frame: URL, isHDR: Bool, face: String, logger: Logger
     ) async throws {
         let seconds = String(format: "%.3f", Double(ms) / 1000)
-        let arguments = ["-nostdin", "-loglevel", "error", "-ss", seconds,
-                         "-i", video.path, "-frames:v", "1", "-y"]
+        let arguments = ["-nostdin", "-loglevel", "error", "-ss", seconds]
+            + UntrustedMedia.ffmpegInput + ["-i", video.path, "-frames:v", "1", "-y"]
         if isHDR {
             guard let problem = await toneMapFrame(arguments, of: video, to: frame) else { return }
             logger.warning("people: face \(face) from an HDR clip not tone-mapped, cut as before: \(problem)")

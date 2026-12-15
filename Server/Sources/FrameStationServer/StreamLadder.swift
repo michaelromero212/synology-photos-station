@@ -368,7 +368,9 @@ enum StreamLadder {
         if let hdr { command += HDRVideo.inputArguments(for: hdr.encoder) }
         command += [
             // Before the input, the decoder's threads; see `Derivatives.playbackThreads`.
-            "-threads", String(Derivatives.playbackThreads), "-i", source.path,
+            "-threads", String(Derivatives.playbackThreads),
+        ] + UntrustedMedia.ffmpegInput + [
+            "-i", source.path,
             "-filter_complex", graph,
         ]
         for (index, rung) in planned.enumerated() {
@@ -541,7 +543,8 @@ enum StreamLadder {
             "ffprobe",
             ["-v", "error", "-show_entries",
              "stream=codec_type,codec_name,profile,level,width,height,avg_frame_rate",
-             "-of", "json", file.path],
+             "-of", "json"]
+                + UntrustedMedia.ffmpegInput + [file.path],
             timeout: 120
         ), let parsed = try? JSONDecoder().decode(ProbeOutput.self, from: output.stdout)
         else { return nil }
@@ -607,7 +610,8 @@ enum StreamLadder {
         guard let output = try? await Shell.run(
             "ffprobe",
             ["-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json", file.path],
+             "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json"]
+                + UntrustedMedia.ffmpegInput + [file.path],
             timeout: 120
         ), let stream = (try? JSONDecoder().decode(Output.self, from: output.stdout))?.streams.first
         else { return nil }

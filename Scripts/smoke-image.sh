@@ -76,10 +76,13 @@ PHOTO='
   vips black z0.v 400 300; vips cast z0.v z.v uchar
   vips bandjoin "r.v g.v z.v" rgb.v; vips copy rgb.v "photo.jpg[Q=95]"
   exiftool -q -overwrite_original -Orientation#=6 photo.jpg'
+# The steps themselves run as the server runs them, with vips's untrusted
+# loaders blocked and TIFFs in between (UntrustedMedia.swift).
 POINTS=$(docker run --rm --entrypoint sh "$IMAGE" -c "$PHOTO"'
-  vips thumbnail photo.jpg upright.v 1600
-  vips extract_area upright.v square.v 0 0 600 600
-  vips thumbnail square.v "face.jpg[Q=85,strip]" 64 --no-rotate
+  export VIPS_BLOCK_UNTRUSTED=1
+  vips thumbnail photo.jpg upright.tif 1600
+  vips extract_area upright.tif square.tif 0 0 600 600
+  vips thumbnail square.tif "face.jpg[Q=85,strip]" 64 --no-rotate
   echo "$(vips getpoint face.jpg 2 2) | $(vips getpoint face.jpg 61 2)"
 ' 2>/dev/null) || fail "a face crop from a rotated photo"
 python3 - "$POINTS" <<'PY' || fail "a face cut from a rotated photo comes out upright (top row: $POINTS)"
@@ -91,11 +94,41 @@ pass "a face cut from a rotated photo comes out upright"
 # A face small in its photo is cut from a bigger render of it: never past the
 # photo's own size, and stood up once, as the first render is.
 BIGGER=$(docker run --rm --entrypoint sh "$IMAGE" -c "$PHOTO"'
-  vips thumbnail photo.jpg detailed.v 4096 --size down
-  echo "$(vipsheader -f width detailed.v) $(vipsheader -f height detailed.v)"
+  export VIPS_BLOCK_UNTRUSTED=1
+  vips thumbnail photo.jpg detailed.tif 4096 --size down
+  echo "$(vipsheader -f width detailed.tif) $(vipsheader -f height detailed.tif)"
 ' 2>/dev/null) || fail "a bigger render for a small face"
 [ "$BIGGER" = "300 400" ] || fail "a small face's bigger render is the photo's own size, upright (got $BIGGER)"
 pass "a small face's bigger render is the photo's own size, upright"
+
+# The rules the server holds its decoders to (UntrustedMedia.swift), checked on
+# the tools in the image, which are the ones the NAS runs. With untrusted
+# loaders blocked, vips still reads the kinds of photo the library holds and
+# no longer reads a BMP (ImageMagick) or its own .v; with the server's
+# container allowlist, ffprobe reads an MP4 and refuses a WAV named .mov. The
+# allowlist is read from the Swift source, so the two can't drift apart.
+DEMUXERS=$(sed -n 's/.*static let demuxers = \[\(.*\)\].*/\1/p' \
+  "$(dirname "$0")/../Server/Sources/FrameStationServer/UntrustedMedia.swift" | tr -d '" ')
+[ -n "$DEMUXERS" ] || fail "the container allowlist read from UntrustedMedia.swift"
+RULES=$(docker run --rm --entrypoint sh -e DEMUXERS="$DEMUXERS" "$IMAGE" -c '
+  cd /tmp
+  ffmpeg -v error -f lavfi -i testsrc2=size=320x240:d=1 -frames:v 1 p.png
+  ffmpeg -v error -i p.png p.jpg; vips copy p.png p.webp; ffmpeg -v error -i p.png p.gif
+  ffmpeg -v error -i p.png p.bmp; vips copy p.png p.v
+  ffmpeg -v error -f lavfi -i testsrc2=size=320x240:d=1 -c:v mpeg4 v.mp4
+  ffmpeg -v error -f lavfi -i sine=d=1 -f wav a.mov
+  for f in p.png p.jpg p.webp p.gif p.bmp p.v; do
+    VIPS_BLOCK_UNTRUSTED=1 vips avg $f >/dev/null 2>&1 && printf "%s:read " $f || printf "%s:refused " $f
+  done
+  for f in v.mp4 a.mov; do
+    ffprobe -v error -protocol_whitelist file -format_whitelist "$DEMUXERS" \
+      -show_entries format=format_name -of csv=p=0 $f >/dev/null 2>&1 \
+      && printf "%s:read " $f || printf "%s:refused " $f
+  done
+' 2>/dev/null)
+[ "$RULES" = "p.png:read p.jpg:read p.webp:read p.gif:read p.bmp:refused p.v:refused v.mp4:read a.mov:refused " ] \
+  || fail "vips and ffprobe hold to the server's rules (got: $RULES)"
+pass "vips reads PNG, JPEG, WebP and GIF and refuses BMP and .v; ffprobe reads an MP4 and refuses a WAV named .mov"
 
 echo
 echo "=== start Postgres and the server ==="

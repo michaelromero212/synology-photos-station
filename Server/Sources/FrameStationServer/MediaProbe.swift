@@ -381,7 +381,8 @@ struct MediaProbe {
     private static func probeVideo(_ url: URL, dumpExif: Bool) async throws -> Metadata {
         let result = try await Shell.runChecked(
             "ffprobe",
-            ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", url.path],
+            ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"]
+                + UntrustedMedia.ffmpegInput + [url.path],
             timeout: 120
         )
         guard let root = try JSONSerialization.jsonObject(with: result.stdout) as? [String: Any] else {
