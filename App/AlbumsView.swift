@@ -909,6 +909,9 @@ struct AlbumsView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            #if !os(tvOS)
+                            .modifier(RemovesFromPeople(session: session, spaceID: space.id, person: person))
+                            #endif
                         }
                     }
                 }

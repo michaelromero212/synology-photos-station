@@ -33,6 +33,10 @@ public struct PersonSummary: Codable, Sendable, Hashable, Identifiable {
     /// `PersonMaybeAnswer`. Nil when there's nothing to ask, for anyone
     /// named, and from a NAS older than these questions.
     public let maybe: PersonMaybe?
+    /// Taken off People by the owner: a pet, or someone they'd rather not
+    /// name. Only the Removed People list has anyone with this, and their
+    /// own page opened from it. False from a NAS older than removing.
+    public let isHidden: Bool
 
     public var relationship: Relationship? { relation.flatMap(Relationship.init(rawValue:)) }
 
@@ -43,7 +47,8 @@ public struct PersonSummary: Codable, Sendable, Hashable, Identifiable {
 
     public init(
         id: UUID, name: String?, photoCount: Int, face: String, questions: Int = 0,
-        relation: String? = nil, isMe: Bool = false, tier: String? = nil, maybe: PersonMaybe? = nil
+        relation: String? = nil, isMe: Bool = false, tier: String? = nil, maybe: PersonMaybe? = nil,
+        isHidden: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -54,10 +59,27 @@ public struct PersonSummary: Codable, Sendable, Hashable, Identifiable {
         self.isMe = isMe
         self.tier = tier
         self.maybe = maybe
+        self.isHidden = isHidden
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, photoCount, face, questions, relation, isMe, tier, maybe
+        case id, name, photoCount, face, questions, relation, isMe, tier, maybe, isHidden
+    }
+
+    /// `isHidden` only when it's true: everyone on People, the Albums page's
+    /// row included, would otherwise carry a false.
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encode(photoCount, forKey: .photoCount)
+        try c.encode(face, forKey: .face)
+        try c.encode(questions, forKey: .questions)
+        try c.encodeIfPresent(relation, forKey: .relation)
+        try c.encode(isMe, forKey: .isMe)
+        try c.encodeIfPresent(tier, forKey: .tier)
+        try c.encodeIfPresent(maybe, forKey: .maybe)
+        if isHidden { try c.encode(true, forKey: .isHidden) }
     }
 
     /// What's been added since the first People server is read as absent
@@ -74,6 +96,7 @@ public struct PersonSummary: Codable, Sendable, Hashable, Identifiable {
         isMe = try c.decodeIfPresent(Bool.self, forKey: .isMe) ?? false
         tier = try c.decodeIfPresent(String.self, forKey: .tier)
         maybe = try c.decodeIfPresent(PersonMaybe.self, forKey: .maybe)
+        isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
     }
 }
 
@@ -291,6 +314,23 @@ public struct MergePeopleRequest: Codable, Sendable, Hashable {
 
     public init(otherID: UUID) {
         self.otherID = otherID
+    }
+}
+
+/// Takes people off People, or puts them back: a pet, a stranger, someone
+/// the owner would rather not name. Their photos stay in the library, and
+/// the NAS keeps their faces with them, so new photos of them stay off too.
+/// Nothing else about them changes: a name, a relationship and "This is me"
+/// are all there again when they come back. Up to 500 at once; ids that
+/// aren't the owner's are passed over. See `ServerCapability.hidePeople`.
+public struct HidePeopleRequest: Codable, Sendable, Hashable {
+    public let personIDs: [UUID]
+    /// True takes them off, false puts them back.
+    public let isHidden: Bool
+
+    public init(personIDs: [UUID], isHidden: Bool) {
+        self.personIDs = personIDs
+        self.isHidden = isHidden
     }
 }
 

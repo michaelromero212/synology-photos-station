@@ -805,7 +805,9 @@ actor PeopleClusterer {
                 }
             }
 
-            // Questions for the people they named.
+            // Questions for the people they named. Not for anyone they took
+            // off People: a face most like them is asked about for no one,
+            // rather than for the next closest, who it likely isn't.
             let named = (0..<known).filter { centroids.named[$0] && !gone.contains($0) }
             guard !named.isEmpty else { return }
             var perPerson: [UUID: [(face: Int, similarity: Float)]] = [:]
@@ -820,7 +822,9 @@ actor PeopleClusterer {
                     else { continue }
                     best = (id, s)
                 }
-                if let best { perPerson[best.id, default: []].append((f, best.similarity)) }
+                if let best, !library.hidden.contains(best.id) {
+                    perPerson[best.id, default: []].append((f, best.similarity))
+                }
             }
             for (id, list) in perPerson {
                 for (face, s) in list.sorted(by: { $0.similarity > $1.similarity }).prefix(maxSuggestions) {
@@ -981,6 +985,17 @@ actor PeopleClusterer {
                         SELECT user_id, sha256, ordinal, \(bind: merge.into), state, similarity, box, decided_at
                         FROM person_faces WHERE person_id = \(bind: merge.from)
                         ON CONFLICT DO NOTHING
+                        """).run()
+                    // Two groups found to be one, either of them taken off
+                    // People by the owner: the one left is off too, so the
+                    // dog they removed doesn't come back as the group its
+                    // newer photos made. Never someone named: the owner may
+                    // have named them while the pass ran.
+                    try await sql.raw("""
+                        UPDATE people SET hidden = true
+                        WHERE id = \(bind: merge.into) AND user_id = \(bind: userID) AND NOT hidden
+                          AND name IS NULL AND NOT is_me
+                          AND EXISTS (SELECT 1 FROM people f WHERE f.id = \(bind: merge.from) AND f.hidden)
                         """).run()
                     try await sql.raw("""
                         DELETE FROM people WHERE id = \(bind: merge.from) AND user_id = \(bind: userID) AND name IS NULL

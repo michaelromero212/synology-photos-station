@@ -31,6 +31,9 @@ public enum ServerCapability {
     /// upload, the phone's own included, answers with the first one's result,
     /// and a chunk sent to a finished upload is accepted rather than refused.
     public static let uploadAutoCommit = "upload-autocommit"
+    /// People can be taken off People and put back (`HidePeopleRequest`),
+    /// and those taken off are listed (`GET people/hidden`).
+    public static let hidePeople = "hide-people"
 }
 
 // MARK: - Reports

@@ -278,11 +278,27 @@ struct PersonBubble: View {
 /// unnamed the NAS thinks they know, and everyone else behind one More People
 /// row. A page of every face at once was too much to go through (his word,
 /// 2026-11-11); the NAS decides who goes where (`PersonSummary.place`).
+///
+/// The owner can take anyone off it (his ask, 2026-12-15): a dog, a stranger
+/// at a party, someone they'd rather not name. Select, pick their faces, and
+/// Remove, or Remove from People on a long press or a right-click. They wait
+/// under Removed People, at the bottom, which is the same page, with Add Back
+/// in place of Remove. Their photos never leave the library.
 struct PeopleListView: View {
+    /// Whose faces the page is of.
+    enum Page {
+        /// Everyone, with More People and Removed People as rows at the
+        /// bottom.
+        case everyone
+        /// Those behind More People.
+        case more
+        /// Those taken off People, to be put back.
+        case removed
+    }
+
     @Bindable var session: AppSession
     let space: SpaceDTO
-    /// The page behind More People: just those, with no further row.
-    var onlyMore = false
+    var page: Page = .everyone
 
     @State private var people: [PersonSummary]
     /// A "Yes" or "No" to the page's question is on its way.
@@ -290,29 +306,56 @@ struct PeopleListView: View {
     /// The NAS has no such question (404): left off for this visit.
     @State private var questionHidden = false
     @State private var failure: String?
+    #if !os(tvOS)
+    /// Those taken off People, for the row that leads to them.
+    @State private var removed: [PersonSummary] = []
+    @State private var isSelecting = false
+    @State private var picked: Set<UUID> = []
+    /// A Remove or Add Back is on its way.
+    @State private var working = false
+    @State private var confirmingRemoval = false
+    /// Why the last Remove or Add Back didn't happen.
+    @State private var editFailure: String?
+    #endif
 
-    init(session: AppSession, space: SpaceDTO, initial: [PersonSummary], onlyMore: Bool = false) {
+    init(session: AppSession, space: SpaceDTO, initial: [PersonSummary], page: Page = .everyone) {
         self.session = session
         self.space = space
-        self.onlyMore = onlyMore
+        self.page = page
         _people = State(initialValue: initial)
     }
 
     private var shown: [PersonSummary] {
-        people.filter { onlyMore ? $0.place == .more : $0.place != .more }
+        switch page {
+        case .everyone: return people.filter { $0.place != .more }
+        case .more: return people.filter { $0.place == .more }
+        case .removed: return people
+        }
     }
 
     private var more: [PersonSummary] {
-        onlyMore ? [] : people.filter { $0.place == .more }
+        page == .everyone ? people.filter { $0.place == .more } : []
+    }
+
+    private var title: String {
+        switch page {
+        case .everyone: return "People"
+        case .more: return "More People"
+        case .removed: return "Removed People"
+        }
     }
 
     #if !os(tvOS)
     /// The first unnamed person the NAS has a guess about, asked at the top
-    /// of the page as Photos asks "Is this photo of you?".
+    /// of the page as Photos asks "Is this photo of you?". Not while picking
+    /// faces, nor among those taken off.
     private var questioned: PersonSummary? {
-        guard !questionHidden else { return nil }
+        guard !questionHidden, !isSelecting, page != .removed else { return nil }
         return shown.first { $0.name == nil && $0.maybe != nil }
     }
+
+    /// Whether this NAS can take people off People and put them back.
+    private var canRemove: Bool { session.supports(ServerCapability.hidePeople) }
     #endif
 
     var body: some View {
@@ -339,48 +382,285 @@ struct PeopleListView: View {
                         }
                         .padding(.horizontal, layout.margin)
                     }
+                    if page == .removed {
+                        if people.isEmpty {
+                            // Everyone put back while the page was open.
+                            ContentUnavailableView(
+                                "No One Removed",
+                                systemImage: PeopleRemoval.restoreSymbol,
+                                description: Text("Everyone is back on People.")
+                            )
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 80)
+                        } else {
+                            Text("These people aren't on People, and no album is named for them. "
+                                + "Their photos are still in your library.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, layout.margin)
+                        }
+                    }
+                    if let editFailure {
+                        Label(editFailure, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, layout.margin)
+                    }
                     #endif
 
                     LazyVGrid(columns: layout.columns(.small), spacing: layout.gap) {
                         ForEach(shown) { person in
-                            NavigationLink {
-                                PersonView(session: session, space: space, person: person)
-                            } label: {
-                                PersonTile(
-                                    session: session, spaceID: space.id, person: person,
-                                    side: layout.side(.small)
-                                )
-                            }
-                            .buttonStyle(.plain)
+                            tile(person, side: layout.side(.small))
                         }
                     }
                     .padding(.horizontal, layout.margin)
 
                     if !more.isEmpty {
                         NavigationLink {
-                            PeopleListView(session: session, space: space, initial: more, onlyMore: true)
+                            PeopleListView(session: session, space: space, initial: more, page: .more)
                         } label: {
                             MorePeopleRow(session: session, spaceID: space.id, people: more)
                         }
                         .buttonStyle(.plain)
                         .padding(.horizontal, layout.margin)
+                        .modifier(StandsAsideWhileSelecting(isSelecting: isSelectingNow))
                     }
+
+                    #if !os(tvOS)
+                    if page == .everyone, !removed.isEmpty {
+                        NavigationLink {
+                            PeopleListView(session: session, space: space, initial: removed, page: .removed)
+                        } label: {
+                            MorePeopleRow(
+                                session: session, spaceID: space.id, people: removed,
+                                title: "Removed People",
+                                count: removed.count == 1 ? "1 person" : "\(removed.count) people"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, layout.margin)
+                        .modifier(StandsAsideWhileSelecting(isSelecting: isSelecting))
+                    }
+                    #endif
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
         }
-        .navigationTitle(onlyMore ? "More People" : "People")
-        .floatingTabBarClearance()
+        .navigationTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        // While picking, a pill says what's picked where the tab bar was, as
+        // in Recently Deleted. See `FloatingTabBar`.
+        .floatingTabBarClearance(when: !isSelecting)
+        .floatingTabBarHidden(while: isSelecting)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isSelecting { selectionPill }
+        }
+        .sensoryFeedback(.selection, trigger: picked)
+        #else
+        .floatingTabBarClearance()
         #endif
-        .task { await load() }
+        #if !os(tvOS)
+        .toolbar { toolbar }
+        #endif
+        #if os(macOS)
+        .onExitCommand { if isSelecting { endSelection() } }
+        #endif
+        .task {
+            #if !os(tvOS)
+            // Whether Select is offered. Asked once per sign-in.
+            await session.loadCapabilities()
+            #endif
+            await load()
+        }
         // Someone named or merged on their page is renamed or gone here.
         .modifier(FollowsOwnChanges(session: session) { await load() })
     }
 
+    /// Whether faces are being picked: More People can't be opened then.
+    private var isSelectingNow: Bool {
+        #if os(tvOS)
+        return false
+        #else
+        return isSelecting
+        #endif
+    }
+
+    /// Someone's card: their page behind it, or, while picking, a tap that
+    /// picks them.
+    @ViewBuilder
+    private func tile(_ person: PersonSummary, side: CGFloat) -> some View {
+        #if os(tvOS)
+        NavigationLink {
+            PersonView(session: session, space: space, person: person)
+        } label: {
+            PersonTile(session: session, spaceID: space.id, person: person, side: side)
+        }
+        .buttonStyle(.plain)
+        #else
+        if isSelecting {
+            let isPicked = picked.contains(person.id)
+            Button {
+                toggle(person.id)
+            } label: {
+                PersonTile(session: session, spaceID: space.id, person: person, side: side)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: CollectionsLayout.cornerRadius, style: .continuous)
+                            .fill(.white.opacity(isPicked ? 0.18 : 0))
+                            .allowsHitTesting(false)
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        SelectionMark(isPicked: isPicked).padding(7)
+                    }
+            }
+            .buttonStyle(.plain)
+            .disabled(working)
+            .accessibilityAddTraits(isPicked ? .isSelected : [])
+        } else {
+            NavigationLink {
+                PersonView(session: session, space: space, person: person)
+            } label: {
+                PersonTile(session: session, spaceID: space.id, person: person, side: side)
+            }
+            .buttonStyle(.plain)
+            .modifier(CardMenu(page: page, canRemove: canRemove) {
+                Task { await setHidden([person.id], false) }
+            } removes: {
+                RemovesFromPeople(session: session, spaceID: space.id, person: person) {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        people.removeAll { $0.id == person.id }
+                    }
+                    await load()
+                }
+            })
+        }
+        #endif
+    }
+
     #if !os(tvOS)
+    private func toggle(_ id: UUID) {
+        if picked.contains(id) {
+            picked.remove(id)
+        } else {
+            picked.insert(id)
+        }
+    }
+
+    private func endSelection() {
+        isSelecting = false
+        picked.removeAll()
+    }
+
+    /// Select, and while selecting Remove (Add Back among the removed) and
+    /// Done, on every screen. Remove asks first and says where they'll be;
+    /// Add Back doesn't, since removing them again undoes it.
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if isSelecting {
+            ToolbarItem(placement: .primaryAction) {
+                if page == .removed {
+                    // Short, so the title still fits beside it.
+                    Button("Add Back") {
+                        Task { await setHidden(Array(picked), false) }
+                    }
+                    .accessibilityLabel(PeopleRemoval.restoreAction)
+                    .disabled(picked.isEmpty || working)
+                } else {
+                    Button(role: .destructive) {
+                        confirmingRemoval = true
+                    } label: {
+                        if working {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Remove")
+                        }
+                    }
+                    .disabled(picked.isEmpty || working)
+                    // On the button, so it points from there.
+                    .confirmationDialog(
+                        PeopleRemoval.question(shown.filter { picked.contains($0.id) }),
+                        isPresented: $confirmingRemoval,
+                        titleVisibility: .visible
+                    ) {
+                        Button(PeopleRemoval.action, role: .destructive) {
+                            Task { await setHidden(Array(picked), true) }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(PeopleRemoval.explanation)
+                    }
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                #if os(iOS)
+                Button {
+                    endSelection()
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .accessibilityLabel("Done Selecting")
+                .disabled(working)
+                #else
+                Button("Done") { endSelection() }
+                    .disabled(working)
+                #endif
+            }
+        } else if canRemove {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Select") {
+                    editFailure = nil
+                    isSelecting = true
+                }
+                .disabled(shown.isEmpty)
+            }
+        }
+    }
+
+    #if os(iOS)
+    /// "Select People", then "2 People Selected", where the tab bar was.
+    private var selectionPill: some View {
+        Group {
+            if working {
+                ProgressView()
+            } else {
+                Text(
+                    picked.isEmpty ? "Select People"
+                        : picked.count == 1 ? "1 Person Selected" : "\(picked.count) People Selected"
+                )
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            }
+        }
+        .font(.headline)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 14)
+        .glassBackground(in: Capsule(), interactive: false, fallback: .regularMaterial)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 8)
+    }
+    #endif
+
+    /// Takes them off People, or puts them back. Their cards leave this page
+    /// at once; the NAS's answer follows, here and on the Albums page.
+    private func setHidden(_ ids: [UUID], _ isHidden: Bool) async {
+        guard !ids.isEmpty, !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            try await PeopleRemoval.set(ids, hidden: isHidden, session: session, spaceID: space.id)
+            editFailure = nil
+            let gone = Set(ids)
+            withAnimation(.easeOut(duration: 0.2)) {
+                people.removeAll { gone.contains($0.id) }
+            }
+            endSelection()
+            await load()
+        } catch {
+            editFailure = (isHidden ? "Couldn't remove: " : "Couldn't add back: ") + error.localizedDescription
+        }
+    }
+
     /// Answers the question for `person`'s whole group, the same call the
     /// person's own page makes, then reloads so the next question shows.
     private func answer(_ person: PersonSummary, _ maybe: PersonMaybe, isPerson: Bool) async {
@@ -409,17 +689,169 @@ struct PeopleListView: View {
     #endif
 
     /// Asks for everyone again as the page opens, and hands the answer to the
-    /// Albums page's store, so the next visit opens with it.
+    /// Albums page's store, so the next visit opens with it. Removed People
+    /// asks for those taken off; the page of everyone asks for them too, for
+    /// its row, from a NAS that can take people off.
     private func load() async {
+        guard let client = session.client else { return }
+        #if !os(tvOS)
+        if page == .removed {
+            guard let list = try? await client.hiddenPeople(spaceID: space.id) else { return }
+            if list != people { people = list }
+            // Everyone put back: nothing left to show.
+            if list.isEmpty { endSelection() }
+            return
+        }
+        if page == .everyone, canRemove, let list = try? await client.hiddenPeople(spaceID: space.id),
+           list != removed {
+            removed = list
+        }
+        #endif
         let asked = Date()
-        guard let client = session.client,
-              let everyone = try? await client.people(spaceID: space.id)
-        else { return }
+        guard let everyone = try? await client.people(spaceID: space.id) else { return }
         session.collectionsStore(for: space.id).took(everyone: everyone, askedAt: asked)
-        let shown = onlyMore ? everyone.filter { $0.place == .more } : everyone
+        let shown = page == .more ? everyone.filter { $0.place == .more } : everyone
         if shown != people { people = shown }
+        #if !os(tvOS)
+        // Picked faces that have gone, renamed away or merged, aren't picked.
+        picked.formIntersection(shown.map(\.id))
+        #endif
     }
 }
+
+/// A row at the bottom of People that leads somewhere else (More People,
+/// Removed People) dims and stops leading anywhere while faces are being
+/// picked.
+private struct StandsAsideWhileSelecting: ViewModifier {
+    let isSelecting: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isSelecting ? 0.4 : 1)
+            .allowsHitTesting(!isSelecting)
+    }
+}
+
+#if !os(tvOS)
+/// A card's long-press or right-click menu on the People pages: Add Back
+/// among the removed, which needs no asking, and Remove from People
+/// everywhere else, which asks from the card (`RemovesFromPeople`).
+private struct CardMenu: ViewModifier {
+    let page: PeopleListView.Page
+    let canRemove: Bool
+    let addBack: () -> Void
+    let removes: () -> RemovesFromPeople
+
+    init(
+        page: PeopleListView.Page, canRemove: Bool,
+        addBack: @escaping () -> Void, removes: @escaping () -> RemovesFromPeople
+    ) {
+        self.page = page
+        self.canRemove = canRemove
+        self.addBack = addBack
+        self.removes = removes
+    }
+
+    func body(content: Content) -> some View {
+        if page == .removed {
+            content.contextMenu {
+                if canRemove {
+                    Button(action: addBack) {
+                        Label(PeopleRemoval.restoreAction, systemImage: PeopleRemoval.restoreSymbol)
+                    }
+                }
+            }
+        } else {
+            content.modifier(removes())
+        }
+    }
+}
+
+// MARK: - Taking people off
+
+/// Taking people off People and putting them back, in the app's words, and
+/// the call both the People page and a person's own page make.
+@MainActor
+enum PeopleRemoval {
+    static let action = "Remove from People"
+    static let symbol = "person.crop.circle.badge.minus"
+    static let restoreAction = "Add Back to People"
+    static let restoreSymbol = "person.crop.circle.badge.plus"
+
+    /// "Remove Emma from People?", "Remove these 3 from People?"
+    static func question(_ people: [PersonSummary]) -> String {
+        guard people.count == 1 else {
+            return people.isEmpty ? "Remove from People?" : "Remove these \(people.count) from People?"
+        }
+        return people[0].name.map { "Remove \($0) from People?" } ?? "Remove this person from People?"
+    }
+
+    static let explanation = "Their photos stay in your library. If you change your mind, they're "
+        + "under Removed People at the bottom of People."
+
+    /// Tells the NAS, then the Albums page, whose row may have them on it.
+    static func set(_ ids: [UUID], hidden: Bool, session: AppSession, spaceID: UUID) async throws {
+        guard let client = session.client else { return }
+        try await client.setPeopleHidden(spaceID: spaceID, personIDs: ids, isHidden: hidden)
+        session.collectionsStore(for: spaceID).expire()
+    }
+}
+
+/// "Remove from People" on someone's card, on the Albums page's row and the
+/// People pages, on a long press or a right-click, asking first, from the
+/// card. Nothing against a NAS that can't.
+struct RemovesFromPeople: ViewModifier {
+    let session: AppSession
+    let spaceID: UUID
+    let person: PersonSummary
+    /// Once they're off, for a page that drops the card at once rather than
+    /// when the NAS answers again.
+    var onRemoved: @MainActor () async -> Void = {}
+
+    @State private var asking = false
+    @State private var failure: String?
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                if session.supports(ServerCapability.hidePeople) {
+                    Button(role: .destructive) {
+                        asking = true
+                    } label: {
+                        Label(PeopleRemoval.action, systemImage: PeopleRemoval.symbol)
+                    }
+                }
+            }
+            .confirmationDialog(
+                PeopleRemoval.question([person]), isPresented: $asking, titleVisibility: .visible
+            ) {
+                Button(PeopleRemoval.action, role: .destructive) {
+                    Task { await remove() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(PeopleRemoval.explanation)
+            }
+            .alert(
+                "Couldn't Remove",
+                isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
+    }
+
+    private func remove() async {
+        do {
+            try await PeopleRemoval.set([person.id], hidden: true, session: session, spaceID: spaceID)
+            await onRemoved()
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+#endif
 
 #if !os(tvOS)
 // MARK: - Questions
@@ -522,11 +954,15 @@ private extension View {
 #endif
 
 /// The one row that stands for everyone behind More People: a few of their
-/// faces, overlapping, and how many there are.
+/// faces, overlapping, and how many there are. Removed People too, with its
+/// own words.
 struct MorePeopleRow: View {
     let session: AppSession
     let spaceID: UUID
     let people: [PersonSummary]
+    var title = "More People"
+    /// "12 more people"; nil says that.
+    var count: String?
 
     private static let face: CGFloat = 40
 
@@ -539,10 +975,10 @@ struct MorePeopleRow: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("More People")
+                Text(title)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(people.count == 1 ? "1 more person" : "\(people.count) more people")
+                Text(count ?? (people.count == 1 ? "1 more person" : "\(people.count) more people"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -558,7 +994,7 @@ struct MorePeopleRow: View {
         )
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("More People, \(people.count)")
+        .accessibilityLabel("\(title), \(people.count)")
     }
 }
 
@@ -608,6 +1044,8 @@ struct PersonView: View {
     @State private var answering = false
     /// The NAS has no such question (404): left off for this visit.
     @State private var questionHidden = false
+    /// "Remove Emma from People?" is up.
+    @State private var confirmingRemoval = false
     /// Goes back to the list; see `PageLeave` for why it isn't read from the
     /// environment here.
     @State private var leave = PageLeave()
@@ -840,8 +1278,46 @@ struct PersonView: View {
             } label: {
                 Label("Merge With\u{2026}", systemImage: "person.2")
             }
+            if session.supports(ServerCapability.hidePeople) {
+                Divider()
+                if person.isHidden {
+                    Button {
+                        Task { await setHidden(false) }
+                    } label: {
+                        Label(PeopleRemoval.restoreAction, systemImage: PeopleRemoval.restoreSymbol)
+                    }
+                } else {
+                    Button(role: .destructive) {
+                        confirmingRemoval = true
+                    } label: {
+                        Label(PeopleRemoval.action, systemImage: PeopleRemoval.symbol)
+                    }
+                }
+            }
         } label: {
             Label("More", systemImage: "ellipsis.circle")
+        }
+        .confirmationDialog(
+            PeopleRemoval.question([person]), isPresented: $confirmingRemoval, titleVisibility: .visible
+        ) {
+            Button(PeopleRemoval.action, role: .destructive) {
+                Task { await setHidden(true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(PeopleRemoval.explanation)
+        }
+    }
+
+    /// Off People, or back on it, then back to the page they were opened
+    /// from, which no longer lists them.
+    private func setHidden(_ isHidden: Bool) async {
+        do {
+            try await PeopleRemoval.set([person.id], hidden: isHidden, session: session, spaceID: space.id)
+            failure = nil
+            leave.dismiss()
+        } catch {
+            failure = (isHidden ? "Couldn't remove: " : "Couldn't add back: ") + error.localizedDescription
         }
     }
     #endif

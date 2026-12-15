@@ -539,6 +539,9 @@ faces are used for anything.
      - `GET` and `POST people/:id/suggestions`, the questions and the answers;
      - `POST people/:id/maybe` answers the question for a whole group: yes or
        no, with the named person the app showed;
+     - `POST people/hide` takes people off People or puts them back, up to
+       500 at once (`HidePeopleRequest`), and `GET people/hidden` lists those
+       taken off; see Removing, below;
      - face pictures at `people/:id/face` and `assets/:id/faces/:ordinal`,
        cropped on the NAS from the person's own photo at 256 px and kept
        beside the thumbnails; each listed person's is cut ahead, after each
@@ -563,6 +566,29 @@ faces are used for anything.
        banner at the top, "Is this Emma?" with Yes and ✕ (No). The person's
        own page asks it the same way above the photos, and Add Name stays for
        when it's someone else. The Apple TV doesn't show questions.
+   - **Removing (built 2026-12-15, his ask).** The owner can take anyone off
+     People: a pet, a stranger at a party, someone they'd rather not name.
+     - Stored in `people.hidden`, there since 0038; no migration. Nothing
+       else about them changes, so put back they have their name,
+       relationship and "This Is Me" again.
+     - Their faces stay theirs, so the NAS goes on putting new photos of them
+       with them, out of sight, rather than making someone new of them. When
+       a pass finds two unnamed groups are one and either was taken off, the
+       one left is off too (`PeopleClusterer.write`), so the dog doesn't come
+       back as the group its newer photos made.
+     - While off: not on People or the Albums page's row; never asked about
+       ("Is this Emma?", for a face or a whole group), never folded into or
+       out of; no album named for them; and a photo's Information panel
+       leaves their face out rather than showing it as Unknown. Their own
+       page still opens, and their photos stay in the library.
+     - Apps: Select on the People page (and More People), pick faces,
+       Remove, with a question that says where they'll be. Or Remove from
+       People on a card's long press or right-click, on the People page or
+       the Albums page's row, or in the ••• menu of their own page. They wait
+       under Removed People at the bottom of People, the same grid with Add
+       Back in place of Remove. Only against a NAS that lists
+       `ServerCapability.hidePeople`; the Apple TV only shows People.
+     - Tests: `Scripts/smoke-people-remove.sh` (47 checks, port 8113).
    - **Shadow mode included.** People shows for anyone the NAS analyzes,
      shadow or on. It replaces nothing the phones do, so there's nothing to
      preview it against.

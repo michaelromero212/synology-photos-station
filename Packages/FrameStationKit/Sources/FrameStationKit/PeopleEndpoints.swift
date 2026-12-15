@@ -40,6 +40,22 @@ extension FrameStationClient {
         )
     }
 
+    /// Takes people off People, or with `isHidden` false puts them back. Their
+    /// photos stay in the library. Only against a NAS with
+    /// `ServerCapability.hidePeople`.
+    public func setPeopleHidden(spaceID: UUID, personIDs: [UUID], isHidden: Bool) async throws {
+        try await sendBodyNoContent(
+            .post, "v1/spaces/\(spaceID)/people/hide",
+            body: HidePeopleRequest(personIDs: personIDs, isHidden: isHidden)
+        )
+    }
+
+    /// The people taken off People, for Removed People: the named first.
+    public func hiddenPeople(spaceID: UUID) async throws -> [PersonSummary] {
+        let response: PeopleResponse = try await get("v1/spaces/\(spaceID)/people/hidden")
+        return response.people
+    }
+
     /// "Not this person", for these photos. They never join them again.
     public func removeFromPerson(
         spaceID: UUID, personID: UUID, assetIDs: [UUID]

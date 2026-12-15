@@ -23,6 +23,8 @@ struct PeopleController: RouteCollection {
             .grouped(AuthenticatedDevice.guardMiddleware())
         let people = protected.grouped("spaces", ":spaceID", "people")
         people.get(use: list)
+        people.get("hidden", use: listHidden)
+        people.post("hide", use: hide)
         people.put(":personID", use: name)
         people.post(":personID", "merge", use: merge)
         people.post(":personID", "maybe", use: answerMaybe)
@@ -320,19 +322,126 @@ struct PeopleController: RouteCollection {
         ))
     }
 
+    /// The people the owner took off People, for Removed People: the named
+    /// first, then by how many photos they're in. Everyone with a photo left
+    /// in the library, whatever tier they'd have had, since this is where
+    /// they're put back from. No questions: none are asked about anyone
+    /// taken off.
+    static func hiddenSummaries(
+        userID: UUID, spaceID: UUID, limit: Int, only: UUID? = nil, on sql: any SQLDatabase
+    ) async throws -> [PersonSummary] {
+        struct Row: Decodable {
+            let id: UUID
+            let name: String?
+            let relation: String?
+            let isMe: Bool
+            let photos: Int
+        }
+        let filter: SQLQueryString = only.map { "AND p.id = \(bind: $0)" } ?? ""
+        let rows = try await sql.raw("""
+            SELECT p.id, p.name, p.relation, p.is_me AS "isMe", count(DISTINCT pf.sha256)::int AS photos
+            FROM people p
+            JOIN person_faces pf ON pf.person_id = p.id AND pf.state IN ('auto', 'confirmed')
+            JOIN assets a ON a.sha256 = pf.sha256
+            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
+                                AND sa.deleted_at IS NULL
+            WHERE p.user_id = \(bind: userID) AND p.hidden
+              AND \(unsafeRaw: TimelineController.visible)
+              \(filter)
+            GROUP BY p.id, p.name, p.relation, p.is_me
+            ORDER BY (p.name IS NOT NULL OR p.is_me) DESC, photos DESC, p.id
+            LIMIT \(bind: limit)
+            """).all(decoding: Row.self)
+        guard !rows.isEmpty else { return [] }
+        let cover = try await Self.covers(of: rows.map(\.id), userID: userID, spaceID: spaceID, on: sql)
+            .mapValues { "\($0.sha256.prefix(12))-\($0.ordinal)-v\($0.version)" }
+        return rows.map { row in
+            PersonSummary(id: row.id, name: row.name, photoCount: row.photos,
+                          face: cover[row.id] ?? "none", relation: row.relation, isMe: row.isMe,
+                          isHidden: true)
+        }
+    }
+
+    @Sendable
+    func listHidden(req: Request) async throws -> PeopleResponse {
+        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        return PeopleResponse(people: try await Self.hiddenSummaries(
+            userID: userID, spaceID: spaceID, limit: Self.listLimit, on: req.sql
+        ))
+    }
+
     private func summary(_ req: Request, userID: UUID, spaceID: UUID, personID: UUID) async throws -> PersonSummary {
         if let found = try await Self.summaries(
             userID: userID, spaceID: spaceID, limit: 1, only: personID, on: req.sql
         ).first {
             return found
         }
+        // Taken off People, and renamed or answered about from their own page.
+        if let found = try await Self.hiddenSummaries(
+            userID: userID, spaceID: spaceID, limit: 1, only: personID, on: req.sql
+        ).first {
+            return found
+        }
         // Shown or not, they're still someone.
-        struct Row: Decodable { let name: String?; let relation: String?; let isMe: Bool }
+        struct Row: Decodable { let name: String?; let relation: String?; let isMe: Bool; let hidden: Bool }
         let row = try await req.sql.raw("""
-            SELECT name, relation, is_me AS "isMe" FROM people WHERE id = \(bind: personID)
+            SELECT name, relation, is_me AS "isMe", hidden FROM people WHERE id = \(bind: personID)
             """).first(decoding: Row.self)
         return PersonSummary(id: personID, name: row?.name, photoCount: 0, face: "none",
-                             relation: row?.relation, isMe: row?.isMe ?? false)
+                             relation: row?.relation, isMe: row?.isMe ?? false, isHidden: row?.hidden ?? false)
+    }
+
+    // MARK: - Taking people off People
+
+    /// Takes people off People, or puts them back (`HidePeopleRequest`): a
+    /// pet, a stranger at a party, someone the owner would rather not name.
+    ///
+    /// Only `people.hidden` changes. Their photos stay where they are, and
+    /// their faces stay theirs, so the NAS goes on putting new photos of
+    /// them with them, out of sight, rather than making someone new of
+    /// them; and if it finds two groups are one, and either was taken off,
+    /// the one left is off too (`PeopleClusterer.write`). While they're
+    /// off, no one asks "Is this them?" or whether they're anyone else, no
+    /// album is named for them, and a photo's Information panel leaves them
+    /// out. Put back, they're as they were, name and all.
+    ///
+    /// Ids that aren't the caller's change nothing and aren't told apart
+    /// from their own, so nothing here says whose an id is.
+    @Sendable
+    func hide(req: Request) async throws -> HTTPStatus {
+        let (userID, _) = try await Self.requireOwnLibrary(req)
+        let body = try req.content.decode(HidePeopleRequest.self)
+        let ids = Array(Set(body.personIDs))
+        guard !ids.isEmpty, ids.count <= Self.listLimit else { throw Abort(.badRequest) }
+        try await req.withPinnedConnection { sql in
+            try await sql.raw("BEGIN").run()
+            do {
+                try await sql.raw("""
+                    UPDATE people
+                    SET hidden = \(bind: body.isHidden),
+                        -- Whoever's taken off isn't asked about any more.
+                        maybe_id = CASE WHEN \(bind: body.isHidden) THEN NULL ELSE maybe_id END,
+                        maybe_similarity = CASE WHEN \(bind: body.isHidden) THEN NULL ELSE maybe_similarity END,
+                        updated_at = now()
+                    WHERE user_id = \(bind: userID) AND id = ANY(\(bind: ids)::uuid[])
+                      AND hidden <> \(bind: body.isHidden)
+                    """).run()
+                // Nor is anyone asked whether they're someone taken off.
+                if body.isHidden {
+                    try await sql.raw("""
+                        UPDATE people SET maybe_id = NULL, maybe_similarity = NULL
+                        WHERE user_id = \(bind: userID) AND maybe_id = ANY(\(bind: ids)::uuid[])
+                        """).run()
+                }
+                try await sql.raw("COMMIT").run()
+            } catch {
+                try? await sql.raw("ROLLBACK").run()
+                throw error
+            }
+        }
+        // Questions about them, or for them, are worked out afresh.
+        await req.application.storage[PeopleClustererKey.self]?.touch(userID)
+        return .noContent
     }
 
     // MARK: - The owner's say
@@ -661,6 +770,8 @@ struct PeopleController: RouteCollection {
     /// Who the NAS found in a photo or video, for its Information panel:
     /// each person once, left to right, then faces that aren't anyone yet
     /// (in photos only, and big enough to be someone rather than a crowd).
+    /// Not anyone taken off People: a pet the owner removed isn't an
+    /// "Unknown" face to name in every photo it's in.
     static func photoPeople(userID: UUID, sha256: String, on sql: any SQLDatabase) async throws -> PhotoPeopleResponse {
         struct Row: Decodable {
             let ordinal: Int
@@ -672,14 +783,15 @@ struct PeopleController: RouteCollection {
             let relation: String?
             let isMe: Bool?
             let state: String?
+            let hidden: Bool?
         }
         let rows = try await sql.raw("""
             SELECT f.ordinal::int AS ordinal, f.frame_ms AS "frameMS", f.box, f.size_px::int AS pixels,
-                   p.id AS "personID", p.name, p.relation, p.is_me AS "isMe", pf.state
+                   p.id AS "personID", p.name, p.relation, p.is_me AS "isMe", pf.state, p.hidden
             FROM nas_faces f
             LEFT JOIN person_faces pf ON pf.user_id = f.user_id AND pf.sha256 = f.sha256
                                      AND pf.ordinal = f.ordinal AND pf.state IN ('auto', 'confirmed')
-            LEFT JOIN people p ON p.id = pf.person_id AND NOT p.hidden
+            LEFT JOIN people p ON p.id = pf.person_id
             WHERE f.user_id = \(bind: userID) AND f.sha256 = \(bind: sha256)
               AND f.score >= \(bind: PeopleClusterer.minScore) AND f.size_px >= \(bind: PeopleClusterer.minPixels)
             ORDER BY (pf.state = 'confirmed') DESC NULLS LAST, f.size_px DESC, f.ordinal
@@ -687,6 +799,7 @@ struct PeopleController: RouteCollection {
         var seen = Set<UUID>()
         var faces: [(row: Row, order: (Int, Float))] = []
         for row in rows {
+            if row.hidden == true { continue }
             if let person = row.personID {
                 guard seen.insert(person).inserted else { continue }
             } else if row.frameMS != nil || row.pixels < PeopleClusterer.seedPixels {

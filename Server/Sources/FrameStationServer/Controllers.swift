@@ -51,6 +51,7 @@ struct HealthController: RouteCollection {
                 ServerCapability.largeFaces,
                 ServerCapability.wallClockDates,
                 ServerCapability.uploadAutoCommit,
+                ServerCapability.hidePeople,
             ]
         )
     }
