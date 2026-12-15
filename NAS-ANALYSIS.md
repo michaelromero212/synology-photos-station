@@ -585,8 +585,10 @@ faces are used for anything.
        Remove, with a question that says where they'll be. Or Remove from
        People on a card's long press or right-click, on the People page or
        the Albums page's row, or in the ••• menu of their own page. They wait
-       under Removed People at the bottom of People, the same grid with Add
-       Back in place of Remove. Only against a NAS that lists
+       under Removed People, the same grid with Add Back in place of Remove:
+       a row at the bottom of More People, or of People when nobody is behind
+       More People, so People ends in one row (his ask, the same day). The
+       question says which. Only against a NAS that lists
        `ServerCapability.hidePeople`; the Apple TV only shows People.
      - Tests: `Scripts/smoke-people-remove.sh` (47 checks, port 8113).
    - **Shadow mode included.** People shows for anyone the NAS analyzes,

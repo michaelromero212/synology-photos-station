@@ -282,15 +282,18 @@ struct PersonBubble: View {
 /// The owner can take anyone off it (his ask, 2026-12-15): a dog, a stranger
 /// at a party, someone they'd rather not name. Select, pick their faces, and
 /// Remove, or Remove from People on a long press or a right-click. They wait
-/// under Removed People, at the bottom, which is the same page, with Add Back
-/// in place of Remove. Their photos never leave the library.
+/// under Removed People, the same page with Add Back in place of Remove: a
+/// row at the bottom of More People, or of People when nobody is behind More
+/// People, so the page ends in one row, not two (his ask, 2026-12-15). Their
+/// photos never leave the library.
 struct PeopleListView: View {
     /// Whose faces the page is of.
     enum Page {
-        /// Everyone, with More People and Removed People as rows at the
-        /// bottom.
+        /// Everyone, with More People as a row at the bottom, or Removed
+        /// People when nobody is behind More People.
         case everyone
-        /// Those behind More People.
+        /// Those behind More People, with Removed People as a row at the
+        /// bottom.
         case more
         /// Those taken off People, to be put back.
         case removed
@@ -356,6 +359,18 @@ struct PeopleListView: View {
 
     /// Whether this NAS can take people off People and put them back.
     private var canRemove: Bool { session.supports(ServerCapability.hidePeople) }
+
+    /// Removed People is a row at the bottom of More People, and of People
+    /// only while nobody is behind More People, so neither page ends in two
+    /// rows.
+    private var showsRemovedRow: Bool {
+        guard !removed.isEmpty else { return false }
+        switch page {
+        case .more: return true
+        case .everyone: return more.isEmpty
+        case .removed: return false
+        }
+    }
     #endif
 
     var body: some View {
@@ -427,7 +442,7 @@ struct PeopleListView: View {
                     }
 
                     #if !os(tvOS)
-                    if page == .everyone, !removed.isEmpty {
+                    if showsRemovedRow {
                         NavigationLink {
                             PeopleListView(session: session, space: space, initial: removed, page: .removed)
                         } label: {
@@ -588,7 +603,10 @@ struct PeopleListView: View {
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text(PeopleRemoval.explanation)
+                        Text(PeopleRemoval.explanation(
+                            removing: Array(picked),
+                            among: page == .everyone ? people : session.everyoneKnown(in: space.id)
+                        ))
                     }
                 }
             }
@@ -690,8 +708,9 @@ struct PeopleListView: View {
 
     /// Asks for everyone again as the page opens, and hands the answer to the
     /// Albums page's store, so the next visit opens with it. Removed People
-    /// asks for those taken off; the page of everyone asks for them too, for
-    /// its row, from a NAS that can take people off.
+    /// asks for those taken off; More People asks for them too, for its row,
+    /// and so does People when it has no More People row, from a NAS that can
+    /// take people off.
     private func load() async {
         guard let client = session.client else { return }
         #if !os(tvOS)
@@ -702,10 +721,6 @@ struct PeopleListView: View {
             if list.isEmpty { endSelection() }
             return
         }
-        if page == .everyone, canRemove, let list = try? await client.hiddenPeople(spaceID: space.id),
-           list != removed {
-            removed = list
-        }
         #endif
         let asked = Date()
         guard let everyone = try? await client.people(spaceID: space.id) else { return }
@@ -715,6 +730,13 @@ struct PeopleListView: View {
         #if !os(tvOS)
         // Picked faces that have gone, renamed away or merged, aren't picked.
         picked.formIntersection(shown.map(\.id))
+        // Those taken off, for the row, where it can show: always on More
+        // People, on People only with nobody behind More People.
+        let wantsRemoved = page == .more || !everyone.contains { $0.place == .more }
+        if canRemove, wantsRemoved, let list = try? await client.hiddenPeople(spaceID: space.id),
+           list != removed {
+            removed = list
+        }
         #endif
     }
 }
@@ -786,8 +808,15 @@ enum PeopleRemoval {
         return people[0].name.map { "Remove \($0) from People?" } ?? "Remove this person from People?"
     }
 
-    static let explanation = "Their photos stay in your library. If you change your mind, they're "
-        + "under Removed People at the bottom of People."
+    /// Says where they'll wait: at the bottom of More People while anyone
+    /// else is behind it, otherwise at the bottom of People. `everyone` is
+    /// the People page's list, nil when no page has asked yet.
+    static func explanation(removing ids: [UUID], among everyone: [PersonSummary]?) -> String {
+        let leaving = Set(ids)
+        let hasMore = everyone?.contains { $0.place == .more && !leaving.contains($0.id) } ?? true
+        return "Their photos stay in your library. If you change your mind, they're under "
+            + "Removed People, at the bottom of \(hasMore ? "More People" : "People")."
+    }
 
     /// Tells the NAS, then the Albums page, whose row may have them on it.
     static func set(_ ids: [UUID], hidden: Bool, session: AppSession, spaceID: UUID) async throws {
@@ -830,7 +859,9 @@ struct RemovesFromPeople: ViewModifier {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(PeopleRemoval.explanation)
+                Text(PeopleRemoval.explanation(
+                    removing: [person.id], among: session.everyoneKnown(in: spaceID)
+                ))
             }
             .alert(
                 "Couldn't Remove",
@@ -1305,7 +1336,9 @@ struct PersonView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(PeopleRemoval.explanation)
+            Text(PeopleRemoval.explanation(
+                removing: [person.id], among: session.everyoneKnown(in: space.id)
+            ))
         }
     }
 

@@ -696,6 +696,13 @@ final class AppSession {
         return store
     }
 
+    /// The People page's list for a space, if a page has asked for it. Only
+    /// reads: unlike `collectionsStore(for:)` it never makes a store, so a
+    /// view body may ask.
+    func everyoneKnown(in spaceID: UUID) -> [PersonSummary]? {
+        collectionsStores[spaceID]?.everyone
+    }
+
     func collectionsStore(for spaceID: UUID) -> CollectionsStore {
         if let existing = collectionsStores[spaceID] { return existing }
         let store = CollectionsStore(session: self, spaceID: spaceID)
