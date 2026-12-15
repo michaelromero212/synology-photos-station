@@ -67,7 +67,8 @@ pass "vips (with HEIF), exiftool, ffmpeg and ffprobe present"
 # upright is. Stood up, the face's top row goes from green to less green with
 # red unchanged. vips 8.12, the image's until Ubuntu 26.04, left the tag on
 # what thumbnail makes, so a last step that obeyed it turned the face a second
-# time. 8.18 resets the tag, and this still checks the face comes out upright.
+# time. Later vips resets the tag, and this still checks the face comes out
+# upright.
 PHOTO='
   set -e; cd /tmp
   vips xyz xyz.v 400 300
@@ -189,7 +190,7 @@ FRAMESTATION_PSQL="$DBPSQL -tAqc" \
 echo
 echo "=== a stream ladder, cut by this image's ffmpeg ==="
 # The Mac that writes the ladder command runs a much newer ffmpeg than the
-# Ubuntu one in this image, which is the one the NAS runs. Built here, by the
+# Debian one in this image, which is the one the NAS runs. Built here, by the
 # real thing, before the NAS can pull it.
 API="http://127.0.0.1:$PORT"
 docker exec "$NAME-server" ffmpeg -v error -y \

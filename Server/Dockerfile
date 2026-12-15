@@ -20,26 +20,27 @@
 # for as long as this line said 6.0.
 ARG SWIFT_VERSION=6.4.2
 
-# Both stages, and the server-linux job's container in ci.yml, are Ubuntu 26.04
-# (resolute), an LTS with standard support to 2031-05-29. It was chosen over
-# 24.04 for libheif: resolute's own archive has 1.21 with Ubuntu's security
-# fixes, where 24.04 has only 1.17.6 and a newer one came from a PPA whose last
-# build for 24.04 is from April 2025 (see the media pipeline below). CI's
-# version check doesn't look at this part of the tag, so move all three
-# together.
+# Both stages, and the server-linux job's container in ci.yml, are Debian 13
+# (trixie), with security support to 2028-08-09 and LTS to 2030-06-30. It
+# replaced Ubuntu 26.04 on 2026-12-15 for the decoders: in Ubuntu, ffmpeg,
+# vips and libde265 are in universe, whose security fixes go only to Ubuntu
+# Pro, and the image lacked 53 of them. Debian's security team fixes all
+# three for everyone (52 of those 53 were fixed in trixie that day; the last
+# is a minor ffmpeg one Debian postponed). The analyzer image was already on
+# trixie. CI's version check doesn't look at this part of the tag, so move
+# all three together.
 #
-# Two things about resolute matter here. It lists its archives in deb822 form,
-# in /etc/apt/sources.list.d/ubuntu.sources: /etc/apt/sources.list is only a
-# comment there, and a change made to it does nothing, silently. And its cp,
-# chown and the rest of coreutils are the Rust rewrite, uutils, not GNU's. The
-# server runs two of them, `cp --reflink=always` for File Station copies
-# (CloneRoute.swift) and `chown`, and uutils does both the way GNU does: a
-# clone that fails is an error, never a quiet copy.
+# trixie lists its archives in deb822 form, in
+# /etc/apt/sources.list.d/debian.sources, main only, trixie-security among
+# them; there is no /etc/apt/sources.list. Its coreutils are GNU's, which the
+# server runs twice: `cp --reflink=always` for File Station copies
+# (CloneRoute.swift), where a clone that fails is an error, never a quiet
+# copy, and `chown`.
 
 # ==============================================================================
 # Build
 # ==============================================================================
-FROM swift:${SWIFT_VERSION}-resolute AS build
+FROM swift:${SWIFT_VERSION}-trixie AS build
 
 RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     && apt-get -q update \
@@ -90,7 +91,7 @@ RUN BIN_PATH="$(swift build --package-path /build/Server -c release --show-bin-p
 # ==============================================================================
 # Run
 # ==============================================================================
-FROM swift:${SWIFT_VERSION}-resolute-slim
+FROM swift:${SWIFT_VERSION}-trixie-slim
 
 # Offline reverse-geocoding dataset, baked in so the container is
 # self-contained — no volume to mount, no network at runtime, and the family's
@@ -114,18 +115,18 @@ RUN export DEBIAN_FRONTEND=noninteractive \
     && rm -rf /var/lib/apt/lists/* \
     && wc -l /opt/geonames/cities.tsv
 
-# Ubuntu's security fixes, fetched fresh every day. Without this the build
+# Debian's security fixes, fetched fresh every day. Without this the build
 # cache hands each build the packages of whichever build first ran this step:
 # the image built on 2026-12-14 still carried the libheif and libarchive of
-# 12-07, days after Ubuntu had fixed both. CI passes the UTC date, so
-# the first build of a day runs this step and everything below it again, and
-# the rest that day reuse it. A local build leaves the date unset and keeps its
-# cache; give it --build-arg UBUNTU_PACKAGES_DATE="$(date -u +%F)" to refresh.
-# The place names above come first so they aren't downloaded again with these;
-# their step installs ca-certificates itself, since it now runs before this
-# one, on the bare base image.
-ARG UBUNTU_PACKAGES_DATE=unset
-RUN echo "Ubuntu packages as of $UBUNTU_PACKAGES_DATE" \
+# 12-07, days after they had been fixed. CI passes the UTC date, so the first
+# build of a day runs this step and everything below it again, and the rest
+# that day reuse it. A local build leaves the date unset and keeps its cache;
+# give it --build-arg PACKAGES_DATE="$(date -u +%F)" to refresh. The place
+# names above come first so they aren't downloaded again with these; their
+# step installs ca-certificates itself, since it runs before this one, on the
+# bare base image.
+ARG PACKAGES_DATE=unset
+RUN echo "Debian packages as of $PACKAGES_DATE" \
     && export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     && apt-get -q update \
     && apt-get -q dist-upgrade -y \
@@ -138,7 +139,7 @@ RUN echo "Ubuntu packages as of $UBUNTU_PACKAGES_DATE" \
     #                  Named as itself: `exiftool` is only a name it provides,
     #                  which apt resolves to it while nothing else claims it
     #   ffmpeg         video probe and poster frames, HDR ones tone-mapped
-    #                  with zscale (Ubuntu's ffmpeg links libzimg for it)
+    #                  with zscale (Debian's ffmpeg links libzimg for it)
     #
     # --no-install-recommends matters here more than anywhere else in the file.
     # ffmpeg and exiftool each recommend a long tail of extra codecs, docs and
@@ -150,12 +151,12 @@ RUN echo "Ubuntu packages as of $UBUNTU_PACKAGES_DATE" \
     # libheif has to be 1.18 or later: nothing older can read the HEICs iOS 18
     # and later write, an HDR gain map (`tmap`, grouped by `grpl`) beside the
     # picture. vips failed on them with "bad seek" and "Invalid input", and 77
-    # photos from the Synology Shared Space import stayed gray. 22.04 shipped
-    # 1.12 and 24.04 ships 1.17.6, so the image used to add its developers'
-    # PPA for it. resolute's own 1.21 is new enough and gets Ubuntu's security
-    # fixes, which the PPA stopped getting in April 2025, so every package
-    # here now comes from Ubuntu's archive and nothing else is trusted to
-    # sign one.
+    # photos from the Synology Shared Space import stayed gray. trixie-security
+    # has 1.23, so every package here comes from Debian's archive and nothing
+    # else is trusted to sign one. It is also new enough for vips 8.18.6 and
+    # later, which treat their HEIF loader as untrusted beside a libheif older
+    # than 1.23.2, and so would refuse every HEIC under UntrustedMedia.swift's
+    # rules; the check below fails the build if that ever happens.
     # From 1.15 on, the HEVC decoder is a plugin package of its own, and
     # without it libheif loads and then decodes nothing. The checks below
     # catch either going wrong.
@@ -165,22 +166,21 @@ RUN echo "Ubuntu packages as of $UBUNTU_PACKAGES_DATE" \
     # away-from-home ladder be 10-bit HEVC made by the NAS processor itself
     # (see HDRVideo.swift). The free build only decodes HEVC on a J4125, and
     # 10-bit HEVC in software takes twice as long as the 8-bit H.264 it
-    # replaces. It is in multiverse, and does nothing without the GPU passed
-    # in (docker-compose.yml): the server then makes the H.264 ladder as before.
+    # replaces. It is in non-free, and does nothing without the GPU passed in
+    # (docker-compose.yml): the server then makes the H.264 ladder as before.
     #
-    # multiverse is named in the deb822 sources directly, without
-    # add-apt-repository and the packages it needs, and then checked: every
-    # Components line has to list it. Ubuntu's image normally lists it
-    # already, and then the sed changes nothing.
-    && sed -i '/^Components:/{/ multiverse/!s/$/ multiverse/;}' /etc/apt/sources.list.d/ubuntu.sources \
-    && grep -q '^Components:' /etc/apt/sources.list.d/ubuntu.sources \
-    && ! grep '^Components:' /etc/apt/sources.list.d/ubuntu.sources | grep -vq ' multiverse' \
+    # non-free is added to the deb822 sources directly and then checked: every
+    # Components line has to list it, as a word of its own (non-free-firmware
+    # is another component). Debian signs non-free as it does main.
+    && sed -i -E '/^Components:/{/ non-free( |$)/!s/$/ non-free/;}' /etc/apt/sources.list.d/debian.sources \
+    && grep -q '^Components:' /etc/apt/sources.list.d/debian.sources \
+    && ! grep '^Components:' /etc/apt/sources.list.d/debian.sources | grep -vqE ' non-free( |$)' \
     && apt-get -q update \
     && apt-get -q install -y --no-install-recommends intel-media-va-driver-non-free \
     && rm -rf /var/lib/apt/lists/*
 
 # Fail the build rather than ship an image that cannot thumbnail an iPhone
-# photo. Ubuntu's libvips is normally built against libheif, but "normally" is
+# photo. Debian's libvips is normally built against libheif, but "normally" is
 # not something to discover in production at 2am.
 RUN vips -l 2>/dev/null | grep -q heif \
     && echo "vips: HEIF support present" \

@@ -48,10 +48,10 @@ duration is bimodal: **~16 minutes** when anything under `Server/` or `Packages/
 changed, and **under a minute** when nothing did — buildx hits its GHA cache and
 only republishes the manifest. Measured across six runs: 15.8, 15.1, 0.5, 0.5,
 0.4, 0.4. Pulling before it finishes gives `manifest unknown`. Since 12-15 the
-first image build of each day (UTC) also fetches the image's Ubuntu packages
+first image build of each day (UTC) also fetches the image's Debian packages
 afresh, about 80 seconds more plus the bigger push, so that a deploy always
-carries Ubuntu's latest security fixes: before then the cache kept serving the
-packages of 12-07 to every build (see `UBUNTU_PACKAGES_DATE` in the Dockerfile).
+carries the latest security fixes: before then the cache kept serving the
+packages of 12-07 to every build (see `PACKAGES_DATE` in the Dockerfile).
 
 `Server/Dockerfile` copies only `./Packages/FrameStationAPI` into the build, so
 an app-only commit (FrameStationKit, `App/`) never busts the compile layer. The
@@ -460,33 +460,43 @@ can drift CI checks it:
 | Swift in cloud sessions | `SWIFT_VERSION` in `Scripts/cloud-setup.sh`, the environment's setup script — paste it into the environment settings again after changing it |
 | Server dependencies | `Server/Package.resolved` — CI and the Dockerfile build with `--force-resolved-versions` and fail rather than deviate |
 
-The image's two stages and the `server-linux` container are also one Ubuntu,
-26.04 (resolute), named in their tags (`-resolute`, `-resolute-slim`). The
-check above compares versions only, so a move to another Ubuntu changes all
-three in one commit.
+The image's two stages and the `server-linux` container are also one Debian,
+13 (trixie), named in their tags (`-trixie`, `-trixie-slim`). The check above
+compares versions only, so a move to another release changes all three in one
+commit.
 
-Why 26.04 and not 24.04: libheif. The server needs 1.18 or later to read the
-HEICs iOS 18 and later write. 24.04's own is 1.17.6, so the image took a newer
-one from its developers' PPA, whose last build for 24.04 is from April 2025 and
-which has had none of the libheif security fixes since. 26.04's archive has
-1.21 with Ubuntu's security updates, so the PPA is gone: every package apt
-installs in the image comes from Ubuntu's archive, signed by Ubuntu. 26.04 is
-an LTS, supported to 2031-05-29.
+Why Debian 13: security fixes for the decoders. From 12-07 to 12-15 the image
+was Ubuntu 26.04, chosen for its libheif. But in Ubuntu, ffmpeg, vips and
+libde265 are universe packages, fixed only for Ubuntu Pro subscribers, and on
+12-15 the image lacked 53 of those fixes (ffmpeg USN-8469-1, 8716-2, 8738-1
+and 8915-1; vips USN-8755-1 and 8994-1; libde265 USN-8573-1 and 8909-1).
+Debian's security team fixes all three for everyone: trixie had 52 of the 53
+that day, the last a minor ffmpeg one Debian postponed, and libheif 1.23 from
+trixie-security. Ubuntu Pro wasn't an option: the images are public, and CI
+would need the subscription's token. Debian 13 has security support to
+2028-08-09 and LTS to 2030-06-30, so plan the move to Debian 14 before then.
+The analyzer image was already on trixie.
 
-Moving off 22.04 changed more than the tags:
+To see where the image's packages stand, compare the `Get:` lines of the last
+image build that ran its apt step (not `CACHED`) against Debian's tracker:
+`https://security-tracker.debian.org/tracker/source-package/<name>` lists each
+open issue by release.
 
-- vips 8.12 to 8.18, ffmpeg 4.4 to 8.0, exiftool 12.40 to 13.50, and Intel's
-  media driver 22.3 to 26.1. This Mac's Homebrew vips (8.18), ffmpeg (8.1) and
-  exiftool (13.55) are now close to the image's, so the local smoke suites say
-  more about it than they did. Not everything: Homebrew's ffmpeg has no
-  zscale and no VA-API, so HDR posters are proven only by the image build,
-  and the HDR ladder only on the NAS.
-- apt's sources are the deb822 `/etc/apt/sources.list.d/ubuntu.sources`. The
-  Dockerfile adds multiverse there, for the Intel driver, and checks it took.
-- cp, chown and the rest of coreutils are uutils, the Rust rewrite, not GNU's.
-  The server runs `cp --reflink=always` for File Station copies and `chown`,
-  which uutils does the way GNU does. If a copy ever stops cloning on the NAS,
-  `apt-get install coreutils-from-gnu` in the Dockerfile brings GNU's back.
+Moving from Ubuntu 26.04 changed more than the tags:
+
+- vips 8.18 to 8.16, ffmpeg 8.0 to 7.1, exiftool 13.50 to 13.25, libheif 1.21
+  to 1.23, and Intel's media driver 26.1 to 25.2. This Mac's Homebrew vips
+  (8.18), ffmpeg (8.1) and exiftool (13.55) are now newer than the image's, so
+  the local smoke suites can pass on something the image can't do;
+  `Scripts/smoke-image.sh` runs the ladder and the decoder rules on the
+  image's own tools for that reason. Homebrew's ffmpeg has no zscale and no
+  VA-API, so HDR posters are proven only by the image build, and the HDR
+  ladder only on the NAS (its log names the encoder at boot).
+- apt's sources are the deb822 `/etc/apt/sources.list.d/debian.sources`. The
+  Dockerfile adds non-free there, for the Intel driver, and checks it took.
+- coreutils are GNU's again, not Ubuntu's uutils. The server runs
+  `cp --reflink=always` for File Station copies and `chown`; both behave as
+  they did.
 
 Why the server's Swift follows the Mac's: `Package.resolved` is written by
 whatever Swift resolved it, and that's Xcode's. A Linux toolchain older than

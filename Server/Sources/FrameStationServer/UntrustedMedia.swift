@@ -6,11 +6,13 @@
 /// has no loader of its own for, and to matio/HDF5 for MATLAB files; ffmpeg
 /// probes a file against some 400 containers, game-music players among them.
 /// Each of those is code a crafted file can reach just by being uploaded,
-/// whatever its name says it is. Ubuntu fixes ImageMagick, libaec (HDF5's
-/// compression), libgme and Mbed TLS only through Ubuntu Pro, so in the image
-/// the NAS runs they don't get fixed at all. Nothing in the library needs
-/// them: on 2026-12-15 its 71,731 originals were PNG, JPEG, HEIC/HEIF, GIF,
-/// WebP, MOV, MP4 and 3GP, all read without them.
+/// whatever its name says it is, and they are where fixes come slowest: on
+/// Ubuntu, the image's base until 12-15, ImageMagick, libaec (HDF5's
+/// compression), libgme and Mbed TLS were fixed only for Ubuntu Pro, and on
+/// Debian 13 that day ImageMagick had 33 fixes waiting to reach stable.
+/// Nothing in the library needs them: on 2026-12-15 its 71,731 originals
+/// were PNG, JPEG, HEIC/HEIF, GIF, WebP, MOV, MP4 and 3GP, all read without
+/// them.
 ///
 /// So both tools are held to what the server actually reads:
 ///
@@ -18,7 +20,7 @@
 ///   libvips marks untrusted: ImageMagick, libraw, PDF, SVG, JPEG XL, JPEG
 ///   2000, matio, FITS, OpenSlide, PPM and its own `.v` format among them.
 ///   JPEG (UltraHDR too), HEIF, PNG, GIF, WebP and TIFF load as before. A BMP
-///   or a camera RAW file (an iPhone's ProRAW DNG included), which Ubuntu's
+///   or a camera RAW file (an iPhone's ProRAW DNG included), which Debian's
 ///   vips reads only through ImageMagick (and ImageMagick through libraw),
 ///   now gets no thumbnail; it still uploads and its original is kept. The
 ///   library held neither. If ProRAW arrives, make its thumbnail from the
@@ -27,6 +29,10 @@
 ///   name, whatever the file is called. The in-between files the server
 ///   writes for itself are TIFF rather than `.v` for the same reason, which
 ///   changes no thumbnail or face by a byte (135 of 135 compared, 12-15).
+///   vips 8.18.6 and later also count their HEIF loader as untrusted beside
+///   a libheif older than 1.23.2, which would refuse every HEIC here; the
+///   image's libheif is newer, and `Server/Dockerfile` fails the build if a
+///   HEIC ever stops decoding under these rules.
 /// - ffmpeg and ffprobe open an upload only as a local file, and only as one
 ///   of the containers `LibraryScanner.videoExtensions` names. A WAV, GIF or
 ///   FLV named `.mov` is refused by name ("Format not on whitelist") instead

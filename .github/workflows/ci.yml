@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     # The same toolchain as .swift-version and the Dockerfile's SWIFT_VERSION.
     # The first step fails the job when the three disagree.
-    container: swift:6.4.2-resolute
+    container: swift:6.4.2-trixie
     # Inside a container GitHub runs steps with plain `sh`, which has no
     # `pipefail`; the Swift image has bash.
     defaults:
@@ -62,10 +62,10 @@ jobs:
           path: Server/.build
           # The toolchain is part of the key: one Swift's build products are no
           # use to another, and restoring them only slows the build down. So is
-          # the Ubuntu release, which .swift-version doesn't name: rename it
+          # the Debian release, which .swift-version doesn't name: rename it
           # here whenever the container above moves.
-          key: spm-linux-resolute-${{ hashFiles('.swift-version') }}-${{ hashFiles('Server/Package.resolved') }}
-          restore-keys: spm-linux-resolute-${{ hashFiles('.swift-version') }}-
+          key: spm-linux-trixie-${{ hashFiles('.swift-version') }}-${{ hashFiles('Server/Package.resolved') }}
+          restore-keys: spm-linux-trixie-${{ hashFiles('.swift-version') }}-
 
       # Debug only. The `image` job's Dockerfile already does a release build,
       # so doing one here too roughly doubled the job for no extra signal —
@@ -172,11 +172,11 @@ jobs:
             type=sha,format=short
             type=raw,value=latest,enable={{is_default_branch}}
 
-      # The day the image's Ubuntu packages are fetched, read once so the Build
+      # The day the image's Debian packages are fetched, read once so the Build
       # and Push steps below agree on it: a run that crossed midnight UTC
       # between them would otherwise push packages the smoke test never saw.
       # The Dockerfile says why the date is there.
-      - name: Ubuntu packages date
+      - name: Debian packages date
         id: packages
         run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
@@ -196,7 +196,7 @@ jobs:
           # commit it runs.
           build-args: |
             FRAMESTATION_REVISION=${{ github.sha }}
-            UBUNTU_PACKAGES_DATE=${{ steps.packages.outputs.date }}
+            PACKAGES_DATE=${{ steps.packages.outputs.date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -217,7 +217,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             FRAMESTATION_REVISION=${{ github.sha }}
-            UBUNTU_PACKAGES_DATE=${{ steps.packages.outputs.date }}
+            PACKAGES_DATE=${{ steps.packages.outputs.date }}
           cache-from: type=gha
 
       # Report what we just shipped. An image size that nobody measures only
