@@ -116,6 +116,16 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
 
     public var id: String { "\(kind.rawValue):\(key)" }
 
+    /// The line the server puts over a single photo it picked for the top
+    /// row, and the only mark such a card carries: the smoke tests find
+    /// featured photos by it. The apps hide it rather than show it since
+    /// 12-15 (it was "kinda unnecessary"); older builds still print it.
+    public static let featuredPhotoKicker = "FEATURED PHOTO"
+
+    /// One photograph the server picked for the top row, rather than a trip,
+    /// an occasion or a day from years back.
+    public var isFeaturedPhoto: Bool { kicker == Self.featuredPhotoKicker }
+
     public init(
         kind: CollectionKind, key: String, title: String,
         subtitle: String?, count: Int, coverAssetIDs: [UUID], coverVersions: [Int]? = nil,

@@ -367,4 +367,24 @@ final class CollectionsDecodingTests: XCTestCase {
         // Nothing else on the page moves.
         XCTAssertEqual(page.withRecentlyDeleted(count: 0).trips, page.trips)
     }
+
+    /// A featured photo is known by the server's line over it, which the
+    /// apps hide. The wording is what the NAS sends and the smoke tests look
+    /// for, so it must not drift; a reason the server words differently is
+    /// not a featured photo.
+    func testAFeaturedPhotoIsKnownByItsLine() throws {
+        XCTAssertEqual(CollectionSummary.featuredPhotoKicker, "FEATURED PHOTO")
+        let page = try decode("""
+            {"featured":[
+                {"kind":"day","key":"2019-07-20","title":"OBX Beach Week 2019",
+                 "subtitle":"July 20, 2019","count":40,"coverAssetIDs":[],
+                 "isNamed":false,"recursAnnually":false,"kicker":"FEATURED PHOTO"},
+                {"kind":"day","key":"2025-12-25","title":"Christmas 2025","count":12,
+                 "coverAssetIDs":[],"isNamed":false,"recursAnnually":false,
+                 "kicker":"CHRISTMAS IS COMING UP"},
+                \(card("trip", "2024-02-03", "WDW Vacation 2024"))],
+             "trips":[],"days":[],"revisits":[],"mediaTypes":[]}
+            """)
+        XCTAssertEqual(page.featured?.map(\.isFeaturedPhoto), [true, false, false])
+    }
 }

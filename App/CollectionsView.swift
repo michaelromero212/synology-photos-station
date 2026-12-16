@@ -1072,8 +1072,11 @@ extension CollectionSummary {
     ///
     /// Nil where the name already says it: a trip's name and dates are plainly
     /// a trip ("OBX Beach Week 2026"), and "A TRIP" over it was one more line
-    /// to read (12-15).
+    /// to read (12-15). Nil on a featured photo too: the server's "FEATURED
+    /// PHOTO" marks the card for it, and said nothing a photo of a day under
+    /// that day's name doesn't (12-15).
     var kickerLine: String? {
+        if isFeaturedPhoto { return nil }
         if let kicker { return kicker }
         switch kind {
         case .onThisDay: return "ON THIS DAY"

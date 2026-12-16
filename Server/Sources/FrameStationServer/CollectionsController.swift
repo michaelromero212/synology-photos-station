@@ -1188,7 +1188,7 @@ struct CollectionsController: RouteCollection {
                 subtitle: title == date ? nil : date,
                 count: byDay[photo.day]?.count ?? 1,
                 coverAssetIDs: [photo.id],
-                kicker: "FEATURED PHOTO"
+                kicker: CollectionSummary.featuredPhotoKicker
             )
         }
     }
