@@ -410,11 +410,12 @@ struct CollectionTile<Cover: View>: View {
                 startPoint: .bottom, endPoint: .top
             )
             VStack(alignment: .leading, spacing: 2) {
+                // White like the name, as on the big cards: the app's red
+                // couldn't be read over a bright photo (12-15).
                 if let kicker {
                     Text(kicker)
                         .font(kickerFont)
                         .tracking(0.8)
-                        .foregroundStyle(.tint)
                         .lineLimit(2)
                         .minimumScaleFactor(0.85)
                         .padding(.bottom, 1)

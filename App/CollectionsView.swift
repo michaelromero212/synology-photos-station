@@ -964,7 +964,7 @@ enum Letterbox {
 }
 
 /// One of the cards along the top of the Albums page, under Memories: why it's
-/// there, what it is and how much is in it, over its cover.
+/// there, what it is and when, over its cover.
 ///
 /// The server has already decided what each card should be, so this draws
 /// what it is given instead of re-litigating the choice on the device. Sized
@@ -983,41 +983,55 @@ struct CollectionHeroCard: View {
                 ZStack(alignment: .bottomLeading) {
                     CollectionCover(covers: collection.covers, loader: loader)
 
-                    // Three stops rather than two. A straight black-to-clear ramp
-                    // grays the middle of the photograph to hold text that only
-                    // sits at the bottom; weighting it low keeps the picture and
-                    // still carries white type.
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0.85), location: 0),
-                            .init(color: .black.opacity(0.45), location: 0.22),
-                            .init(color: .clear, location: 0.58),
-                        ],
-                        startPoint: .bottom, endPoint: .top
-                    )
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(kicker)
-                            .font(.caption2.weight(.heavy))
-                            .tracking(1.4)
-                            .foregroundStyle(.tint)
+                    // All white, as Apple Photos writes its memories (12-15):
+                    // the reason, the name, and one short date. The reason was
+                    // the app's red, which a bright photo came straight
+                    // through; the line under the name ran dates, place and
+                    // counts to three lines on a phone. The album says all of
+                    // that once it's open.
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let kicker {
+                            Text(kicker)
+                                .font(.caption2.weight(.heavy))
+                                .tracking(1.4)
+                                .padding(.bottom, 2)
+                        }
                         Text(collection.title)
                             .font(titleFont)
                             .tracking(-0.4)
-                            .foregroundStyle(.white)
                             .lineLimit(2)
                             .minimumScaleFactor(0.8)
-                        // The count in its own line, after the dates. The
-                        // server stopped putting it in the subtitle: a trip
-                        // that said its count twice was also the trip whose
-                        // dates got truncated to make room.
-                        Text(detail)
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.8))
+                        if let date = collection.shortDate {
+                            Text(date)
+                                .font(.footnote.weight(.semibold))
+                                .tracking(0.6)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .opacity(0.9)
+                        }
                     }
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
                     .padding(18)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // The shade is measured from the words, not from the card,
+                    // so it ends a little above the top line however many
+                    // lines the name takes, and the rest of the picture stays
+                    // as it was taken. A share of the card's height left the
+                    // reason on bare photograph whenever the name ran long.
+                    .background {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black.opacity(0.75), location: 0),
+                                .init(color: .black.opacity(0.5), location: 0.5),
+                                .init(color: .black.opacity(0.18), location: 0.78),
+                                .init(color: .clear, location: 1),
+                            ],
+                            startPoint: .bottom, endPoint: .top
+                        )
+                        .padding(.top, -56)
+                    }
                     #if os(iOS)
                     // The card doesn't grow with the type, so the type stops
                     // growing before it no longer fits on the card.
@@ -1044,12 +1058,7 @@ struct CollectionHeroCard: View {
             : .system(.title, design: .default, weight: .bold)
     }
 
-    private var detail: String {
-        let counted = collection.count == 1 ? "1 photo" : "\(collection.count) photos"
-        return [collection.subtitle, counted].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private var kicker: String { collection.kickerLine }
+    private var kicker: String? { collection.kickerLine }
 }
 
 extension CollectionSummary {
@@ -1060,12 +1069,16 @@ extension CollectionSummary {
     ///
     /// Here rather than on the card, so Memories' own screen, whose cards are
     /// the size of every other card's, says the same thing on each.
-    var kickerLine: String {
+    ///
+    /// Nil where the name already says it: a trip's name and dates are plainly
+    /// a trip ("OBX Beach Week 2026"), and "A TRIP" over it was one more line
+    /// to read (12-15).
+    var kickerLine: String? {
         if let kicker { return kicker }
         switch kind {
         case .onThisDay: return "ON THIS DAY"
         case .anniversary: return "THIS WEEK, BACK THEN"
-        case .trip: return "A TRIP"
+        case .trip: return nil
         // Holidays and the days somebody named, now that busy days alone no
         // longer earn a card.
         case .day: return "A DAY TO REMEMBER"
