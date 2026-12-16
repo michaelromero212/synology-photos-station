@@ -65,7 +65,7 @@ enum Derivatives {
     /// higher quality than a plain photo would — Q82 leaves mosquito noise
     /// around text — so thumbnails encode at Q90; the 2048 preview stays at 82.
     private static let jpegSuffix = "[Q=82,strip,optimize_coding]"
-    private static let thumbnailJPEG = "[Q=90,strip,optimize_coding]"
+    static let thumbnailJPEG = "[Q=90,strip,optimize_coding]"
 
     /// Converts to sRGB on the way down, which is the difference between a
     /// thumbnail that matches the photograph and one that doesn't.
@@ -88,7 +88,7 @@ enum Derivatives {
     /// Still stripped afterward, and that is correct rather than a compromise:
     /// the pixels really are sRGB now, and untagged means sRGB by convention, so
     /// dropping the profile costs nothing and keeps the file small.
-    private static let exportProfile = ["--export-profile", "srgb"]
+    static let exportProfile = ["--export-profile", "srgb"]
 
     struct Output {
         var thumbHash: [UInt8]?

@@ -15,8 +15,12 @@
 #  - a photo's people, and correcting them: someone else, someone new, nobody;
 #  - a face lying on its side is stood up in its picture, and an upright one
 #    isn't turned;
-#  - a face from HDR video moves to crop version 5 once its clip is measured,
-#    and its v4 circles go; a face from SDR video stays at 4;
+#  - a face from HDR video moves to crop version 7 once its clip is measured,
+#    and its v6 circles go; a face from SDR video stays at 6;
+#  - a face is cut inside the black bars an app saved around its picture, and
+#    a dark part of the picture itself stays in;
+#  - a circle is a clean headshot, from a photo with pixels enough for the big
+#    face on someone's own page over one the app would enlarge;
 #  - who was there, under a day's title; a birthday named for whose it was,
 #    with the age a child turned, from the cake where two photos of it say so
 #    and from first appearance otherwise; a family's Christmas under their
@@ -111,20 +115,25 @@ class H(http.server.BaseHTTPRequestHandler):
             # so its eyes are one above the other. "kid@clean": a headshot,
             # level, facing the camera, sharp, with room around it; "@soft"
             # the same but blurry and bigger; "@side" sharp and bigger but
-            # turned away; "@edge" sharp and bigger but at the photo's edge.
+            # turned away; "@edge" sharp and bigger but at the photo's edge;
+            # "@low" a headshot low in its photo, its circle reaching past the
+            # picture's bottom; "@far" a headshot that looks smaller in the
+            # analyzer's render than "@clean", as a face in a big photo does
+            # beside one filling a small photo.
             who, _, turn = entry.partition("@")
             x = 0.1 + 0.45 * i
             cx, cy = x + .15, .4
             box, size, sharp = [x, 0.2, 0.3, 0.4], 120, 50.0
             if turn == "90":
                 marks = [cx, cy - .06, cx, cy + .06, cx - .04, cy, cx - .1, cy - .05, cx - .1, cy + .05]
-            elif turn in ("clean", "soft", "side", "edge"):
+            elif turn in ("clean", "soft", "side", "edge", "low", "far"):
                 bx = 0.0 if turn == "edge" else 0.4
-                box, cx, cy = [bx, 0.3, 0.15, 0.2], bx + .075, .4
+                by = 0.55 if turn == "low" else 0.3
+                box, cx, cy = [bx, by, 0.15, 0.2], bx + .075, by + .1
                 nose = cx - .028 if turn == "side" else cx
                 marks = [cx - .03, cy - .03, cx + .03, cy - .03, nose, cy + .01, cx - .02, cy + .05, cx + .02, cy + .05]
-                size = {"clean": 120, "soft": 200, "side": 300, "edge": 300}[turn]
-                sharp = {"clean": 300.0, "soft": 5.0, "side": 400.0, "edge": 400.0}[turn]
+                size = {"clean": 120, "soft": 200, "side": 300, "edge": 300, "low": 120, "far": 100}[turn]
+                sharp = {"clean": 300.0, "soft": 5.0, "side": 400.0, "edge": 400.0, "low": 300.0, "far": 300.0}[turn]
             else:
                 marks = [x + .08, .3, x + .2, .3, x + .14, .38, x + .1, .46, x + .2, .46]
             faces.append({"box": box,
@@ -156,11 +165,15 @@ A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"
 
 # photo <name> <width> <day> <faces…> → asset id, with the plan recorded. The
 # day is MM-DD in 2025, or a whole YYYY-MM-DD; the minute comes from the width,
-# so photos of one day are moments apart, as at a real party.
+# so photos of one day are moments apart, as at a real party. 480 tall, or
+# PHOTO_HEIGHT (a multiple of 8, as is the width then).
 # Noise, except a "grad…" photo: red runs with x and green with y, so a face
-# cut from it says which way it was turned.
+# cut from it says which way it was turned. A "bar…" or "dusk…" photo is
+# noise over its top 380 rows and a band under them: black, as an app saves a
+# picture into a taller frame, or a dark gray that's part of the picture.
 photo(){
   local name=$1 width=$2 day=$3; shift 3
+  local height=${PHOTO_HEIGHT:-480}
   local f="$ROOT/files/$name.jpg" sha size up w="$ROOT/files"
   if [[ $name == grad* ]]; then
     vips xyz "$w/xyz.v" "$width" 480 >/dev/null 2>&1
@@ -169,6 +182,15 @@ photo(){
     vips linear "$w/y.v" "$w/g.v" "$(python3 -c "print(255 / 479)")" 0 --uchar >/dev/null 2>&1
     vips black "$w/z0.v" "$width" 480 >/dev/null 2>&1; vips cast "$w/z0.v" "$w/z.v" uchar >/dev/null 2>&1
     vips bandjoin "$w/r.v $w/g.v $w/z.v" "$w/rgb.v" >/dev/null 2>&1; vips copy "$w/rgb.v" "$f[Q=95]" >/dev/null 2>&1
+  elif [[ $name == bar* || $name == dusk* ]]; then
+    vips gaussnoise "$w/n.v" "$width" 380 >/dev/null 2>&1
+    vips embed "$w/n.v" "$w/e.v" 0 0 "$width" 480 --extend background \
+      --background "$([[ $name == bar* ]] && echo 0 || echo 12)" >/dev/null 2>&1
+    vips copy "$w/e.v" "$f" >/dev/null 2>&1
+  elif [ "$height" -gt 480 ]; then
+    # Smooth, so a big photo is a small file.
+    vips gaussnoise "$w/s.v" $((width / 8)) $((height / 8)) >/dev/null 2>&1
+    vips resize "$w/s.v" "$w/n.v" 8 >/dev/null 2>&1; vips copy "$w/n.v" "$f" >/dev/null 2>&1
   else
     vips gaussnoise "$w/n.v" "$width" 480 >/dev/null 2>&1; vips copy "$w/n.v" "$f" >/dev/null 2>&1
   fi
@@ -178,7 +200,7 @@ photo(){
     -d "{\"spaceID\":\"$P1\",\"sha256\":\"$sha\",\"byteSize\":$size,\"filename\":\"$name.jpg\",\"isAutomaticBackup\":false}" | jq '["uploadID"]')
   curl -s -X PUT "$API/v1/uploads/$up/chunk/0" -H "$A1" --data-binary "@$f" >/dev/null
   curl -s -X POST "$API/v1/uploads/$up/commit" -H "$A1" -H 'Content-Type: application/json' \
-    -d "{\"spaceID\":\"$P1\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":$width,\"height\":480,\"capturedAt\":\"$([ ${#day} -eq 10 ] && echo "$day" || echo "2025-$day")T12:$(printf %02d $((width % 60))):00Z\",\"capturedTZOffset\":0,\"isRaw\":false,\"burstPick\":false}" | jq '["assetID"]'
+    -d "{\"spaceID\":\"$P1\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":$width,\"height\":$height,\"capturedAt\":\"$([ ${#day} -eq 10 ] && echo "$day" || echo "2025-$day")T12:$(printf %02d $((width % 60))):00Z\",\"capturedTZOffset\":0,\"isRaw\":false,\"burstPick\":false}" | jq '["assetID"]'
 }
 
 echo "A library: Emma, Jack, both together, and strangers"
@@ -255,7 +277,7 @@ check "a sibling-close face is a question, not a member" "2" "$(echo "$S" | jq '
 check "the question count is on her card" "2" "$(curl -s "$API/v1/spaces/$P1/people" -H "$A1" | python3 -c 'import sys,json; print([p["questions"] for p in json.load(sys.stdin)["people"] if p.get("name") == "Emma"][0])')"
 # Cut large by the pass that asked them, so the questions open with their
 # faces, sharp, rather than gray. See FaceCropWarmer.
-QFACES="$(q "SELECT left(sha256, 12) FROM assets WHERE id = '$NEAR1'")-0-v4 $(q "SELECT left(sha256, 12) FROM assets WHERE id = '$NEAR2'")-0-v4"
+QFACES="$(q "SELECT left(sha256, 12) FROM assets WHERE id = '$NEAR1'")-0-v6 $(q "SELECT left(sha256, 12) FROM assets WHERE id = '$NEAR2'")-0-v6"
 questions_cut(){ for f in $QFACES; do is_cut_large "$f" || return 1; done; }
 until_true 30 questions_cut
 check "the faces she's asked about are cut before anyone asks" "yes" "$(questions_cut && echo yes || echo no)"
@@ -307,12 +329,29 @@ along(){ curl -s "$API/v1/spaces/$P1/assets/$1/faces/0" -H "$A1" -o "$ROOT/files
 check "a face lying on its side is stood up" "green" "$(along "$TILTED")"
 check "an upright face isn't turned" "red" "$(along "$UPRIGHT")"
 
+echo "Faces inside the picture"
+# A selfie saved into a taller frame, its face low in it: cut square across the
+# black bar, its circle had a black band along the bottom (a screenshot,
+# 2026-12-16). A dark gray band, a night sky, is part of the picture and stays.
+BAR=$(photo "bar1" 700 "06-12" "stranger@low"); DUSK=$(photo "dusk1" 701 "06-13" "stranger@low")
+until_true 90 '[ "$(q "SELECT count(*) FROM nas_faces f JOIN assets a ON a.sha256 = f.sha256 WHERE a.id IN ('"'$BAR'"', '"'$DUSK'"')")" = "2" ]'
+# What the bottom three rows of a face's large circle are: the picture's noise,
+# the dark gray or the black bar. And its shape.
+bottom(){ local face="$ROOT/files/low.jpg" wd ht
+  curl -s "$API/v1/spaces/$P1/assets/$1/faces/0?size=768" -H "$A1" -o "$face"
+  wd=$(vipsheader -f width "$face"); ht=$(vipsheader -f height "$face")
+  vips extract_area "$face" "$ROOT/files/low-edge.v" 0 $((ht - 3)) "$wd" 3 >/dev/null 2>&1
+  python3 -c "import sys; a=float(sys.argv[1]); print('black' if a < 3 else 'dark' if a < 40 else 'picture', 'square' if sys.argv[2] == sys.argv[3] else 'not square')" \
+    "$(vips avg "$ROOT/files/low-edge.v")" "$wd" "$ht"; }
+check "a face is cut inside the black bar an app saved under its picture" "picture square" "$(bottom "$BAR")"
+check "a dark part of the picture itself stays in" "dark square" "$(bottom "$DUSK")"
+
 echo "Faces from HDR video"
 # An iPhone records HLG, and a face cut from its frame as it was came out gray
 # and flat. Such a face is cut from the frame tone-mapped, and only those faces
-# move to crop version 5, going by the clip's measured range: one the NAS
-# hasn't measured yet stays at 4 until it is. Homebrew's ffmpeg has no zscale,
-# so here the frame is taken the plain way, and the v5 circle is still made;
+# move to crop version 7, going by the clip's measured range: one the NAS
+# hasn't measured yet stays at 6 until it is. Homebrew's ffmpeg has no zscale,
+# so here the frame is taken the plain way, and the v7 circle is still made;
 # how it looks is for the NAS's own ffmpeg to show.
 #
 # clip <name> <day> <transfer, or sdr> <faces…> → asset id, with the plan
@@ -342,7 +381,7 @@ clip(){
   curl -s -X POST "$API/v1/uploads/$up/commit" -H "$A1" -H 'Content-Type: application/json' \
     -d "{\"spaceID\":\"$P1\",\"mediaType\":\"video\",\"mime\":\"video/quicktime\",\"width\":640,\"height\":360,\"durationMs\":2000,\"capturedAt\":\"2025-${day}T12:00:00Z\",\"capturedTZOffset\":0,\"isRaw\":false,\"burstPick\":false}" | jq '["assetID"]'
 }
-# The circles cut from a file, by version and size: "face4 face4-768px".
+# The circles cut from a file, by version and size: "face6 face6-768px".
 circles(){ (cd "$ROOT/blobroot/derivatives/${1:0:2}/${1:2:2}/$1" 2>/dev/null && ls face*.jpg 2>/dev/null) \
   | sed -E 's/^(face[0-9]+)-[0-9]+(-[0-9]+){4}(-768px)?\.jpg$/\1\3/' | sort | tr '\n' ' ' | sed 's/ $//'; }
 face_key(){ curl -s "$API/v1/spaces/$P1/people" -H "$A1" | python3 -c 'import sys,json; print([p["face"] for p in json.load(sys.stdin)["people"] if p.get("name") == sys.argv[1]][0])' "$1"; }
@@ -364,19 +403,19 @@ check "each clip's range is measured as its poster is made" "hdr standard" \
 q "UPDATE assets SET dynamic_range = NULL WHERE id = '$HDRV'" >/dev/null
 curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/assets/$HDRV/faces/0/person" -H "$A1" -H 'Content-Type: application/json' -d '{"newName":"Hana"}'
 curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/assets/$SDRV/faces/0/person" -H "$A1" -H 'Content-Type: application/json' -d '{"newName":"Sid"}'
-check "not yet measured, an HDR clip's face is still at v4" "${HSHA:0:12}-0-v4" "$(face_key Hana)"
-check "an SDR clip's face is at v4" "${SSHA:0:12}-0-v4" "$(face_key Sid)"
-until_true 30 '[ "$(circles "$HSHA")|$(circles "$SSHA")" = "face4 face4-768px|face4 face4-768px" ]'
-check "and both are cut ahead, small and large" "face4 face4-768px|face4 face4-768px" "$(circles "$HSHA")|$(circles "$SSHA")"
+check "not yet measured, an HDR clip's face is still at v6" "${HSHA:0:12}-0-v6" "$(face_key Hana)"
+check "an SDR clip's face is at v6" "${SSHA:0:12}-0-v6" "$(face_key Sid)"
+until_true 30 '[ "$(circles "$HSHA")|$(circles "$SSHA")" = "face6 face6-768px|face6 face6-768px" ]'
+check "and both are cut ahead, small and large" "face6 face6-768px|face6 face6-768px" "$(circles "$HSHA")|$(circles "$SSHA")"
 # Then its poster or ladder job measures it.
 q "UPDATE assets SET dynamic_range = 'hdr' WHERE id = '$HDRV'" >/dev/null
-check "measured HDR, its face's key moves to v5" "${HSHA:0:12}-0-v5" "$(face_key Hana)"
-check "the SDR clip's stays at v4" "${SSHA:0:12}-0-v4" "$(face_key Sid)"
+check "measured HDR, its face's key moves to v7" "${HSHA:0:12}-0-v7" "$(face_key Hana)"
+check "the SDR clip's stays at v6" "${SSHA:0:12}-0-v6" "$(face_key Sid)"
 HANA=$(q "SELECT id FROM people WHERE user_id = '$U1' AND name = 'Hana'")
 check "its circle is served, small and large" "200 200" \
   "$(code "$API/v1/spaces/$P1/people/$HANA/face" -H "$A1") $(code "$API/v1/spaces/$P1/people/$HANA/face?size=768" -H "$A1")"
-check "cut at v5, and its v4 circles from the gray frame are gone" "face5 face5-768px" "$(circles "$HSHA")"
-check "the SDR clip's v4 circles stay" "face4 face4-768px" "$(circles "$SSHA")"
+check "cut at v7, and its v6 circles from the gray frame are gone" "face7 face7-768px" "$(circles "$HSHA")"
+check "the SDR clip's v6 circles stay" "face6 face6-768px" "$(circles "$SSHA")"
 has "here the frame is taken the plain way, and the log says which face and why" \
   "people: face ${HSHA:0:12}-0 from an HDR clip not tone-mapped, cut as before: this ffmpeg can't tone-map (No such filter: 'zscale')" \
   "$(cat "$ROOT/server.log")"
@@ -493,10 +532,19 @@ n=860; for kind in side edge soft clean; do
   [ "$kind" = clean ] && CLEAN=$HEAD
 done
 until_true 180 '[ "$(kid_count)" = "25" ]'
-check "his circle is the headshot" "$(q "SELECT left(sha256, 12) FROM assets WHERE id = '$CLEAN'")-0-v4" \
-  "$(curl -s "$API/v1/spaces/$P1/people" -H "$A1" | python3 -c 'import sys,json; print([p["face"] for p in json.load(sys.stdin)["people"] if p.get("name") == "Thomas Deem"][0])')"
+kid_face(){ curl -s "$API/v1/spaces/$P1/people" -H "$A1" | python3 -c 'import sys,json; print([p["face"] for p in json.load(sys.stdin)["people"] if p.get("name") == "Thomas Deem"][0])'; }
+check "his circle is the headshot" "$(q "SELECT left(sha256, 12) FROM assets WHERE id = '$CLEAN'")-0-v6" "$(kid_face)"
 check "and its picture is served" "200 image/jpeg" \
   "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$API/v1/spaces/$P1/people/$K/face" -H "$A1")"
+# A headshot in a bigger photo: smaller in the analyzer's render than the
+# first, which used to win it, but with pixels enough for the big face at the
+# top of his page, where the first one's 233 would be enlarged three times
+# over (2026-12-16: 59 of 121 big faces on the NAS were under 600 pixels).
+ROOMY=$(PHOTO_HEIGHT=2200 photo "head-roomy" 2936 "2026-06-01" "kid@far")
+until_true 180 '[ "$(kid_count)" = "26" ]'
+check "a headshot with pixels enough for his page beats one the app would enlarge" \
+  "$(q "SELECT left(sha256, 12) FROM assets WHERE id = '$ROOMY'")-0-v6" "$(kid_face)"
+check "and his big face is as big as it's asked for" "768" "$(face_width "$API/v1/spaces/$P1/people/$K/face?size=768")"
 # Her own birthday, were she the owner: not named for whoever else is there.
 curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/people/$E/me" -H "$A1" -H 'Content-Type: application/json' -d '{"isMe":true}'
 check "the owner's own birthday isn't given to anyone else" "Birthday party" \
@@ -517,8 +565,8 @@ done
 LONG=(); n=0; for who in kid kid emma emma; do
   n=$((n + 1)); LONG+=("$(photo "long$n" $((900 + n)) "2024-10-20" $who)")
 done
-until_true 180 '[ "$(kid_count)" = "29" ]'
-check "he's in his new photos" "29" "$(kid_count)"
+until_true 180 '[ "$(kid_count)" = "30" ]'
+check "he's in his new photos" "30" "$(kid_count)"
 until_true 60 '[ "$(q "SELECT count(*) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE pf.person_id = '"'$E'"' AND a.id IN ('"'${SHORT[2]}', '${SHORT[3]}', '${LONG[2]}', '${LONG[3]}'"')")" = "4" ]'
 SEEN=$(python3 -c 'import json,sys; cake=[{"id":"birthday_cake","confidence":0.92}]; her=[{"id":"people","confidence":0.8}]; ids=sys.argv[1:]; print(json.dumps({"analysisVersion":1,"modelVersion":"smoke","observations":[{"assetID":a,"labels":cake if n % 4 < 2 else her,"aesthetic":0.05 if n % 4 < 2 else 0.4,"isUtility":False,"peopleCount":1,"animalCount":0} for n, a in enumerate(ids)]}))' "${SHORT[@]}" "${LONG[@]}")
 curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' -d "$SEEN" >/dev/null

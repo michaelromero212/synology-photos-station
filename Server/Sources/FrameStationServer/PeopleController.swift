@@ -57,10 +57,16 @@ struct PeopleController: RouteCollection {
     /// - from a photo, not a video frame or a screenshot.
     ///
     /// Of those, one from the last two years they were photographed, so a
-    /// child looks like they do now, and then the sharpest for them, the
-    /// biggest, the most like them, from a photo the owner's phone rated
-    /// well. Someone with no clean face gets their best one anyway: level
-    /// first, then a photo, then the clearest.
+    /// child looks like they do now, then one whose photo has pixels enough
+    /// for the big face at the top of their own page (`FaceCrop.largeSize`)
+    /// rather than one the app would enlarge, and then the sharpest for them,
+    /// the biggest, the most like them, from a photo the owner's phone rated
+    /// well. Size goes by the photo's own pixels, not the analyzer's render:
+    /// a face filling a small photo is still a small picture (2026-12-16: 59
+    /// of 121 people's big faces were under 600 pixels, most from low-
+    /// resolution photos and video frames, drawn at 640 to 672 and soft).
+    /// Someone with no clean face gets their best one anyway: level first,
+    /// then a photo, then the clearest.
     ///
     /// With the crop version its circle is cut at, decided as `FaceCrop.crop`
     /// decides the file's name (see `FaceCrop.version`).
@@ -98,6 +104,11 @@ struct PeopleController: RouteCollection {
                        (landmarks[4] - landmarks[2]) * h AS dy,
                        abs(landmarks[5] - (landmarks[1] + landmarks[3]) / 2) * w AS off,
                        \(unsafeRaw: String(FaceCrop.margin)) * greatest(box[3] * w, box[4] * h) AS side,
+                       -- The circle's side in the photo's own pixels, as far
+                       -- as FaceCrop renders it: a 48-megapixel photo only
+                       -- up to FaceCrop.largestRender.
+                       \(unsafeRaw: String(FaceCrop.margin)) * greatest(box[3] * w, box[4] * h)
+                           * least(1.0, \(unsafeRaw: String(FaceCrop.largestRender)) / greatest(w, h)) AS detail,
                        (box[1] + box[3] / 2) * w AS cx,
                        (box[2] + box[4] / 2) * h AS cy,
                        percent_rank() OVER (PARTITION BY person_id ORDER BY sharpness) AS sharper,
@@ -115,14 +126,16 @@ struct PeopleController: RouteCollection {
                            AND score >= \(unsafeRaw: String(Self.headshotScore))
                            AND cx - side / 2 >= 0 AND cx + side / 2 <= w
                            AND cy - side / 2 >= 0 AND cy + side / 2 <= h AS clean,
-                       score * least(size_px, 200) * (0.5 + sharper) * likeness * (2 + aesthetic) AS quality
+                       detail >= \(unsafeRaw: String(FaceCrop.largeSize)) AS roomy,
+                       score * least(detail, \(unsafeRaw: String(FaceCrop.largeSize)))
+                           * (0.5 + sharper) * likeness * (2 + aesthetic) AS quality
                 FROM measured
             ),
             picked AS (
                 SELECT DISTINCT ON (person_id) person_id, sha256, ordinal
                 FROM judged
-                ORDER BY person_id, clean DESC, (clean AND recent) DESC, level DESC, still DESC,
-                         quality DESC, sha256, ordinal
+                ORDER BY person_id, clean DESC, (clean AND recent) DESC, (clean AND roomy) DESC,
+                         level DESC, still DESC, quality DESC, sha256, ordinal
             )
             -- Whether it's an HDR video's, for its key, only for the face
             -- picked: one look-up per person, not per face.
@@ -995,8 +1008,17 @@ enum FaceCrop {
     /// poster or ladder job first measures it as HDR, its faces' keys move to
     /// 5 and every device fetches them anew; the v5 circle is cut then, and
     /// the gray v4 ones are deleted.
-    static let version = 4
-    static let hdrVideoVersion = 5
+    ///
+    /// 6, and 7 for an HDR video's face (2026-12-16): every face again, as
+    /// clear as the grid's thumbnails. Cut inside the black bars an app saved
+    /// around its picture (`pictureArea`), where one person's big face had a
+    /// black band across its bottom; turned from an iPhone's Display P3 to
+    /// sRGB, as thumbnails are (`Derivatives.exportProfile`), where faces had
+    /// come out duller than their photos; and sharpened after shrinking and
+    /// saved at the thumbnails' quality. A face's older circles go when it's
+    /// cut anew (`removeOlderCircles`).
+    static let version = 6
+    static let hdrVideoVersion = 7
 
     /// A face's version: `hdrVideoVersion` for one from an HDR video,
     /// `version` for every other.
@@ -1094,8 +1116,13 @@ enum FaceCrop {
         }
         // The renders between here and the circle are TIFF, which vips reads
         // under `UntrustedMedia`'s rules; its own `.v` it no longer will.
+        // In sRGB, as the grid's thumbnails are: an iPhone's photo is Display
+        // P3, and its numbers read as sRGB, once the last step strips the
+        // profile, are duller colors than the photo's.
         var upright = work.appendingPathComponent("upright.tif")
-        try await Shell.runChecked("vips", ["thumbnail", still.path, upright.path, "1600"], timeout: 120)
+        try await Shell.runChecked(
+            "vips", ["thumbnail", still.path, upright.path, "1600"] + Derivatives.exportProfile, timeout: 120
+        )
         var width = try await dimension("width", of: upright)
         var height = try await dimension("height", of: upright)
         let (x, y, w, h) = (face.box[0], face.box[1], face.box[2], face.box[3])
@@ -1107,16 +1134,22 @@ enum FaceCrop {
             let bigger = min(Int((1600 * Float(size) / max(wanted, 1)).rounded(.up)), Self.largestRender)
             let detailed = work.appendingPathComponent("detailed.tif")
             try await Shell.runChecked(
-                "vips", ["thumbnail", still.path, detailed.path, "\(bigger)", "--size", "down"], timeout: 120
+                "vips",
+                ["thumbnail", still.path, detailed.path, "\(bigger)", "--size", "down"] + Derivatives.exportProfile,
+                timeout: 120
             )
             upright = detailed
             width = try await dimension("width", of: upright)
             height = try await dimension("height", of: upright)
         }
-        let side = min(max(w * Float(width), h * Float(height)) * margin, Float(min(width, height)))
+        // Square, around the face, inside the picture: moved in from the
+        // frame's edge or a black bar rather than running past it, and no
+        // bigger than the picture is.
+        let area = await pictureArea(of: upright, width: width, height: height)
+        let side = min(max(w * Float(width), h * Float(height)) * margin, Float(min(area.width, area.height)))
         let cx = (x + w / 2) * Float(width), cy = (y + h / 2) * Float(height)
-        let left = Int(min(max(cx - side / 2, 0), Float(width) - side))
-        let top = Int(min(max(cy - side / 2, 0), Float(height) - side))
+        let left = Int(min(max(cx - side / 2, Float(area.left)), Float(area.left + area.width) - side))
+        let top = Int(min(max(cy - side / 2, Float(area.top)), Float(area.top + area.height) - side))
         var square = work.appendingPathComponent("square.tif")
         try await Shell.runChecked("vips", ["extract_area", upright.path, square.path,
                                             "\(left)", "\(top)", "\(Int(side))", "\(Int(side))"], timeout: 60)
@@ -1137,30 +1170,128 @@ enum FaceCrop {
         // `Scripts/smoke-image.sh` checks it in the image that ships.
         // The large one is never enlarged: a face with fewer pixels in its
         // photo than that comes as it is, and the device draws it to size.
+        // Shrunk, it's sharpened and saved as the grid's thumbnails are
+        // (`Derivatives.makeThumbnails`), with one lossy step, the last.
         let partial = work.appendingPathComponent("face.jpg")
-        try await Shell.runChecked(
-            "vips", ["thumbnail", square.path, partial.path + "[Q=85,strip]", "\(size)", "--no-rotate"]
-                + (isLarge ? ["--size", "down"] : []),
-            timeout: 60
-        )
+        if Int(side) > size {
+            let sized = work.appendingPathComponent("sized.tif")
+            try await Shell.runChecked(
+                "vips", ["thumbnail", square.path, sized.path, "\(size)", "--no-rotate"], timeout: 60
+            )
+            try await Shell.runChecked(
+                "vips",
+                ["sharpen", sized.path, partial.path + Derivatives.thumbnailJPEG,
+                 "--sigma", String(Derivatives.sharpenSigma),
+                 "--m1", String(Derivatives.sharpenFlatGain),
+                 "--m2", String(Derivatives.sharpenEdgeGain)],
+                timeout: 60
+            )
+        } else {
+            try await Shell.runChecked(
+                "vips", ["thumbnail", square.path, partial.path + Derivatives.thumbnailJPEG, "\(size)", "--no-rotate"]
+                    + (isLarge ? ["--size", "down"] : []),
+                timeout: 60
+            )
+        }
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: partial, to: target)
-        // Its v4 circles, both sizes, were cut from the gray frame, and
-        // nothing asks for them once its key has moved, so they go now rather
-        // than stay beside the new ones as waste.
-        if face.isHDRVideo {
-            for old in [Self.size, largeSize] {
-                try? FileManager.default.removeItem(at: directory.appendingPathComponent(
-                    fileName(version: version, ordinal: ordinal, boxKey: boxKey, size: old)
-                ))
-            }
-        }
+        removeOlderCircles(
+            in: directory, ordinal: ordinal,
+            keeping: Set([Self.size, largeSize].map {
+                fileName(version: version(isHDRVideo: face.isHDRVideo), ordinal: ordinal, boxKey: boxKey, size: $0)
+            })
+        )
         return (target, true)
     }
 
     /// A crop's file name. The small one keeps the name it always had.
     private static func fileName(version: Int, ordinal: Int, boxKey: String, size: Int) -> String {
         "face\(version)-\(ordinal)-\(boxKey)\(size == Self.size ? "" : "-\(size)px").jpg"
+    }
+
+    /// Deletes this face's other circles beside its file's thumbnails, both
+    /// sizes: cut at an earlier version, or for a box an earlier analysis
+    /// found. Nothing asks for those once its key has moved, so they go as
+    /// it's cut anew rather than stay as waste. An HDR clip's gray v4 circles
+    /// went this way when it moved to 5; every face's did at 6.
+    private static func removeOlderCircles(in directory: URL, ordinal: Int, keeping current: Set<String>) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in names where name.hasPrefix("face") && name.hasSuffix(".jpg") && !current.contains(name) {
+            // "face6-0-…", and the first version's "face-0-…".
+            guard name.dropFirst(4).drop(while: { $0.isASCII && $0.isNumber }).hasPrefix("-\(ordinal)-")
+            else { continue }
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
+    /// Where the picture is in a render of it: inside black bars along its
+    /// edges, as Snapchat, TikTok or a screenshot of a video leave around a
+    /// picture of another shape. A circle cut across one has a black band in
+    /// it (a screenshot of someone's page, 2026-12-16: the bottom 120 of 768
+    /// pixels, a selfie saved into a taller frame; 6 of the NAS's 1,193
+    /// circles).
+    ///
+    /// A bar is pure black: `find_trim` finds the edges darker than
+    /// `barThreshold`, and an edge is a bar only if it averages under
+    /// `barAverage`. A dark part of the picture itself, a night sky or a dim
+    /// room, is only nearly black and stays in. Measured on those 1,193: the
+    /// six bars averaged 0.0 to 0.7, the darkest real edges 5 or more. A
+    /// render with under a quarter of it left inside its "bars" is taken
+    /// whole, and so is any whose steps fail: the circle is cut as before.
+    static func pictureArea(
+        of render: URL, width: Int, height: Int
+    ) async -> (left: Int, top: Int, width: Int, height: Int) {
+        let whole = (left: 0, top: 0, width: width, height: height)
+        guard let found = try? await Shell.runChecked(
+            "vips", ["find_trim", render.path, "--background", "0", "--threshold", String(barThreshold)], timeout: 60
+        ) else { return whole }
+        let numbers = found.stdoutText.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        guard numbers.count == 4 else { return whole }
+        let (left, top, inner, tall) = (numbers[0], numbers[1], numbers[2], numbers[3])
+        // A landscape clip saved into a phone's tall frame is a third of it.
+        guard left >= 0, top >= 0, inner * 4 >= width, tall * 4 >= height,
+              left + inner <= width, top + tall <= height
+        else { return whole }
+        let right = width - left - inner, bottom = height - top - tall
+        guard left + right + top + bottom > 0 else { return whole }
+
+        // Each edge's strip, as left, top, width, height.
+        var area = whole
+        if await isBar(render, 0, 0, left, height) {
+            area.left = left
+            area.width -= left
+        }
+        if await isBar(render, left + inner, 0, right, height) {
+            area.width -= right
+        }
+        if await isBar(render, 0, 0, width, top) {
+            area.top = top
+            area.height -= top
+        }
+        if await isBar(render, 0, top + tall, width, bottom) {
+            area.height -= bottom
+        }
+        return area
+    }
+
+    /// Darker than this from black, after `find_trim`'s own smoothing, is a
+    /// bar's or a dark picture's. Not tighter: one bar, from a video, read up
+    /// to 24 in places, and at 12 it wasn't found.
+    static let barThreshold = 24
+    /// Averaging under this, it's a bar: black, where a dark picture isn't.
+    static let barAverage = 2.0
+
+    private static func isBar(_ render: URL, _ left: Int, _ top: Int, _ width: Int, _ height: Int) async -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let strip = render.deletingLastPathComponent().appendingPathComponent("edge-\(UUID().uuidString).tif")
+        defer { try? FileManager.default.removeItem(at: strip) }
+        guard (try? await Shell.runChecked(
+            "vips", ["extract_area", render.path, strip.path, "\(left)", "\(top)", "\(width)", "\(height)"], timeout: 60
+        )) != nil,
+            let measured = try? await Shell.runChecked("vips", ["avg", strip.path], timeout: 60),
+            let average = Double(measured.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines))
+        else { return false }
+        return average < barAverage
     }
 
     /// A video face's frame, as a PNG. An HDR clip's is tone-mapped to SDR as

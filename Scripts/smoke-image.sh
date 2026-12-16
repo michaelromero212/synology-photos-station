@@ -2,8 +2,9 @@
 # Starts a built server image the way the NAS runs it — against Postgres, with
 # its data directory bind-mounted — and checks it before anyone can pull it:
 #
-#   1. the tools the media pipeline shells out to are in the image, and a
-#      face cut from a photo tagged to be turned comes out upright;
+#   1. the tools the media pipeline shells out to are in the image, a face
+#      cut from a photo tagged to be turned comes out upright, and a black
+#      bar around a picture is found;
 #   2. it migrates an empty database and answers /health, naming the commit it
 #      was built from;
 #   3. the M1a upload flow passes against it (Scripts/smoke-m1a.sh): chunked
@@ -101,6 +102,22 @@ BIGGER=$(docker run --rm --entrypoint sh "$IMAGE" -c "$PHOTO"'
 ' 2>/dev/null) || fail "a bigger render for a small face"
 [ "$BIGGER" = "300 400" ] || fail "a small face's bigger render is the photo's own size, upright (got $BIGGER)"
 pass "a small face's bigger render is the photo's own size, upright"
+# A face is cut inside the black bars an app saved around its picture
+# (FaceCrop.pictureArea): find_trim, at the server's threshold, finds the bar
+# under a picture, and the bar averages black. The server reads the four
+# numbers find_trim prints and the one avg prints.
+BAR=$(docker run --rm --entrypoint sh "$IMAGE" -c '
+  set -e; cd /tmp; export VIPS_BLOCK_UNTRUSTED=1
+  vips gaussnoise n.tif 300 300; vips cast n.tif c.tif uchar
+  vips embed c.tif bar.tif 0 0 300 400 --extend black
+  echo "$(vips find_trim bar.tif --background 0 --threshold 24 | tr "\n" " ")| $(vips extract_area bar.tif edge.tif 0 300 300 100 && vips avg edge.tif)"
+' 2>/dev/null) || fail "finding a black bar under a picture"
+python3 - "$BAR" <<'PY' || fail "find_trim finds the black bar under a picture, and it averages black (got $BAR)"
+import sys
+box, average = sys.argv[1].split("|")
+sys.exit(0 if box.split() == ["0", "0", "300", "300"] and float(average) < 2 else 1)
+PY
+pass "a black bar under a picture is found, and averages black"
 
 # The rules the server holds its decoders to (UntrustedMedia.swift), checked on
 # the tools in the image, which are the ones the NAS runs. With untrusted

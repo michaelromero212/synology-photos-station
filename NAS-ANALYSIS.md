@@ -360,13 +360,29 @@ faces are used for anything.
      rather than a video frame or a screenshot, with room around it for the
      circle inside the photo. Of those, the circle shows one from the last
      two years the person was photographed, so a child looks like they do
-     now, and then the sharpest for them, the biggest, the most like them,
-     from a photo their phone rated well. Someone with no clean face gets
-     their best one anyway. A face small in its photo is cut from a bigger
-     render of it (up to 4,096 pixels, never past the photo's own size), so
-     the circle is real pixels rather than enlarged ones. Crop version 4,
-     and 5 for a face cut from an HDR video, whose frame is tone-mapped the
+     now. Then one whose photo has pixels enough for the big face at the
+     top of their own page (768), counted in the photo's own pixels, since
+     a face filling a small photo is still a small picture (2026-12-16: 59
+     of 121 big faces were under 600 pixels and drawn soft). Then the
+     sharpest for them, the biggest, the most like them, from a photo their
+     phone rated well. Someone with no clean face gets their best one
+     anyway. A face small in its photo is cut from a bigger render of it
+     (up to 4,096 pixels, never past the photo's own size), so the circle
+     is real pixels rather than enlarged ones.
+   - **Cut inside the picture, as clear as a thumbnail** (2026-12-16). A
+     circle is square around the face, moved in from the photo's edge, and
+     from any pure-black bars along it too: Snapchat, TikTok and screenshots
+     of video save a picture of another shape into a frame with bars, and a
+     circle cut across one had a black band in it (a screenshot of
+     someone's page; 6 of the NAS's 1,193 circles). A dark part of the
+     picture, a night sky, is only nearly black and stays in
+     (`FaceCrop.pictureArea`: the bars measured 0.0 to 0.7, the darkest real
+     edges 5 or more). Faces are turned to sRGB, sharpened after shrinking
+     and saved at Q90, as the grid's thumbnails are; before, an iPhone's
+     Display P3 faces came out duller than their photos. Crop version 6,
+     and 7 for a face cut from an HDR video, whose frame is tone-mapped the
      way posters are, at full size (2026-11-25, `FaceCrop.hdrVideoVersion`).
+     Cutting a face anew deletes its older circles.
    - **Circles cut ahead** (`FaceCropWarmer`, 2026-11-10). Cutting a circle
      takes a second or more on the NAS's Celeron, and version 4 made every
      circle new, so scrolling People showed gray circles filling in a few
