@@ -203,6 +203,54 @@ struct CollectionsController: RouteCollection {
             ),
             limit: Self.allOccasionsLimit
         )
+        let traditions = yearly.traditions(
+            rows: found.rows, today: today,
+            holidays: holidays, named: named, annual: annual, events: events
+        )
+        // Which tradition each day is a year of, so Holidays & Occasions can
+        // leave Christmas 2023 to the Christmas card above it, in an app that
+        // shows one. See `CollectionSummary.tradition`.
+        var yearOf: [String: String] = [:]
+        for tradition in traditions {
+            for year in tradition.years {
+                for day in Self.days(inKey: year.key) { yearOf[day] = tradition.id }
+            }
+        }
+        func yearMarked(_ card: CollectionSummary) -> CollectionSummary {
+            // A shared library's album is never a year of one of yours.
+            guard card.spaceID == nil,
+                  let tradition = Self.days(inKey: card.key).lazy.compactMap({ yearOf[$0] }).first
+            else { return card }
+            return card.inTradition(tradition)
+        }
+
+        // Over the Years, each card led by its year with the best photo.
+        let overTheYears = try await Self.coverFirst(
+            Self.withTrips(traditions, trips: everyTrip, today: today),
+            dayCovers: Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first }),
+            userID: device.userID, faces: curation.enabled && curation.showsPeople, on: req.sql
+        )
+
+        // The family's photos, for an app that asks for them (`family=1`) on
+        // the person's own page: each album filled from the shared libraries
+        // and shared albums they're in, the shared libraries' albums they
+        // were at among their own, and the rest in each library's row. See
+        // `FamilyAlbums`. Without it the page is exactly what it was.
+        //
+        // Looked for alongside the reads below, which it doesn't need: on a
+        // NAS its tenth of a second or so is then no longer added to every
+        // load of the page (2026-12-16).
+        let wantsFamily = req.query[String.self, at: "family"] == "1" && curation.isPersonal
+        let sql = req.sql
+        let geocoder = req.application.geocoder
+        async let familyFound: FamilyPage? = wantsFamily
+            ? familyPage(
+                viewer: device.userID, personal: spaceID, curation: curation,
+                geocoder: geocoder, trips: trips + everyTrip, occasions: occasions,
+                traditions: overTheYears, scope: scope, on: sql
+            )
+            : nil
+
         let deleted = try await recentlyDeleted(
             spaceID: spaceID, userID: device.userID, on: req.sql
         )
@@ -228,36 +276,25 @@ struct CollectionsController: RouteCollection {
         // now", and the rest are answers to "what else is here".
         let anchored = ([onThisDay.first, comingUp] + anniversaries).compactMap { $0 }
 
+        let family = try await familyFound
+
         // The rest is a pool, and the pool is the point. A page that always
         // opens on the same card stops being looked at — so on a day with
         // nothing anchored to it, the hero moves. Dealt by the date and the
         // library, so it holds still all day, on every device, and has changed
         // by tomorrow. See `highlights` and `DailyDeal`.
+        //
+        // Not one of your occasions that's part of a family trip you were on
+        // (see `family` above): the trip is listed just below, and the same
+        // photographs twice on one screen is one idea said twice.
         var deal = DailyDeal(day: todayStamp, spaceID: spaceID)
         let pool = Self.highlights(
             trips: trips, revisits: away, season: season,
-            occasions: occasions.filter { $0.occasion != nil }.map(\.summary),
+            occasions: occasions.filter {
+                $0.occasion != nil && family?.inTrips.contains($0.summary.key) != true
+            }.map(\.summary),
             deal: &deal
         )
-
-        let traditions = yearly.traditions(
-            rows: found.rows, today: today,
-            holidays: holidays, named: named, annual: annual, events: events
-        )
-        // Which tradition each day is a year of, so Holidays & Occasions can
-        // leave Christmas 2023 to the Christmas card above it, in an app that
-        // shows one. See `CollectionSummary.tradition`.
-        var yearOf: [String: String] = [:]
-        for tradition in traditions {
-            for year in tradition.years {
-                for day in Self.days(inKey: year.key) { yearOf[day] = tradition.id }
-            }
-        }
-        func yearMarked(_ card: CollectionSummary) -> CollectionSummary {
-            guard let tradition = Self.days(inKey: card.key).lazy.compactMap({ yearOf[$0] }).first
-            else { return card }
-            return card.inTradition(tradition)
-        }
 
         // The row the page opens on, the way Photos opens on its featured
         // memories and photos: a handful of cards to swipe, each with its own
@@ -312,11 +349,15 @@ struct CollectionsController: RouteCollection {
 
         // The people in the owner's own library, for someone the NAS
         // analyzes with People on. Nil for anyone else and any other library,
-        // so no row.
+        // so no row. Counted as the People page counts them: with the
+        // family's photos when the page asks for those.
         let people = curation.showsPeople
             ? try await PeopleController.summaries(
-                userID: device.userID, spaceID: spaceID, limit: PeopleController.pageLimit,
-                withMore: false, on: req.sql
+                userID: device.userID, spaceID: spaceID,
+                libraries: try await PeopleController.libraries(
+                    of: device.userID, personal: spaceID, family: wantsFamily, on: req.sql
+                ),
+                limit: PeopleController.pageLimit, withMore: false, on: req.sql
             )
             : nil
 
@@ -330,6 +371,9 @@ struct CollectionsController: RouteCollection {
             : NamedPeople()
         let occasionByKey = Dictionary(occasions.map { ($0.summary.key, $0) }, uniquingKeysWith: { first, _ in first })
         func mark(_ card: CollectionSummary) -> Named {
+            // Named for the people in your own photos, so not a shared
+            // library's album: who's in it isn't yours to name (yet).
+            guard card.spaceID == nil else { return Named(card: card) }
             // A featured photo's day by what Holidays & Occasions would call
             // it, however old it is. See `FeaturedDays`.
             let occasion = occasionByKey[card.key]
@@ -337,31 +381,36 @@ struct CollectionsController: RouteCollection {
             return Self.naming(card, people: whoIsWho, occasion: occasion)
         }
 
-        // Over the Years, each card led by its year with the best photo.
-        let overTheYears = try await Self.coverFirst(
-            Self.withTrips(traditions, trips: everyTrip, today: today),
-            dayCovers: Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first }),
-            userID: device.userID, faces: curation.enabled && curation.showsPeople, on: req.sql
-        )
+        // Your own occasions that were part of a trip of theirs you were on
+        // are that trip's now, as they are when the trip is yours.
+        let listedTrips = family.map { unfeaturedTrips + $0.trips } ?? unfeaturedTrips
+        let listedOccasions = family.map { family in
+            unfeaturedOccasions.filter { !family.inTrips.contains($0.summary.key) } + family.occasions
+        } ?? unfeaturedOccasions
 
         let heroCard = hero.map(mark)
         let tripCards = Self.featuredTrips(
-            unfeaturedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:))
+            listedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:))
         ).map(mark)
         let dayCards = Self.featuredOccasions(
-            unfeaturedOccasions, today: today, comingUp: comingUp, heroOccasion: heroOccasion
+            listedOccasions, today: today, comingUp: comingUp, heroOccasion: heroOccasion
         ).map(yearMarked).map(mark)
-        let allTripCards = trips.map(mark)
-        let allOccasionCards = occasions.map { mark(yearMarked($0.summary)) }
+        let allTripCards = family.map { family in
+            Array((trips + family.trips).sorted { $0.key > $1.key }.prefix(Self.allTripsLimit))
+        }.map { $0.map(mark) } ?? trips.map(mark)
+        let allOccasionCards = family.map { family in
+            Array((occasions.filter { !family.inTrips.contains($0.summary.key) } + family.occasions)
+                .sorted { $0.summary.key > $1.summary.key }.prefix(Self.allOccasionsLimit))
+        }.map { $0.map { mark(yearMarked($0.summary)) } } ?? occasions.map { mark(yearMarked($0.summary)) }
         let featuredCards = featured.map(mark)
         let traditionCards = overTheYears.map { Self.naming($0, people: whoIsWho) }
         let wideTripCards = Self.featuredTrips(
-            unfeaturedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:)),
+            listedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:)),
             limit: Self.wideLimit
         ).map(mark)
         // What happened once: the years of a tradition are its card's.
         let wideDayCards = Self.featuredOccasions(
-            unfeaturedOccasions.filter { yearMarked($0.summary).tradition == nil },
+            listedOccasions.filter { yearMarked($0.summary).tradition == nil },
             today: today, comingUp: comingUp, heroOccasion: heroOccasion,
             limit: Self.wideLimit
         ).map(mark)
@@ -432,11 +481,14 @@ struct CollectionsController: RouteCollection {
             // People's names go into the albums the page already has.
             people: people
         )
+        // Every trip and occasion with the photos it takes in from the
+        // family's libraries, and their rows, counted once the page is final.
+        let filled = family?.filled(answer) ?? answer
         // Which thumbnail each cover is, looked up once for the whole page
         // rather than in each section's cover query: a dozen ways of choosing
         // covers, and one place that has to remember the versions.
-        return answer.withCoverVersions(
-            try await Self.thumbVersions(of: answer.allCoverAssetIDs, on: req.sql)
+        return filled.withCoverVersions(
+            try await Self.thumbVersions(of: filled.allCoverAssetIDs, on: req.sql)
         )
     }
 
@@ -1272,7 +1324,7 @@ struct CollectionsController: RouteCollection {
     }
 
     /// The years the library holds, for tables that are built per year.
-    private func libraryYears(spaceID: UUID, on sql: any SQLDatabase) async throws -> [Int] {
+    func libraryYears(spaceID: UUID, on sql: any SQLDatabase) async throws -> [Int] {
         struct YearRow: Decodable { let year: Int }
         return try await sql.raw("""
             SELECT DISTINCT EXTRACT(YEAR FROM \(unsafeRaw: TimelineController.localTime))::int AS year
@@ -1541,12 +1593,62 @@ struct CollectionsController: RouteCollection {
     ///
     /// A single day that far away is a day out, not a trip, so a run has to
     /// span at least two.
-    private func trips(
+    ///
+    /// In a shared library (`homes`, see `FamilyAlbums`) each photo is away
+    /// or not from the home of whoever took it, not from the library's: a
+    /// family's library has several homes in it, and one in another state
+    /// made every ordinary weekend there a trip. Whoever `homes` doesn't
+    /// know is judged from the library's, as everyone is without it.
+    func trips(
         spaceID: UUID, userID: UUID, holidays: [String: String],
         evidence: [String: DayEvidence] = [:], geocoder: Geocoder? = nil,
+        homes: FamilyAlbums.Homes? = nil,
         on sql: any SQLDatabase
     ) async throws -> TripsFound {
         let local = TimelineController.localTime
+        // Left as it always was without `homes`, word for word.
+        let photographer: SQLQueryString = homes == nil ? "" : """
+            ,
+                                   COALESCE(sa.credited_to_user_id, sa.uploaded_by_user_id) AS photographer
+            """
+        let marked: SQLQueryString
+        if let homes {
+            let theirs = homes.byPhotographer.sorted { $0.key.uuidString < $1.key.uuidString }
+            marked = """
+                marked AS (
+                    SELECT l.*,
+                           6371 * acos(LEAST(1, GREATEST(-1,
+                               sin(radians(l.lat)) * sin(radians(w.lat))
+                             + cos(radians(l.lat)) * cos(radians(w.lat))
+                             * cos(radians(l.lon - w.lon))
+                           ))) > \(bind: Self.awayKilometers) AS far
+                    FROM located l
+                    CROSS JOIN home h
+                    LEFT JOIN unnest(
+                        \(bind: theirs.map(\.key))::uuid[],
+                        \(bind: theirs.map(\.value.lat))::float8[],
+                        \(bind: theirs.map(\.value.lon))::float8[]
+                    ) AS g(photographer, lat, lon) ON g.photographer = l.photographer
+                    CROSS JOIN LATERAL (
+                        SELECT COALESCE(g.lat, h.lat) AS lat, COALESCE(g.lon, h.lon) AS lon
+                    ) w
+                    WHERE h.lat IS NOT NULL
+                ),
+                """
+        } else {
+            marked = """
+                marked AS (
+                    SELECT l.*,
+                           6371 * acos(LEAST(1, GREATEST(-1,
+                               sin(radians(l.lat)) * sin(radians(h.lat))
+                             + cos(radians(l.lat)) * cos(radians(h.lat))
+                             * cos(radians(l.lon - h.lon))
+                           ))) > \(bind: Self.awayKilometers) AS far
+                    FROM located l CROSS JOIN home h
+                    WHERE h.lat IS NOT NULL
+                ),
+                """
+        }
         let rows = try await sql.raw("""
             WITH located AS (
                 SELECT to_char(\(unsafeRaw: local), 'YYYY-MM-DD') AS day,
@@ -1556,7 +1658,7 @@ struct CollectionsController: RouteCollection {
                        a.burst_id, a.burst_pick, a.media_type,
                        -- For the covers below; see `coverOrder`.
                        COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false) AS utility,
-                       COALESCE(o.aesthetic, 0) AS aesthetic
+                       COALESCE(o.aesthetic, 0) AS aesthetic\(photographer)
                 FROM space_assets sa
                 JOIN assets a ON a.id = sa.asset_id
                 \(Self.observed(by: userID))
@@ -1579,16 +1681,7 @@ struct CollectionsController: RouteCollection {
             -- cat at home and a few photos from somewhere far averaged to a
             -- town nobody was in, and five days of that were "Trip 2022" (his
             -- library, 2026-11-10).
-            marked AS (
-                SELECT l.*,
-                       6371 * acos(LEAST(1, GREATEST(-1,
-                           sin(radians(l.lat)) * sin(radians(h.lat))
-                         + cos(radians(l.lat)) * cos(radians(h.lat))
-                         * cos(radians(l.lon - h.lon))
-                       ))) > \(bind: Self.awayKilometers) AS far
-                FROM located l CROSS JOIN home h
-                WHERE h.lat IS NOT NULL
-            ),
+            \(marked)
             -- Places worth naming the day after: ones holding at least a fifth
             -- of it. A trip picks up stray coordinates — the drive home, a
             -- screenshot, someone else's phone with a stale fix — and a single
@@ -2156,11 +2249,11 @@ struct CollectionsController: RouteCollection {
     /// the days this has always chosen become occasions. A date that comes
     /// round is asked about only where `yearly` found it a pattern, by the
     /// name it found for it.
-    private func occasions(
+    func occasions(
         spaceID: UUID, userID: UUID, named: [String: String],
         holidays: [String: String], events: [String: CurationVocabulary.Event] = [:],
         excluding claimed: Set<String>, recurring: Set<String>, yearly: YearlyPatterns,
-        scope: EventScope = EventScope(), on sql: any SQLDatabase
+        scope: EventScope = EventScope(), holidayPlace: Bool = false, on sql: any SQLDatabase
     ) async throws -> (occasions: [Occasion], rows: [DayRow]) {
         let local = TimelineController.localTime
 
@@ -2231,7 +2324,7 @@ struct CollectionsController: RouteCollection {
             .compactMap {
                 Self.occasion(
                     $0, holidays: holidays, named: named, recurring: recurring, events: events,
-                    dates: yearly.dates
+                    dates: yearly.dates, holidayPlace: holidayPlace
                 )
             }
             .filter { candidate in
@@ -2253,10 +2346,12 @@ struct CollectionsController: RouteCollection {
         named: [String: String],
         recurring: Set<String>,
         events: [String: CurationVocabulary.Event] = [:],
-        dates: [String: String] = [:]
+        dates: [String: String] = [:],
+        holidayPlace: Bool = false
     ) -> Occasion? {
         guard var summary = describe(
-            run, holidays: holidays, named: named, recurring: recurring, events: events
+            run, holidays: holidays, named: named, recurring: recurring, events: events,
+            holidayPlace: holidayPlace
         ) else { return nil }
         let userName = run.days.compactMap { named[$0.day] }.first
         // Enough to look at, or it isn't an album: a burst of one thing and
@@ -2390,7 +2485,7 @@ struct CollectionsController: RouteCollection {
     /// other queries: what each day holds, and how often each tag appears in
     /// it. Utility photos (screenshots, receipts, documents) count toward how
     /// much of a day was analyzed but are never evidence of an occasion.
-    private func dayEvidence(
+    func dayEvidence(
         spaceID: UUID, userID: UUID, source: ObservationSource, days: [String]? = nil,
         on sql: any SQLDatabase
     ) async throws -> [String: DayEvidence] {
@@ -2450,12 +2545,22 @@ struct CollectionsController: RouteCollection {
 
     /// What of a `.day` album's days was an event, worked out as the page
     /// works it out, for the album endpoint.
+    ///
+    /// With `family`, also for a shared library's album found from the
+    /// family's photos (`FamilyAlbums`), as the person's own page found it.
     func eventScope(
-        forDays days: [String], spaceID: UUID, userID: UUID, on sql: any SQLDatabase
+        forDays days: [String], spaceID: UUID, userID: UUID, family: Bool = false,
+        on sql: any SQLDatabase
     ) async throws -> EventScope {
         guard !days.isEmpty else { return EventScope() }
         let curation = try await CurationController.context(userID: userID, spaceID: spaceID, on: sql)
-        guard curation.enabled, curation.isPersonal else { return EventScope() }
+        guard curation.enabled else { return EventScope() }
+        guard curation.isPersonal else {
+            guard family else { return EventScope() }
+            return try await familyScope(
+                forDays: days, spaceID: spaceID, userID: userID, holidays: curation.holidays, on: sql
+            )
+        }
         let evidence = try await dayEvidence(
             spaceID: spaceID, userID: userID, source: curation.source, days: days, on: sql
         )
@@ -2594,7 +2699,8 @@ struct CollectionsController: RouteCollection {
         holidays: [String: String] = [:],
         named: [String: String] = [:],
         recurring: Set<String> = [],
-        events: [String: CurationVocabulary.Event] = [:]
+        events: [String: CurationVocabulary.Event] = [:],
+        holidayPlace: Bool = false
     ) -> CollectionSummary? {
         let place = run.place
         let title: String
@@ -2620,8 +2726,16 @@ struct CollectionsController: RouteCollection {
         } else if let holiday = holiday(in: run, holidays: holidays) {
             // With its year. "Christmas" alone was a card that could have been
             // any of ten Christmases until you read the line under it.
-            title = "\(holiday.name) \(holiday.day.prefix(4))"
-            titleNamedPlace = false
+            if holidayPlace, let place {
+                // Someone else's holiday, in a shared library's row: where
+                // they spent it, as a trip over a holiday says it, "Christmas
+                // in Columbus 2025". Your own Christmas is just Christmas.
+                title = "\(holiday.name) \(Whereabouts(label: place).locative) \(holiday.day.prefix(4))"
+                titleNamedPlace = true
+            } else {
+                title = "\(holiday.name) \(holiday.day.prefix(4))"
+                titleNamedPlace = false
+            }
         } else if let event = event(in: run, events: events) {
             // What the photographs showed, where the person's own devices
             // looked: "Birthday party in Culpeper". Earned the same way as
@@ -3727,11 +3841,20 @@ struct CollectionsController: RouteCollection {
         try await SpaceAccess.requireMembership(
             spaceID: spaceID, userID: device.userID, on: req.sql
         )
+        // The family's photos, for an app that asks for them: a trip or an
+        // occasion takes in the photos from the person's other libraries
+        // that the page counted in it. See `FamilyAlbums`. An older app acts
+        // on the library it opened, so it gets that library's alone.
+        let family = req.query[String.self, at: "family"] == "1"
+            && [.trip, .day, .anniversary].contains(kind)
 
         // An event's album is the event, not the whole of its day. See
         // `EventScope`.
         let scope = kind == .day
-            ? try await eventScope(forDays: Self.days(inKey: key), spaceID: spaceID, userID: device.userID, on: req.sql)
+            ? try await eventScope(
+                forDays: Self.days(inKey: key), spaceID: spaceID, userID: device.userID, family: family,
+                on: req.sql
+            )
             : EventScope()
         let filter: SQLQueryString
         switch kind {
@@ -3835,12 +3958,29 @@ struct CollectionsController: RouteCollection {
                 """
         }
 
+        let fromFamily = family
+            ? try await familyItems(
+                kind: kind, key: key, spaceID: spaceID, viewer: device.userID, scope: scope, on: req.sql
+            )
+            : FamilyTaken()
+        let taken = fromFamily.more
+        // A shared library's trip on your page is its photos taken away from
+        // home in one place, not all it holds from those days, and its
+        // highlights are chosen from those. See `familyTrips`.
+        let opened = fromFamily.own.map { own -> SQLQueryString in
+            "AND sa.id = ANY(\(bind: own)::uuid[])"
+        } ?? filter
+
         if let wanted = req.query[Int.self, at: "highlights"],
            let best = try await highlights(
-               of: filter, count: min(max(wanted, 10), 100),
+               of: opened, count: min(max(wanted, 10), 100),
                spaceID: spaceID, userID: device.userID, on: req.sql
            ) {
-            return best
+            // Chosen from the album's own library, as they always were, out
+            // of everything it holds of the album.
+            return taken.isEmpty
+                ? best
+                : SearchResults(items: best.items, total: best.total + taken.count, nextOffset: best.nextOffset)
         }
 
         // Someone can be in thousands of photos, where a trip is a few
@@ -3849,6 +3989,19 @@ struct CollectionsController: RouteCollection {
         // the order things happened, as it always was.
         let byPage = kind == .person || kind == .together
         let offset = byPage ? max(0, req.query[Int.self, at: "offset"] ?? 0) : 0
+
+        // A person's photos in every library the person is in, for an app
+        // that asks (`family=1`) from their own page, as People counts them:
+        // the kids in the photos their grandparents took. See
+        // `PeopleController.Viewer`.
+        if byPage, req.query[String.self, at: "family"] == "1" {
+            let mine = try await FamilyAlbums.libraries(of: device.userID, on: req.sql)
+            if mine.personal == spaceID, mine.all.count > 1 {
+                return try await Self.personItems(
+                    matching: filter, in: mine.all, offset: offset, viewer: device.userID, on: req.sql
+                )
+            }
+        }
         let rows = try await req.sql.raw("""
             SELECT \(unsafeRaw: TimelineController.itemColumns),
                    EXISTS (
@@ -3859,7 +4012,7 @@ struct CollectionsController: RouteCollection {
             JOIN assets a ON a.id = sa.asset_id
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
-              \(filter)
+              \(opened)
             ORDER BY \(unsafeRaw: TimelineController.localTime) \(unsafeRaw: byPage ? "DESC" : "ASC"), sa.id
             LIMIT \(bind: byPage ? Self.personPage + 1 : 500) OFFSET \(bind: offset)
             """).all(decoding: TimelineController.ItemRow.self)
@@ -3873,7 +4026,7 @@ struct CollectionsController: RouteCollection {
                 JOIN assets a ON a.id = sa.asset_id
                 WHERE sa.space_id = \(bind: spaceID)
                   AND sa.deleted_at IS NULL
-                  \(filter)
+                  \(opened)
                 """).first(decoding: Count.self)?.n ?? 0
             let more = rows.count > Self.personPage
             let items = rows.prefix(Self.personPage).map { $0.toItem() }
@@ -3882,13 +4035,82 @@ struct CollectionsController: RouteCollection {
                 nextOffset: more ? offset + items.count : nil
             )
         }
-        let items = rows.map { $0.toItem() }
+        let items = Self.merged(rows.map { $0.toItem() }, taken)
         return SearchResults(items: items, total: items.count, nextOffset: nil)
     }
 
     /// How many of someone's photos one answer carries. Smaller in the smoke
     /// tests, so a few photos make more than a page.
     static let personPage = Environment.get("FRAMESTATION_PERSON_PAGE").flatMap(Int.init) ?? 300
+
+    /// Someone's photos across `libraries`, the owner's own first, for
+    /// `items` with `family=1`: newest first and a page at a time, as their
+    /// photos in the owner's own library come. Each file once, however many
+    /// of the libraries hold it, by its copy in the first that does: the
+    /// owner's own where it's there. Each item carries that copy's library,
+    /// which the app opens it in.
+    ///
+    /// One query in one order, the file picked before the page is cut, so a
+    /// page boundary never repeats or skips a photo, and `total` counts the
+    /// same files. Only the page's rows are read whole: the item columns ask
+    /// for a Live Photo's video row by row, and the total comes from the same
+    /// pass that picked the files, so the family's page costs about what the
+    /// plain page's two queries do.
+    static func personItems(
+        matching filter: SQLQueryString, in libraries: [UUID], offset: Int, viewer: UUID,
+        on sql: any SQLDatabase
+    ) async throws -> SearchResults {
+        let rows = try await sql.raw("""
+            WITH copies AS (
+                SELECT DISTINCT ON (a.sha256) sa.id, sa.asset_id,
+                       \(unsafeRaw: TimelineController.localTime) AS taken
+                FROM space_assets sa
+                JOIN assets a ON a.id = sa.asset_id
+                WHERE sa.space_id = ANY(\(bind: libraries)::uuid[])
+                  AND sa.deleted_at IS NULL
+                  \(filter)
+                ORDER BY a.sha256, array_position(\(bind: libraries)::uuid[], sa.space_id), sa.id
+            ), page AS (
+                SELECT id, asset_id, taken, count(*) OVER ()::int AS total
+                FROM copies
+                ORDER BY taken DESC, id
+                LIMIT \(bind: personPage + 1) OFFSET \(bind: offset)
+            )
+            SELECT \(unsafeRaw: TimelineController.itemColumns),
+                   EXISTS (
+                       SELECT 1 FROM space_asset_favorites f
+                       WHERE f.space_asset_id = sa.id AND f.user_id = \(bind: viewer)
+                   ) AS "isFavorite",
+                   p.total
+            FROM page p
+            JOIN space_assets sa ON sa.id = p.id
+            JOIN assets a ON a.id = p.asset_id
+            ORDER BY p.taken DESC, p.id
+            """).all()
+        let total: Int
+        if let first = rows.first {
+            total = try first.decode(column: "total", as: Int.self)
+        } else if offset == 0 {
+            total = 0
+        } else {
+            // Past the last page: no row to carry the count, so it's counted
+            // on its own.
+            struct Count: Decodable { let n: Int }
+            total = try await sql.raw("""
+                SELECT count(DISTINCT a.sha256)::int AS n
+                FROM space_assets sa
+                JOIN assets a ON a.id = sa.asset_id
+                WHERE sa.space_id = ANY(\(bind: libraries)::uuid[])
+                  AND sa.deleted_at IS NULL
+                  \(filter)
+                """).first(decoding: Count.self)?.n ?? 0
+        }
+        let more = rows.count > personPage
+        let items = try rows.prefix(personPage).map {
+            try $0.decode(model: TimelineController.ItemRow.self).toItem()
+        }
+        return SearchResults(items: items, total: total, nextOffset: more ? offset + items.count : nil)
+    }
 
     // MARK: - Choosing a cover
 

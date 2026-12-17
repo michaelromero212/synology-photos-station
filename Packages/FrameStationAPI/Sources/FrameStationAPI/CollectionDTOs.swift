@@ -113,6 +113,15 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
     /// Optional, so an app that predates Over the Years ignores it and keeps
     /// every card where it always was.
     public let tradition: String?
+    /// The library this card's photos were found in, where that isn't the
+    /// library the page is for: an album the family's photos in a shared
+    /// library made, on your own page or in its From row. Open it there.
+    /// Nil for everything found in the library asked about.
+    ///
+    /// Optional, so an older server's answer still decodes, and only sent to
+    /// an app that asks for the family's photos (`family=1`), so an older app
+    /// never opens a card in the wrong library.
+    public let spaceID: UUID?
 
     public var id: String { "\(kind.rawValue):\(key)" }
 
@@ -130,8 +139,9 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         kind: CollectionKind, key: String, title: String,
         subtitle: String?, count: Int, coverAssetIDs: [UUID], coverVersions: [Int]? = nil,
         isNamed: Bool = false, recursAnnually: Bool = false,
-        kicker: String? = nil, tradition: String? = nil
+        kicker: String? = nil, tradition: String? = nil, spaceID: UUID? = nil
     ) {
+        self.spaceID = spaceID
         self.kind = kind
         self.key = key
         self.title = title
@@ -150,7 +160,8 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         CollectionSummary(
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
-            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID
         )
     }
 
@@ -159,7 +170,8 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         CollectionSummary(
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
-            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID
         )
     }
 
@@ -168,7 +180,8 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         CollectionSummary(
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
-            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID
         )
     }
 
@@ -177,7 +190,8 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         CollectionSummary(
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
-            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID
         )
     }
 
@@ -186,7 +200,8 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         CollectionSummary(
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
-            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID
         )
     }
 
@@ -197,7 +212,19 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         return CollectionSummary(
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: assetIDs, coverVersions: versions, isNamed: isNamed,
-            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID
+        )
+    }
+
+    /// The same card, found in `spaceID`'s photos rather than the page's own
+    /// library.
+    public func inSpace(_ spaceID: UUID?) -> CollectionSummary {
+        CollectionSummary(
+            kind: kind, key: key, title: title, subtitle: subtitle, count: count,
+            coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID
         )
     }
 
@@ -335,6 +362,16 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
     /// People often in the same photos, the most first. Optional and its own
     /// field, like `people`.
     public let together: [PeopleTogether]?
+    /// Albums the family's photos make that you weren't at, one row per
+    /// shared library you're in: "From Family Shared", right after Trips.
+    /// A trip, a wedding, a birthday party, a game, a holiday elsewhere; never
+    /// an everyday outing. Each card's `spaceID` is the library to open it in.
+    ///
+    /// Optional and its own field, like `people`: sent only to an app that
+    /// asks for the family's photos (`family=1`), so older apps ignore it, and
+    /// a newer app talking to an older server finds nil and draws no row. A
+    /// library with nothing to show sends no row.
+    public let shared: [SharedAlbums]?
 
     /// Spelled out only to hold `favorites` to the key it shipped as — see
     /// `CollectionKind.favorites`. Everything else is its own name.
@@ -342,6 +379,7 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
         case hero, trips, days, revisits, mediaTypes, recentlyDeleted, recentlyAdded
         case favorites = "favourites"
         case allTrips, allOccasions, featured, traditions, wideTrips, wideDays, people, together
+        case shared
     }
 
     /// Read card by card, so a card this build can't read is left out instead
@@ -386,6 +424,8 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
             .map { $0.compactMap(\.value) }
         together = (try? container.decodeIfPresent([Skippable<PeopleTogether>].self, forKey: .together))?
             .map { $0.compactMap(\.value) }
+        shared = (try? container.decodeIfPresent([Skippable<SharedAlbums>].self, forKey: .shared))?
+            .map { $0.compactMap(\.value) }
     }
 
     public init(
@@ -404,10 +444,12 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
         wideTrips: [CollectionSummary]? = nil,
         wideDays: [CollectionSummary]? = nil,
         people: [PersonSummary]? = nil,
-        together: [PeopleTogether]? = nil
+        together: [PeopleTogether]? = nil,
+        shared: [SharedAlbums]? = nil
     ) {
         self.people = people
         self.together = together
+        self.shared = shared
         self.featured = featured
         self.traditions = traditions
         self.wideTrips = wideTrips
@@ -449,10 +491,13 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
     /// be told so.
     ///
     /// People count. They're something the library found, like a trip, and
-    /// a library young enough to have no trips yet may well have people.
+    /// a library young enough to have no trips yet may well have people. So
+    /// do the family's albums: someone new to the app may have none of their
+    /// own yet and a family that's been sharing for years.
     public var isEmpty: Bool {
         hero == nil && trips.isEmpty && days.isEmpty && revisits.isEmpty
             && (people?.isEmpty ?? true)
+            && (shared ?? []).allSatisfy(\.cards.isEmpty)
     }
 
     /// Every card in the answer, wherever it is: each section's, and each
@@ -464,6 +509,7 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
             + (allTrips ?? []) + (allOccasions ?? []) + (featured ?? [])
             + (wideTrips ?? []) + (wideDays ?? [])
             + (traditions ?? []).flatMap { $0.years + [$0.naming].compactMap { $0 } }
+            + (shared ?? []).flatMap(\.cards)
     }
 
     /// Every photograph the answer draws as a cover, or holds in reserve for
@@ -501,7 +547,8 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
             wideTrips: wideTrips?.map(fill),
             wideDays: wideDays?.map(fill),
             people: people,
-            together: together
+            together: together,
+            shared: shared?.map { $0.withCoverVersions(versions) }
         )
     }
 
@@ -531,8 +578,46 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
             wideTrips: wideTrips,
             wideDays: wideDays,
             people: people,
-            together: together
+            together: together,
+            shared: shared
         )
+    }
+}
+
+// MARK: - The family's albums
+
+/// One shared library's albums that you weren't at: its From row.
+public struct SharedAlbums: Codable, Sendable, Hashable, Identifiable {
+    /// The shared library the photos are in.
+    public let spaceID: UUID
+    /// Its name, for the row's title: "From Family Shared".
+    public let name: String
+    /// Newest first. Every card's `spaceID` is `spaceID`.
+    public let cards: [CollectionSummary]
+
+    public var id: UUID { spaceID }
+
+    public init(spaceID: UUID, name: String, cards: [CollectionSummary]) {
+        self.spaceID = spaceID
+        self.name = name
+        self.cards = cards
+    }
+
+    enum CodingKeys: String, CodingKey { case spaceID, name, cards }
+
+    /// Card by card, as the page's sections are read: one this build can't
+    /// read costs that card, not the row.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        spaceID = try container.decode(UUID.self, forKey: .spaceID)
+        name = try container.decode(String.self, forKey: .name)
+        cards = (try? container.decodeIfPresent([Skippable<CollectionSummary>].self, forKey: .cards))?
+            .map { $0.compactMap(\.value) } ?? []
+    }
+
+    /// The same row with each cover's version from `versions`.
+    public func withCoverVersions(_ versions: [UUID: Int]) -> SharedAlbums {
+        SharedAlbums(spaceID: spaceID, name: name, cards: cards.map { $0.withCoverVersions(versions) })
     }
 }
 

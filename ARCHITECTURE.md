@@ -1448,10 +1448,10 @@ removes the row, so a photo deleted for good doesn't leave its labels and
 search terms behind. Any library counts, shared ones and shared albums
 included, because covers there read the person's own observations. The same
 pass takes the NAS's own analysis, its faces and the names given them, once
-the file leaves the person's own library, the only one the NAS analyzes, and
-it doesn't need the analyzer running to do it. The pass is paced for the
-J4125: a page of a thousand rows, each checked with a few index lookups, then
-a pause twice as long as the page took.
+no library the person belongs to still holds the file. It doesn't need the
+analyzer running to do it. The pass is paced for the J4125: a page of a
+thousand rows, each checked with a few index lookups, then a pause twice as
+long as the page took.
 
 Two settings on `users`, both on by default, apply to every one of the person's
 devices at once. One switches curation off entirely; the page is then exactly
@@ -1466,8 +1466,15 @@ holiday, and the date alone said otherwise. A day not analyzed yet keeps the
 date-only rule, so the page doesn't thin out while a library is being worked
 through.
 
-**Personal libraries only, for now.** Every analysis endpoint is scoped to the
-caller's own library. Shared libraries keep their date-and-place collections.
+**Your albums take in the family's photos.** With `family=1` (newer apps send
+it; older apps see exactly what they did), your trips and occasions also take
+in photos from the shared libraries and shared albums you're in, taken the same
+day and nearby. Each file shows once, your copy first, and nothing is copied. A
+**From Family Shared** row, right after Trips, shows albums found in a shared
+library that you weren't at; it's built on each visit and never saved. People
+counts and pages cover every library you're in, too. A shared library's own
+Albums page is unchanged: its albums hold its own photos. The rules are in
+CURATED-ALBUMS.md §12.
 
 **On the phone, never in the way.** `CurationRunner` (iOS 18 and later)
 analyzes only while the app is open, starting a few seconds after launch. It

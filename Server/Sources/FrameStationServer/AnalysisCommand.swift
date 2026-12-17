@@ -38,7 +38,7 @@ struct AnalysisCommand: AsyncCommandGroup {
             @Argument(name: "person", help: "Display name, DSM account name or id")
             var person: String
         }
-        var help: String { "Start shadow-mode analysis of one person's library." }
+        var help: String { "Start shadow-mode analysis of one person's library and the shared ones they're in." }
 
         func run(using context: CommandContext, signature: Signature) async throws {
             let sql = context.application.sql
@@ -357,9 +357,11 @@ struct AnalysisCommand: AsyncCommandGroup {
                    (SELECT count(*)::int FROM nas_analysis n WHERE n.user_id = u.id AND n.status = 'skipped') AS skipped,
                    (SELECT count(*)::int FROM nas_analysis n WHERE n.user_id = u.id AND n.status = 'failed') AS failed,
                    (SELECT count(*)::int FROM nas_faces f WHERE f.user_id = u.id) AS faces,
+                   -- Every library they're in, as the worker reads them, each
+                   -- file once however many of those hold it.
                    (SELECT count(DISTINCT a.sha256)::int
                     FROM space_members m
-                    JOIN spaces s ON s.id = m.space_id AND s.kind = 'personal'
+                    JOIN spaces s ON s.id = m.space_id AND s.kind IN ('personal', 'shared', 'album')
                     JOIN space_assets sa ON sa.space_id = s.id AND sa.deleted_at IS NULL
                     JOIN assets a ON a.id = sa.asset_id
                     WHERE m.user_id = u.id AND a.derived_at IS NOT NULL

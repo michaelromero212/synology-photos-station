@@ -27,6 +27,10 @@
 #    name, and Over the Years knowing whose birthday comes round;
 #  - a card shows whoever it names, a featured photo's too, and a featured
 #    photo from a party too short to be an album still says whose it was;
+#  - a face in a family library's photo joins someone the owner named, or
+#    is asked about, but never starts anyone: strangers there who look alike
+#    are no one until a face in his own photos makes them someone and he
+#    names them;
 #  - People off forgets everyone and keeps no face templates; on, it's back;
 #  - face pictures are served, only to the owner;
 #  - Delete AI data takes it all.
@@ -73,8 +77,8 @@ curl -s -o /dev/null "$API/health" && { echo "port $PORT is already in use"; exi
 admin "DROP DATABASE IF EXISTS $DB" >/dev/null 2>&1; admin "CREATE DATABASE $DB" >/dev/null
 
 # The stand-in analyzer. $ROOT/plan.json maps a file's SHA-256 to its faces,
-# each "emma", "jack", "near-emma" (about as like Emma as a sibling) or
-# "stranger". A face is its person's direction at cosine 0.95 plus noise of
+# each "emma", "jack", "kid", "cousin", "near-emma" (about as like Emma as a
+# sibling) or "stranger". A face is its person's direction at cosine 0.95 plus noise of
 # its own, so each person's faces are a tight group. A sibling-close face is
 # at 0.46, which lands 0.457 ± 0.009 from Emma's faces: always inside the
 # 0.40–0.50 band where the NAS asks rather than decides. At 0.8 the group's
@@ -84,7 +88,7 @@ import base64, hashlib, http.server, json, os, socketserver, sys
 import numpy as np
 sock, plan_path = sys.argv[1:3]
 def unit(v): return v / np.linalg.norm(v)
-people = {name: unit(np.random.default_rng(seed).standard_normal(128)) for name, seed in (("emma", 1), ("jack", 2), ("kid", 3))}
+people = {name: unit(np.random.default_rng(seed).standard_normal(128)) for name, seed in (("emma", 1), ("jack", 2), ("kid", 3), ("cousin", 4))}
 def face_vector(who, seed):
     rng = np.random.default_rng(seed)
     noise = rng.standard_normal(128)
@@ -166,14 +170,15 @@ A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"
 # photo <name> <width> <day> <faces…> → asset id, with the plan recorded. The
 # day is MM-DD in 2025, or a whole YYYY-MM-DD; the minute comes from the width,
 # so photos of one day are moments apart, as at a real party. 480 tall, or
-# PHOTO_HEIGHT (a multiple of 8, as is the width then).
+# PHOTO_HEIGHT (a multiple of 8, as is the width then). Into the owner's own
+# library, or PHOTO_SPACE as whoever PHOTO_AUTH is.
 # Noise, except a "grad…" photo: red runs with x and green with y, so a face
 # cut from it says which way it was turned. A "bar…" or "dusk…" photo is
 # noise over its top 380 rows and a band under them: black, as an app saves a
 # picture into a taller frame, or a dark gray that's part of the picture.
 photo(){
   local name=$1 width=$2 day=$3; shift 3
-  local height=${PHOTO_HEIGHT:-480}
+  local height=${PHOTO_HEIGHT:-480} space=${PHOTO_SPACE:-$P1} auth=${PHOTO_AUTH:-$A1}
   local f="$ROOT/files/$name.jpg" sha size up w="$ROOT/files"
   if [[ $name == grad* ]]; then
     vips xyz "$w/xyz.v" "$width" 480 >/dev/null 2>&1
@@ -196,11 +201,11 @@ photo(){
   fi
   sha=$(shasum -a 256 "$f" | awk '{print $1}'); size=$(stat -f%z "$f")
   python3 -c "import json,os,sys; p=sys.argv[1]; d=json.load(open(p)) if os.path.exists(p) else {}; d[sys.argv[2]]=sys.argv[3:]; json.dump(d, open(p,'w'))" "$ROOT/plan.json" "$sha" "$@"
-  up=$(curl -s -X POST "$API/v1/uploads/probe" -H "$A1" -H 'Content-Type: application/json' \
-    -d "{\"spaceID\":\"$P1\",\"sha256\":\"$sha\",\"byteSize\":$size,\"filename\":\"$name.jpg\",\"isAutomaticBackup\":false}" | jq '["uploadID"]')
-  curl -s -X PUT "$API/v1/uploads/$up/chunk/0" -H "$A1" --data-binary "@$f" >/dev/null
-  curl -s -X POST "$API/v1/uploads/$up/commit" -H "$A1" -H 'Content-Type: application/json' \
-    -d "{\"spaceID\":\"$P1\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":$width,\"height\":$height,\"capturedAt\":\"$([ ${#day} -eq 10 ] && echo "$day" || echo "2025-$day")T12:$(printf %02d $((width % 60))):00Z\",\"capturedTZOffset\":0,\"isRaw\":false,\"burstPick\":false}" | jq '["assetID"]'
+  up=$(curl -s -X POST "$API/v1/uploads/probe" -H "$auth" -H 'Content-Type: application/json' \
+    -d "{\"spaceID\":\"$space\",\"sha256\":\"$sha\",\"byteSize\":$size,\"filename\":\"$name.jpg\",\"isAutomaticBackup\":false}" | jq '["uploadID"]')
+  curl -s -X PUT "$API/v1/uploads/$up/chunk/0" -H "$auth" --data-binary "@$f" >/dev/null
+  curl -s -X POST "$API/v1/uploads/$up/commit" -H "$auth" -H 'Content-Type: application/json' \
+    -d "{\"spaceID\":\"$space\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":$width,\"height\":$height,\"capturedAt\":\"$([ ${#day} -eq 10 ] && echo "$day" || echo "2025-$day")T12:$(printf %02d $((width % 60))):00Z\",\"capturedTZOffset\":0,\"isRaw\":false,\"burstPick\":false}" | jq '["assetID"]'
 }
 
 echo "A library: Emma, Jack, both together, and strangers"
@@ -588,6 +593,43 @@ check "a featured photo from a party too short for an album says whose it was" "
 check "and shows him, though the photo featured was hers" "yes" "$(shows_kid "${FEAT##*|}")"
 TCOVER=$(echo "$PAGE" | python3 -c 'import sys,json; print(" ".join(t["coverAssetIDs"][0] for t in (json.load(sys.stdin).get("traditions") or []) if t["title"] == sys.argv[1]))' "Thomas's Birthday")
 check "Over the Years shows whose birthday comes round" "yes" "$(shows_kid "$TCOVER")"
+
+echo "Faces in the family's photos"
+# The neighbor's family library, which the owner is in. Its photos are read
+# for him too (CURATED-ALBUMS.md §12), but a face in them only adds to
+# someone he named. A cousin in five of them, like himself in each, is no
+# one to him; a near likeness of Emma is a question about her.
+FAM=$(curl -s -X POST "$API/v1/spaces" -H "$A2" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Family\",\"memberIDs\":[\"$U1\"]}" | jq '["id"]')
+[ -n "$FAM" ] || { echo "setup failed: no family library"; tail -20 "$ROOT/server.log"; exit 1; }
+EVERYONE=$(q "SELECT count(*) FROM people WHERE user_id = '$U1'")
+FEMMA=(); for i in 1 2 3; do FEMMA+=("$(PHOTO_SPACE=$FAM PHOTO_AUTH=$A2 photo "fam-emma$i" $((940 + i)) "2025-07-1$i" emma)"); done
+FCOUSIN=(); for i in 1 2 3 4 5; do FCOUSIN+=("$(PHOTO_SPACE=$FAM PHOTO_AUTH=$A2 photo "fam-cousin$i" $((950 + i)) "2025-07-2$i" cousin)"); done
+FNEAR=$(PHOTO_SPACE=$FAM PHOTO_AUTH=$A2 photo "fam-near" 960 "2025-07-30" near-emma)
+# faces <state> <asset…> → how many of those photos' faces are someone's for
+# the owner, as "auto" or "suggested"
+faces(){ local state=$1 ids; shift; ids=$(printf "'%s'," "$@")
+  q "SELECT count(*) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE pf.user_id = '$U1' AND a.id IN (${ids%,}) AND pf.state = '$state'"; }
+until_true 90 '[ "$(q "SELECT count(*) FROM nas_analysis n JOIN assets a ON a.sha256 = n.sha256 JOIN space_assets sa ON sa.asset_id = a.id WHERE sa.space_id = '"'$FAM'"' AND n.user_id = '"'$U1'"' AND n.status = '"'done'"'")" = "9" ]'
+check "the family's photos are read for him" "9" "$(q "SELECT count(*) FROM nas_analysis n JOIN assets a ON a.sha256 = n.sha256 JOIN space_assets sa ON sa.asset_id = a.id WHERE sa.space_id = '$FAM' AND n.user_id = '$U1'")"
+until_true 60 '[ "$(faces auto "${FEMMA[@]}")" = "3" ]'
+check "Emma in them joins Emma" "3" "$(q "SELECT count(*) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id IN ('${FEMMA[0]}', '${FEMMA[1]}', '${FEMMA[2]}') AND pf.person_id = '$E' AND pf.state = 'auto'")"
+until_true 30 '[ "$(faces suggested "$FNEAR")" = "1" ]'
+check "a face only like her is a question about her" "1" "$(q "SELECT count(*) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id = '$FNEAR' AND pf.person_id = '$E' AND pf.state = 'suggested'")"
+sleep 8
+check "the cousin, in five of them, is no one" "0:0" "$(faces auto "${FCOUSIN[@]}"):$(faces suggested "${FCOUSIN[@]}")"
+check "and no new person was started" "$EVERYONE" "$(q "SELECT count(*) FROM people WHERE user_id = '$U1'")"
+# In his own photos, the cousin is someone, as anyone is.
+MINE=(); for i in 1 2 3 4; do MINE+=("$(photo "cousin$i" $((970 + i)) "2025-08-0$i" cousin)"); done
+until_true 90 '[ "$(faces auto "${MINE[@]}")" = "4" ]'
+check "four in his own photos start someone new" "4:1" \
+  "$(faces auto "${MINE[@]}"):$(q "SELECT count(DISTINCT pf.person_id) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id IN ('${MINE[0]}', '${MINE[1]}', '${MINE[2]}', '${MINE[3]}')")"
+COUSIN=$(q "SELECT pf.person_id FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id = '${MINE[0]}' LIMIT 1")
+check "but the family's photos of him don't join someone unnamed" "0" "$(faces auto "${FCOUSIN[@]}")"
+curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/people/$COUSIN" -H "$A1" -H 'Content-Type: application/json' -d '{"name":"Cousin Lee"}'
+until_true 60 '[ "$(faces auto "${FCOUSIN[@]}")" = "5" ]'
+check "named, the family's photos of him join him" "5" "$(q "SELECT count(*) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id IN ('${FCOUSIN[0]}', '${FCOUSIN[1]}', '${FCOUSIN[2]}', '${FCOUSIN[3]}', '${FCOUSIN[4]}') AND pf.person_id = '$COUSIN' AND pf.state = 'auto'")"
+check "the neighbor, who isn't enrolled, has no one" "0" "$(q "SELECT count(*) FROM people WHERE user_id = '$U2'")"
 
 echo "People off, and on again"
 check "People can be turned off" "200" "$(code -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"people":false}')"

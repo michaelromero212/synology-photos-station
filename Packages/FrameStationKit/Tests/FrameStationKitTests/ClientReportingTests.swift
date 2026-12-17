@@ -100,6 +100,43 @@ struct ClientReportingTests {
         return client
     }
 
+    /// New apps ask for the family's photos on the Albums page, inside an
+    /// album and in People; an older NAS ignores the parameter.
+    @Test("The Albums page, an album and People ask for the family's photos")
+    func albumRequestsCarryTheFamilyFlag() async throws {
+        let client = await client(heard: Heard())
+        let space = UUID()
+        _ = try? await client.collections(spaceID: space)
+        _ = try? await client.collectionItems(
+            spaceID: space, kind: .trip, key: "2026-07-18", highlights: 30, offset: 60
+        )
+        _ = try? await client.people(spaceID: space)
+
+        let asked = ReportingStub.requested.filter { $0.path.contains(space.uuidString) }
+            .map { $0.absoluteString }
+        let page = try #require(asked.first { $0.contains("/collections?") })
+        #expect(page.hasSuffix("&family=1"))
+        let items = try #require(asked.first { $0.contains("/collections/items") })
+        #expect(items.contains("&highlights=30&offset=60&family=1"))
+        let people = try #require(asked.first { $0.contains("/people") })
+        #expect(people.hasSuffix("/people?family=1"))
+    }
+
+    /// A shared library's own albums are that library's alone: opened from
+    /// its page, an album leaves the flag off.
+    @Test("A shared library's own album doesn't ask for the family's photos")
+    func sharedLibraryAlbumLeavesTheFlagOff() async throws {
+        let client = await client(heard: Heard())
+        let space = UUID()
+        _ = try? await client.collectionItems(
+            spaceID: space, kind: .day, key: "2025-12-25", family: false
+        )
+        let asked = ReportingStub.requested.filter { $0.path.contains(space.uuidString) }
+            .map { $0.absoluteString }
+        let items = try #require(asked.first { $0.contains("/collections/items") })
+        #expect(!items.contains("family"))
+    }
+
     /// Every screen that leaves cancels what it was loading. Counted as a
     /// failure, each one sent the connection monitor to check the NAS, and on
     /// a phone just back from the background that check could fail too.

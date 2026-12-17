@@ -347,12 +347,18 @@ public struct PersonPhotosRequest: Codable, Sendable, Hashable {
 public struct PersonSuggestion: Codable, Sendable, Hashable, Identifiable {
     public let assetID: UUID
     public let ordinal: Int
+    /// The library the photo is in, for an app that asks for the family's
+    /// photos (`family=1`): the owner's own, or a shared library or shared
+    /// album they're in. Its circle is cut there. Nil from an older NAS, and
+    /// then the photo is in the library the questions were asked of.
+    public let spaceID: UUID?
 
     public var id: String { "\(assetID)#\(ordinal)" }
 
-    public init(assetID: UUID, ordinal: Int) {
+    public init(assetID: UUID, ordinal: Int, spaceID: UUID? = nil) {
         self.assetID = assetID
         self.ordinal = ordinal
+        self.spaceID = spaceID
     }
 }
 

@@ -75,7 +75,9 @@ struct CurationSettingsView: View {
                         + "on the Albums page. Turn on the preview to see the Albums page "
                         + "and search built from what it found. Nothing is saved while you "
                         + "preview, and turning it off puts everything back as it was. "
-                        + "Turn off People and your NAS stops recognizing faces."
+                        + "Turn off People and your NAS stops recognizing faces for you. "
+                        + "Faces in photos you add to a shared library can still be "
+                        + "recognized for the others in it."
                     )
                 }
                 .disabled(isSaving)
@@ -110,7 +112,8 @@ struct CurationSettingsView: View {
             Text(
                 "Your NAS will forget the people it found, the names and relationships "
                 + "you gave them, and what it knows of each face. Turn People back on "
-                + "and it looks through your photos again."
+                + "and it looks through your photos again. Faces in photos you add to "
+                + "a shared library can still be recognized for the others in it."
             )
         }
         .alert("Delete AI Data?", isPresented: $confirmDelete) {

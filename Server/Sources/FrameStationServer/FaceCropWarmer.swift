@@ -73,13 +73,20 @@ actor FaceCropWarmer {
         else { return }
 
         let started = ContinuousClock.now
+        // As apps that show the family's photos see People (`family=1`): a
+        // circle and a question can come from a shared library's photo. An
+        // older app's are among these: its circles are the same faces, and
+        // its questions a part of these.
+        let libraries = try await PeopleController.libraries(
+            of: userID, personal: space.id, family: true, on: app.sql
+        )
         // Everyone the grid of People shows, in its order: the People row's
         // faces first, then the rest as the grid reaches them.
         let people = try await PeopleController.summaries(
-            userID: userID, spaceID: space.id, limit: PeopleController.listLimit, on: app.sql
+            userID: userID, spaceID: space.id, libraries: libraries, limit: PeopleController.listLimit, on: app.sql
         )
         let covers = try await PeopleController.covers(
-            of: people.map(\.id), userID: userID, spaceID: space.id, on: app.sql
+            of: people.map(\.id), userID: userID, libraries: libraries, on: app.sql
         )
         var circles = Tally()
         for person in people {
@@ -95,7 +102,7 @@ actor FaceCropWarmer {
         for person in people where person.name != nil && person.questions > 0 {
             try Task.checkCancellation()
             let faces = try await PeopleController.suggestedFaces(
-                userID: userID, spaceID: space.id, personID: person.id, on: app.sql
+                userID: userID, spaceID: space.id, libraries: libraries, personID: person.id, on: app.sql
             )
             asked += faces.count
             for face in faces {

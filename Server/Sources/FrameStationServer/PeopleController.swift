@@ -16,6 +16,15 @@ extension PhotoPeopleResponse: @retroactive Content {}
 /// when the NAS analyzes it. Anyone else gets a 404, which says nothing about
 /// whether there was anyone to find. Nothing here returns a face's numbers.
 /// Pictures of faces are cropped from the owner's own photos.
+///
+/// **The family's photos.** The NAS finds the owner's people in every library
+/// they're in, so their kids turn up in the photos their grandparents took
+/// (CURATED-ALBUMS.md §12, part E). For an app that asks (`family=1`), a
+/// person's count, photos and questions take in those libraries too, each
+/// file once, and a photo in any of them can say who's in it. Their circle
+/// is still one of the owner's own photos wherever there is one. Without the
+/// flag every answer is what it was: an older app acts on the library it
+/// opened, and would be shown a shared photo it then can't act on.
 struct PeopleController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
         let protected = routes
@@ -73,7 +82,49 @@ struct PeopleController: RouteCollection {
     static func covers(
         of people: [UUID], userID: UUID, spaceID: UUID, on sql: any SQLDatabase
     ) async throws -> [UUID: (sha256: String, ordinal: Int, version: Int)] {
-        guard !people.isEmpty else { return [:] }
+        try await covers(of: people, userID: userID, libraries: [spaceID], on: sql)
+    }
+
+    /// The same across several libraries, the owner's own first (see
+    /// `Viewer.libraries`): someone with a face in the owner's own photos
+    /// has the circle they'd have from those alone, picked from those alone,
+    /// so a face in the family's photos never displaces it or changes which
+    /// of the owner's is picked. Only someone found nowhere but the family's
+    /// photos, a grandparent the owner named from one of them, has a circle
+    /// cut from those. A file in several of them is judged once, by its copy
+    /// in the first library that has it.
+    static func covers(
+        of people: [UUID], userID: UUID, libraries: [UUID], on sql: any SQLDatabase
+    ) async throws -> [UUID: (sha256: String, ordinal: Int, version: Int)] {
+        guard let own = libraries.first, !people.isEmpty else { return [:] }
+        var found = try await pickCovers(of: people, userID: userID, files: """
+            JOIN assets a ON a.sha256 = c.sha256
+            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: own)
+                                AND sa.deleted_at IS NULL
+            """, on: sql)
+        let others = Array(libraries.dropFirst())
+        let missing = people.filter { found[$0] == nil }
+        guard !others.isEmpty, !missing.isEmpty else { return found }
+        let more = try await pickCovers(of: missing, userID: userID, files: """
+            JOIN LATERAL (
+                SELECT a.local_captured_at, a.width, a.height
+                FROM assets a
+                JOIN space_assets sa ON sa.asset_id = a.id AND \(inLibraries(others))
+                                    AND sa.deleted_at IS NULL
+                WHERE a.sha256 = c.sha256
+                ORDER BY array_position(\(bind: others)::uuid[], sa.space_id), a.id
+                LIMIT 1
+            ) a ON true
+            """, on: sql)
+        found.merge(more) { own, _ in own }
+        return found
+    }
+
+    /// `covers`, over the faces whose file `files` finds: a join that names
+    /// the file's row `a`, with its `local_captured_at`, `width` and `height`.
+    private static func pickCovers(
+        of people: [UUID], userID: UUID, files: SQLQueryString, on sql: any SQLDatabase
+    ) async throws -> [UUID: (sha256: String, ordinal: Int, version: Int)] {
         struct Cover: Decodable { let personID: UUID; let sha256: String; let ordinal: Int; let isHDRVideo: Bool }
         // Landmarks are x, y pairs in fractions of the frame: right eye, left
         // eye, nose, then the mouth's corners. Scaled by the photo's own
@@ -91,9 +142,7 @@ struct PeopleController: RouteCollection {
                        COALESCE(o.aesthetic, 0)::float8 AS aesthetic
                 FROM person_faces c
                 JOIN nas_faces f ON f.user_id = c.user_id AND f.sha256 = c.sha256 AND f.ordinal = c.ordinal
-                JOIN assets a ON a.sha256 = c.sha256
-                JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
-                                    AND sa.deleted_at IS NULL
+                \(files)
                 LEFT JOIN media_observations o ON o.user_id = c.user_id AND o.sha256 = c.sha256
                 WHERE c.user_id = \(bind: userID) AND c.person_id = ANY(\(bind: people)::uuid[])
                   AND c.state IN ('auto', 'confirmed')
@@ -173,6 +222,57 @@ struct PeopleController: RouteCollection {
         return (device.userID, spaceID)
     }
 
+    /// Whose People a request is about, and where their people's photos are.
+    struct Viewer {
+        let userID: UUID
+        /// Their own personal library, the one in the path.
+        let personal: UUID
+        /// Whether the app asked for the family's photos (`family=1`).
+        let family: Bool
+        /// Where their people's photos are counted and listed: `personal`
+        /// alone, or with `family` every library they're in, `personal` first.
+        /// See `libraries(of:personal:family:on:)`.
+        let libraries: [UUID]
+    }
+
+    /// Whether the app asks for the family's photos too, as new apps do on
+    /// every People request. See CURATED-ALBUMS.md §12.
+    static func wantsFamily(_ req: Request) -> Bool {
+        req.query[String.self, at: "family"] == "1"
+    }
+
+    /// The libraries someone's people are found in: their own alone, or with
+    /// `family`, then each shared library and shared album they're in, in
+    /// `FamilyAlbums.Libraries.all`'s order, which is also the order a file
+    /// in more than one of them is taken from. Read fresh on every request,
+    /// so a library they've left adds nothing from the moment they leave.
+    static func libraries(
+        of userID: UUID, personal: UUID, family: Bool, on sql: any SQLDatabase
+    ) async throws -> [UUID] {
+        guard family else { return [personal] }
+        let all = try await FamilyAlbums.libraries(of: userID, on: sql).all
+        return [personal] + all.filter { $0 != personal }
+    }
+
+    /// `requireOwnLibrary`, and the libraries the request reads.
+    static func requireViewer(_ req: Request) async throws -> Viewer {
+        let (userID, personal) = try await requireOwnLibrary(req)
+        let family = wantsFamily(req)
+        return Viewer(
+            userID: userID, personal: personal, family: family,
+            libraries: try await libraries(of: userID, personal: personal, family: family, on: req.sql)
+        )
+    }
+
+    /// SQL saying a placement is in one of these libraries: the plain
+    /// comparison for one, as every query here said it before the family's
+    /// photos, so an older app's requests are planned as they always were.
+    static func inLibraries(_ libraries: [UUID], column: String = "sa.space_id") -> SQLQueryString {
+        libraries.count == 1
+            ? "\(unsafeRaw: column) = \(bind: libraries[0])"
+            : "\(unsafeRaw: column) = ANY(\(bind: libraries)::uuid[])"
+    }
+
     /// 404 unless the person is the caller's.
     private static func requirePerson(_ req: Request, userID: UUID) async throws -> UUID {
         let personID = try req.parameters.require("personID", as: UUID.self)
@@ -217,10 +317,16 @@ struct PeopleController: RouteCollection {
     /// first. A question is shown only while the named person is still the
     /// owner's, named and not hidden, and no face of the group has been said
     /// not to be them, whatever the last pass wrote.
+    ///
+    /// Counted in `libraries` (the owner's own, `spaceID`, when nil), each
+    /// file once however many of them hold it; see `Viewer.libraries`. A
+    /// named person's questions are the ones `suggestedFaces` would list for
+    /// the same libraries (see `askedFaces`).
     static func summaries(
-        userID: UUID, spaceID: UUID, limit: Int, only: UUID? = nil, withMore: Bool = true,
-        on sql: any SQLDatabase
+        userID: UUID, spaceID: UUID, libraries: [UUID]? = nil, limit: Int, only: UUID? = nil,
+        withMore: Bool = true, on sql: any SQLDatabase
     ) async throws -> [PersonSummary] {
+        let libraries = libraries ?? [spaceID]
         struct Row: Decodable {
             let id: UUID
             let name: String?
@@ -251,7 +357,7 @@ struct PeopleController: RouteCollection {
                 FROM people p
                 JOIN person_faces pf ON pf.person_id = p.id AND pf.state IN ('auto', 'confirmed')
                 JOIN assets a ON a.sha256 = pf.sha256
-                JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
+                JOIN space_assets sa ON sa.asset_id = a.id AND \(inLibraries(libraries))
                                     AND sa.deleted_at IS NULL
                 WHERE p.user_id = \(bind: userID) AND NOT p.hidden
                   AND \(unsafeRaw: TimelineController.visible)
@@ -290,8 +396,8 @@ struct PeopleController: RouteCollection {
             )
             SELECT t.id, t.name, t.relation, t.is_me AS "isMe", t.photos, t.tier,
                    t.asked AS "maybeID", t.asked_name AS "maybeName",
-                   (SELECT count(*)::int FROM person_faces q
-                    WHERE q.person_id = t.id AND q.state = 'suggested') AS questions
+                   (SELECT count(DISTINCT (pf.sha256, pf.ordinal))::int
+                    \(askedFaces(person: "t.id", userID: userID, libraries: libraries))) AS questions
             FROM t
             WHERE t.tier IS NOT NULL
               \(more)
@@ -314,7 +420,7 @@ struct PeopleController: RouteCollection {
         // question's named person is almost always in the list already, so
         // this seldom looks for anyone more.
         let wanted = Array(Set(rows.map(\.id) + rows.compactMap(\.maybeID)))
-        let cover = try await Self.covers(of: wanted, userID: userID, spaceID: spaceID, on: sql)
+        let cover = try await Self.covers(of: wanted, userID: userID, libraries: libraries, on: sql)
             .mapValues { "\($0.sha256.prefix(12))-\($0.ordinal)-v\($0.version)" }
         return rows.map { row in
             var maybe: PersonMaybe?
@@ -329,9 +435,10 @@ struct PeopleController: RouteCollection {
 
     @Sendable
     func list(req: Request) async throws -> PeopleResponse {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
         return PeopleResponse(people: try await Self.summaries(
-            userID: userID, spaceID: spaceID, limit: Self.listLimit, on: req.sql
+            userID: viewer.userID, spaceID: viewer.personal, libraries: viewer.libraries,
+            limit: Self.listLimit, on: req.sql
         ))
     }
 
@@ -339,10 +446,12 @@ struct PeopleController: RouteCollection {
     /// first, then by how many photos they're in. Everyone with a photo left
     /// in the library, whatever tier they'd have had, since this is where
     /// they're put back from. No questions: none are asked about anyone
-    /// taken off.
+    /// taken off. Counted in `libraries` as `summaries` counts.
     static func hiddenSummaries(
-        userID: UUID, spaceID: UUID, limit: Int, only: UUID? = nil, on sql: any SQLDatabase
+        userID: UUID, spaceID: UUID, libraries: [UUID]? = nil, limit: Int, only: UUID? = nil,
+        on sql: any SQLDatabase
     ) async throws -> [PersonSummary] {
+        let libraries = libraries ?? [spaceID]
         struct Row: Decodable {
             let id: UUID
             let name: String?
@@ -356,7 +465,7 @@ struct PeopleController: RouteCollection {
             FROM people p
             JOIN person_faces pf ON pf.person_id = p.id AND pf.state IN ('auto', 'confirmed')
             JOIN assets a ON a.sha256 = pf.sha256
-            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
+            JOIN space_assets sa ON sa.asset_id = a.id AND \(inLibraries(libraries))
                                 AND sa.deleted_at IS NULL
             WHERE p.user_id = \(bind: userID) AND p.hidden
               AND \(unsafeRaw: TimelineController.visible)
@@ -366,7 +475,7 @@ struct PeopleController: RouteCollection {
             LIMIT \(bind: limit)
             """).all(decoding: Row.self)
         guard !rows.isEmpty else { return [] }
-        let cover = try await Self.covers(of: rows.map(\.id), userID: userID, spaceID: spaceID, on: sql)
+        let cover = try await Self.covers(of: rows.map(\.id), userID: userID, libraries: libraries, on: sql)
             .mapValues { "\($0.sha256.prefix(12))-\($0.ordinal)-v\($0.version)" }
         return rows.map { row in
             PersonSummary(id: row.id, name: row.name, photoCount: row.photos,
@@ -377,21 +486,27 @@ struct PeopleController: RouteCollection {
 
     @Sendable
     func listHidden(req: Request) async throws -> PeopleResponse {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
         return PeopleResponse(people: try await Self.hiddenSummaries(
-            userID: userID, spaceID: spaceID, limit: Self.listLimit, on: req.sql
+            userID: viewer.userID, spaceID: viewer.personal, libraries: viewer.libraries,
+            limit: Self.listLimit, on: req.sql
         ))
     }
 
-    private func summary(_ req: Request, userID: UUID, spaceID: UUID, personID: UUID) async throws -> PersonSummary {
+    /// One person as the list shows them, for an answer that changed them:
+    /// counted in the same libraries the request's list is, so the app's
+    /// card and page don't move to another count when it takes the answer.
+    private func summary(_ req: Request, viewer: Viewer, personID: UUID) async throws -> PersonSummary {
         if let found = try await Self.summaries(
-            userID: userID, spaceID: spaceID, limit: 1, only: personID, on: req.sql
+            userID: viewer.userID, spaceID: viewer.personal, libraries: viewer.libraries,
+            limit: 1, only: personID, on: req.sql
         ).first {
             return found
         }
         // Taken off People, and renamed or answered about from their own page.
         if let found = try await Self.hiddenSummaries(
-            userID: userID, spaceID: spaceID, limit: 1, only: personID, on: req.sql
+            userID: viewer.userID, spaceID: viewer.personal, libraries: viewer.libraries,
+            limit: 1, only: personID, on: req.sql
         ).first {
             return found
         }
@@ -461,7 +576,8 @@ struct PeopleController: RouteCollection {
 
     @Sendable
     func name(req: Request) async throws -> PersonSummary {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
+        let userID = viewer.userID
         let personID = try await Self.requirePerson(req, userID: userID)
         let body = try req.content.decode(NamePersonRequest.self)
         let trimmed = body.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -478,12 +594,13 @@ struct PeopleController: RouteCollection {
             """).run()
         // Their faces that were only close may now be worth asking about.
         await req.application.storage[PeopleClustererKey.self]?.touch(userID)
-        return try await summary(req, userID: userID, spaceID: spaceID, personID: personID)
+        return try await summary(req, viewer: viewer, personID: personID)
     }
 
     @Sendable
     func merge(req: Request) async throws -> PersonSummary {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
+        let userID = viewer.userID
         let personID = try await Self.requirePerson(req, userID: userID)
         let body = try req.content.decode(MergePeopleRequest.self)
         guard body.otherID != personID else { throw Abort(.badRequest, reason: "That's the same person.") }
@@ -504,7 +621,7 @@ struct PeopleController: RouteCollection {
             }
         }
         await req.application.storage[PeopleClustererKey.self]?.touch(userID)
-        return try await summary(req, userID: userID, spaceID: spaceID, personID: personID)
+        return try await summary(req, viewer: viewer, personID: personID)
     }
 
     /// The owner says `other` and `person` are one: everything of `other`'s
@@ -560,7 +677,8 @@ struct PeopleController: RouteCollection {
     /// answers with the group.
     @Sendable
     func answerMaybe(req: Request) async throws -> PersonSummary {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
+        let userID = viewer.userID
         let groupID = try await Self.requirePerson(req, userID: userID)
         let body = try req.content.decode(PersonMaybeAnswer.self)
         let named = body.personID
@@ -607,14 +725,16 @@ struct PeopleController: RouteCollection {
             }
         }
         await req.application.storage[PeopleClustererKey.self]?.touch(userID)
-        return try await summary(req, userID: userID, spaceID: spaceID, personID: body.isPerson ? named : groupID)
+        return try await summary(req, viewer: viewer, personID: body.isPerson ? named : groupID)
     }
 
     /// "Not this person." The faces they're in, in these photos, leave this
-    /// person and never come back to them.
+    /// person and never come back to them. With `family=1`, photos from any
+    /// library their page lists them from; only the owner's own faces move.
     @Sendable
     func remove(req: Request) async throws -> PersonSummary {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
+        let userID = viewer.userID
         let personID = try await Self.requirePerson(req, userID: userID)
         let body = try req.content.decode(PersonPhotosRequest.self)
         guard !body.assetIDs.isEmpty, body.assetIDs.count <= 500 else { throw Abort(.badRequest) }
@@ -622,19 +742,20 @@ struct PeopleController: RouteCollection {
             UPDATE person_faces pf
             SET state = 'rejected', similarity = NULL, decided_at = now()
             FROM assets a
-            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
+            JOIN space_assets sa ON sa.asset_id = a.id AND \(Self.inLibraries(viewer.libraries))
             WHERE a.id = ANY(\(bind: body.assetIDs)::uuid[])
               AND pf.sha256 = a.sha256 AND pf.user_id = \(bind: userID)
               AND pf.person_id = \(bind: personID) AND pf.state IN ('auto', 'confirmed', 'suggested')
             """).run()
         await req.application.storage[PeopleClustererKey.self]?.touch(userID)
-        return try await summary(req, userID: userID, spaceID: spaceID, personID: personID)
+        return try await summary(req, viewer: viewer, personID: personID)
     }
 
     /// Who someone is to the owner: one of `Relationship`'s words, or nil.
     @Sendable
     func relation(req: Request) async throws -> PersonSummary {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
+        let userID = viewer.userID
         let personID = try await Self.requirePerson(req, userID: userID)
         let body = try req.content.decode(PersonRelationRequest.self)
         let relation = body.relation.flatMap { $0.isEmpty ? nil : $0 }
@@ -645,14 +766,15 @@ struct PeopleController: RouteCollection {
             UPDATE people SET relation = \(bind: relation), updated_at = now()
             WHERE id = \(bind: personID) AND user_id = \(bind: userID)
             """).run()
-        return try await summary(req, userID: userID, spaceID: spaceID, personID: personID)
+        return try await summary(req, viewer: viewer, personID: personID)
     }
 
     /// "This is me." Only one person is; saying so of someone moves it to
     /// them. The owner isn't their own relation, so that goes.
     @Sendable
     func isMe(req: Request) async throws -> PersonSummary {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
+        let userID = viewer.userID
         let personID = try await Self.requirePerson(req, userID: userID)
         let body = try req.content.decode(PersonIsMeRequest.self)
         try await req.withPinnedConnection { sql in
@@ -677,51 +799,86 @@ struct PeopleController: RouteCollection {
                 throw error
             }
         }
-        return try await summary(req, userID: userID, spaceID: spaceID, personID: personID)
+        return try await summary(req, viewer: viewer, personID: personID)
     }
 
+    /// "Is this Emma?", each face with the library its photo is in when the
+    /// app asks for the family's photos (`family=1`), so it cuts the face's
+    /// circle from there; an older app's answer is as it was.
     @Sendable
     func suggestions(req: Request) async throws -> PersonSuggestionsResponse {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
-        let personID = try await Self.requirePerson(req, userID: userID)
-        let rows = try await Self.suggestedFaces(userID: userID, spaceID: spaceID, personID: personID, on: req.sql)
+        let viewer = try await Self.requireViewer(req)
+        let personID = try await Self.requirePerson(req, userID: viewer.userID)
+        let rows = try await Self.suggestedFaces(
+            userID: viewer.userID, spaceID: viewer.personal, libraries: viewer.libraries,
+            personID: personID, on: req.sql
+        )
         return PersonSuggestionsResponse(
-            person: try await summary(req, userID: userID, spaceID: spaceID, personID: personID),
-            suggestions: rows.map { PersonSuggestion(assetID: $0.assetID, ordinal: $0.ordinal) }
+            person: try await summary(req, viewer: viewer, personID: personID),
+            suggestions: rows.map {
+                PersonSuggestion(assetID: $0.assetID, ordinal: $0.ordinal, spaceID: viewer.family ? $0.spaceID : nil)
+            }
         )
     }
 
     struct SuggestedFace: Decodable {
         let assetID: UUID
+        /// The library the photo is asked about in.
+        let spaceID: UUID
         let ordinal: Int
         let sha256: String
     }
 
+    /// Where "Is this Emma?" finds the faces it asks about `person`: their
+    /// suggested faces whose file is in one of `libraries` now and is a
+    /// thing photographed, not a Live Photo's other half. One place for both
+    /// the count on a person's card (`summaries`) and the questions it
+    /// opens (`suggestedFaces`), so the card never says "1 question" over an
+    /// empty list. A face from the family's photos is asked about only where
+    /// the app asked for those (`family=1`); an older app hears of it in
+    /// neither. A face is one question however many libraries hold its file:
+    /// count it by `pf.sha256` and `pf.ordinal`.
+    static func askedFaces(person: SQLQueryString, userID: UUID, libraries: [UUID]) -> SQLQueryString {
+        """
+        FROM person_faces pf
+        JOIN assets a ON a.sha256 = pf.sha256
+        JOIN space_assets sa ON sa.asset_id = a.id AND \(inLibraries(libraries))
+                            AND sa.deleted_at IS NULL
+        WHERE pf.person_id = \(person) AND pf.user_id = \(bind: userID)
+          AND pf.state = 'suggested' AND \(unsafeRaw: TimelineController.visible)
+        """
+    }
+
     /// The faces "Is this Emma?" asks about, in the order it asks them: one
     /// photo per face, the closest first. Also the order `FaceCropWarmer`
-    /// cuts them in, so the first questions are the first ready.
+    /// cuts them in, so the first questions are the first ready. In
+    /// `libraries` (the owner's own, `spaceID`, when nil), from the first of
+    /// them that has the photo; see `askedFaces`.
     static func suggestedFaces(
-        userID: UUID, spaceID: UUID, personID: UUID, on sql: any SQLDatabase
+        userID: UUID, spaceID: UUID, libraries: [UUID]? = nil, personID: UUID, on sql: any SQLDatabase
     ) async throws -> [SuggestedFace] {
-        try await sql.raw("""
-            SELECT "assetID", ordinal, sha256 FROM (
-                SELECT DISTINCT ON (pf.sha256, pf.ordinal) a.id AS "assetID", pf.ordinal::int AS ordinal,
-                       pf.similarity, pf.sha256
-                FROM person_faces pf
-                JOIN assets a ON a.sha256 = pf.sha256
-                JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
-                                    AND sa.deleted_at IS NULL
-                WHERE pf.person_id = \(bind: personID) AND pf.user_id = \(bind: userID)
-                  AND pf.state = 'suggested' AND \(unsafeRaw: TimelineController.visible)
-                ORDER BY pf.sha256, pf.ordinal, a.id
+        let libraries = libraries ?? [spaceID]
+        let firstCopy: SQLQueryString = libraries.count > 1
+            ? "array_position(\(bind: libraries)::uuid[], sa.space_id), "
+            : ""
+        return try await sql.raw("""
+            SELECT "assetID", "spaceID", ordinal, sha256 FROM (
+                SELECT DISTINCT ON (pf.sha256, pf.ordinal) a.id AS "assetID", sa.space_id AS "spaceID",
+                       pf.ordinal::int AS ordinal, pf.similarity, pf.sha256
+                \(askedFaces(person: "\(bind: personID)", userID: userID, libraries: libraries))
+                ORDER BY pf.sha256, pf.ordinal, \(firstCopy)a.id
             ) faces
             ORDER BY similarity DESC NULLS LAST, sha256, ordinal
             """).all(decoding: SuggestedFace.self)
     }
 
+    /// Yes or no to one "Is this Emma?". With `family=1`, about a face in a
+    /// photo from any library the owner is in; the face, and every row the
+    /// answer writes, is the owner's own, by the file's SHA-256.
     @Sendable
     func answer(req: Request) async throws -> PersonSummary {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
+        let viewer = try await Self.requireViewer(req)
+        let userID = viewer.userID
         let personID = try await Self.requirePerson(req, userID: userID)
         let body = try req.content.decode(AnswerSuggestionRequest.self)
         struct Face: Decodable { let sha256: String; let box: [Float] }
@@ -729,7 +886,7 @@ struct PeopleController: RouteCollection {
             SELECT f.sha256, f.box
             FROM nas_faces f
             JOIN assets a ON a.sha256 = f.sha256
-            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
+            JOIN space_assets sa ON sa.asset_id = a.id AND \(Self.inLibraries(viewer.libraries))
             WHERE a.id = \(bind: body.assetID) AND f.user_id = \(bind: userID)
               AND f.ordinal = \(bind: body.ordinal)
             LIMIT 1
@@ -762,12 +919,38 @@ struct PeopleController: RouteCollection {
             }
         }
         await req.application.storage[PeopleClustererKey.self]?.touch(userID)
-        return try await summary(req, userID: userID, spaceID: spaceID, personID: personID)
+        return try await summary(req, viewer: viewer, personID: personID)
     }
 
     // MARK: - The people in one photo
 
-    /// The file behind an asset in the caller's own library. 404 otherwise.
+    /// Who's asking about one photo, and its file. The photo is in the
+    /// library in the path: the caller's own, as always, or, for an app that
+    /// asks (`family=1`), any other library they're in, a shared library or
+    /// a shared album, so a photo the family took can say who's in it. 404
+    /// otherwise, and unless the NAS finds people for the caller (it analyzes
+    /// for them, with People on).
+    ///
+    /// Open to every library they can see because nothing read or written is
+    /// anyone else's: every face, person and answer is the caller's own row,
+    /// keyed by the file's SHA-256, about bytes they can already open. Not
+    /// without the flag: an older app asks of the library its viewer opened
+    /// and was told no anywhere but the owner's own, and its "Who Is This?"
+    /// reads People from that same library, so a shared photo's faces would
+    /// show with no one to choose from.
+    private static func requirePhoto(_ req: Request) async throws -> (userID: UUID, sha256: String) {
+        let device = try req.auth.require(AuthenticatedDevice.self)
+        let spaceID = try req.parameters.require("spaceID", as: UUID.self)
+        let context = try await CurationController.context(userID: device.userID, spaceID: spaceID, on: req.sql)
+        if !context.showsPeople {
+            guard wantsFamily(req), !context.isPersonal, context.nas != "off", context.people
+            else { throw Abort(.notFound) }
+            try await SpaceAccess.requireMembership(spaceID: spaceID, userID: device.userID, on: req.sql)
+        }
+        return (device.userID, try await requireFile(req, spaceID: spaceID))
+    }
+
+    /// The file behind an asset in this library. 404 otherwise.
     private static func requireFile(_ req: Request, spaceID: UUID) async throws -> String {
         let assetID = try req.parameters.require("assetID", as: UUID.self)
         struct Row: Decodable { let sha256: String }
@@ -833,8 +1016,7 @@ struct PeopleController: RouteCollection {
 
     @Sendable
     func photoPeople(req: Request) async throws -> PhotoPeopleResponse {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
-        let sha256 = try await Self.requireFile(req, spaceID: spaceID)
+        let (userID, sha256) = try await Self.requirePhoto(req)
         return try await Self.photoPeople(userID: userID, sha256: sha256, on: req.sql)
     }
 
@@ -844,10 +1026,12 @@ struct PeopleController: RouteCollection {
     ///
     /// Kept for good, and learned from: the faces become part of who the
     /// person is to the NAS, and the one they left never takes them back.
+    /// The same for a photo in a shared library (see `requirePhoto`): only
+    /// the owner's own people and faces are written, so naming someone in
+    /// the family's photo names them for the owner alone.
     @Sendable
     func assignFace(req: Request) async throws -> PhotoPeopleResponse {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
-        let sha256 = try await Self.requireFile(req, spaceID: spaceID)
+        let (userID, sha256) = try await Self.requirePhoto(req)
         let ordinal = try req.parameters.require("ordinal", as: Int.self)
         let body = try req.content.decode(AssignFaceRequest.self)
 
@@ -942,29 +1126,28 @@ struct PeopleController: RouteCollection {
 
     // MARK: - Faces
 
+    /// The face that stands for someone: the same one the People row names
+    /// in `PersonSummary.face`, from the same libraries (`family=1`), so
+    /// someone found only in the family's photos has a circle too.
     @Sendable
     func personFace(req: Request) async throws -> Response {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
-        let personID = try await Self.requirePerson(req, userID: userID)
-        // The same face the People row names in `PersonSummary.face`.
-        guard let cover = try await Self.covers(of: [personID], userID: userID, spaceID: spaceID, on: req.sql)[personID]
+        let viewer = try await Self.requireViewer(req)
+        let personID = try await Self.requirePerson(req, userID: viewer.userID)
+        guard let cover = try await Self.covers(
+            of: [personID], userID: viewer.userID, libraries: viewer.libraries, on: req.sql
+        )[personID]
         else { throw Abort(.notFound) }
-        return try await FaceCrop.serve(req, userID: userID, sha256: cover.sha256, ordinal: cover.ordinal)
+        return try await FaceCrop.serve(req, userID: viewer.userID, sha256: cover.sha256, ordinal: cover.ordinal)
     }
 
+    /// One face in one photo, for "Is this Emma?" and a photo's people, from
+    /// any library `requirePhoto` lets the caller ask in. Cut from the
+    /// caller's own record of the face, by the file's SHA-256.
     @Sendable
     func assetFace(req: Request) async throws -> Response {
-        let (userID, spaceID) = try await Self.requireOwnLibrary(req)
-        let assetID = try req.parameters.require("assetID", as: UUID.self)
+        let (userID, sha256) = try await Self.requirePhoto(req)
         let ordinal = try req.parameters.require("ordinal", as: Int.self)
-        struct Row: Decodable { let sha256: String }
-        guard let row = try await req.sql.raw("""
-            SELECT a.sha256 FROM assets a
-            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID) AND sa.deleted_at IS NULL
-            WHERE a.id = \(bind: assetID)
-            """).first(decoding: Row.self)
-        else { throw Abort(.notFound) }
-        return try await FaceCrop.serve(req, userID: userID, sha256: row.sha256, ordinal: ordinal)
+        return try await FaceCrop.serve(req, userID: userID, sha256: sha256, ordinal: ordinal)
     }
 }
 

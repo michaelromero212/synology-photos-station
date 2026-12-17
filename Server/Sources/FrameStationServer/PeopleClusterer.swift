@@ -3,18 +3,27 @@ import Foundation
 import SQLKit
 import Vapor
 
-/// Groups the faces in each person's library into the people in it, and keeps
-/// "Is this Emma?" current. See NAS-ANALYSIS.md §6–7 and migration 0038.
+/// Groups the faces in each person's photos into the people in them, and
+/// keeps "Is this Emma?" current. See NAS-ANALYSIS.md §6–7 and migration 0038.
 ///
 /// SFace's numbers for two pictures of one person sit closer together than
-/// for two people. Each face is compared with each person's average face (the
-/// centroid), never with another library's:
+/// for two people. Each face is compared with the average face (the centroid)
+/// of each of the person's own people, never with anyone else's:
 /// - **Close** (cosine ≥ `join`) joins that person on its own. Strong matches
 ///   are named automatically once the person has a name.
 /// - **Near** (≥ `suggest`) to someone the person named becomes a question
 ///   for them.
 /// - **Neither** waits. Enough of those like each other (`newPersonFaces`
 ///   faces in `newPersonFiles` files) become a new, unnamed person.
+///
+/// **The family's photos.** The NAS reads every library a person is in, so
+/// their set of faces takes in the shared libraries and shared albums they
+/// belong to as well as their own (CURATED-ALBUMS.md §12). A face from a file
+/// that isn't in their own library only adds to someone they know: it may
+/// join a person they named (or said is them), by the average or a look, and
+/// may be asked about, but it never waits. So it never starts an unnamed
+/// person or joins one, and the strangers at a cousin's wedding never fill
+/// their People page.
 ///
 /// **Looks** (only with `looks` switched on, `FRAMESTATION_PEOPLE_LOOKS`).
 /// One average face blurs a person who looks different over the years: a
@@ -199,6 +208,10 @@ actor PeopleClusterer {
         /// The file, and the frame within it, as small numbers.
         let file: Int
         let frame: Int
+        /// From a file that isn't in the person's own library, only in a
+        /// shared library or shared album they're in. Joins only someone they
+        /// named; see `plan`.
+        var shared = false
         var key: String { "\(sha256)#\(ordinal)" }
     }
 
@@ -211,6 +224,9 @@ actor PeopleClusterer {
         /// Everyone so far, in a fixed order.
         var people: [UUID] = []
         var named: Set<UUID> = []
+        /// Whoever the person said is them, named or not. A face from a
+        /// shared file may join them as it may join anyone named.
+        var me: UUID?
         /// Faces that are someone's already, as indexes into `faces` and
         /// `people`.
         var members: [(face: Int, person: Int)] = []
@@ -299,9 +315,10 @@ actor PeopleClusterer {
         var library = try await loadFaces(userID)
         let byKey = Dictionary(uniqueKeysWithValues: library.faces.indices.map { (library.faces[$0].key, $0) })
 
-        struct PersonRow: Decodable { let id: UUID; let named: Bool; let hidden: Bool }
+        struct PersonRow: Decodable { let id: UUID; let named: Bool; let hidden: Bool; let me: Bool }
         let personRows = try await app.sql.raw("""
-            SELECT id, name IS NOT NULL AS named, hidden FROM people WHERE user_id = \(bind: userID)
+            SELECT id, name IS NOT NULL AS named, hidden, is_me AS me
+            FROM people WHERE user_id = \(bind: userID)
             """).all(decoding: PersonRow.self)
         let memberships = try await app.sql.raw("""
             SELECT sha256, ordinal::int AS ordinal, person_id AS "personID", state
@@ -312,6 +329,7 @@ actor PeopleClusterer {
         library.people = sorted.map(\.id)
         library.named = Set(sorted.filter(\.named).map(\.id))
         library.hidden = Set(sorted.filter(\.hidden).map(\.id))
+        library.me = sorted.first(where: \.me)?.id
         let personIndex = Dictionary(uniqueKeysWithValues: library.people.enumerated().map { ($1, $0) })
         var orphans: [Membership] = []
         for m in memberships {
@@ -667,13 +685,18 @@ actor PeopleClusterer {
 
             // Faces no one has yet, each to the closest person it's close
             // enough to: their average or, with looks on, whichever look is
-            // closer. The first of equals wins.
+            // closer. The first of equals wins. A face from a shared file
+            // only to someone the person named or said is them: everyone
+            // else in the family's photos is a stranger to them.
+            let takesShared = (0..<known).map { g in
+                centroids.named[g] || (library.me != nil && centroids.ids[g] == library.me)
+            }
             var waiting: [Int] = []
             for f in faces.indices where !placed[f] {
                 let needed = faces[f].pixels >= seedPixels ? join : joinSmall
                 let excluded = library.rejected[f] ?? []
                 var best: (g: Int, similarity: Float)?
-                for g in 0..<known {
+                for g in 0..<known where !faces[f].shared || takesShared[g] {
                     var s = centroids.similarity(g, to: vector(f))
                     if useLooks {
                         for l in looks.usable[g] { s = max(s, looks.centroids.similarity(l, to: vector(f))) }
@@ -688,7 +711,10 @@ actor PeopleClusterer {
                     centroids.add(f, to: best.g, faces: faces, vectors: vectors)
                     placed[f] = true
                     plan.newAuto.append((f, id, best.similarity))
-                } else if faces[f].pixels >= seedPixels {
+                } else if faces[f].pixels >= seedPixels && !faces[f].shared {
+                    // A shared face no one named took never waits, so it can't
+                    // start an unnamed person or join one. It can still be a
+                    // question about someone named, below.
                     waiting.append(f)
                 }
             }
@@ -876,6 +902,10 @@ actor PeopleClusterer {
         return library
     }
 
+    /// The person's faces, from every library the NAS reads for them, each
+    /// marked `shared` when its file isn't in their own library. Theirs means
+    /// a placement there that isn't purged: a photo in their Recently Deleted
+    /// is still theirs, as it is for the bytes and for retention.
     private func loadFaces(_ userID: UUID) async throws -> Library {
         struct Row: Decodable {
             let sha256: String
@@ -885,12 +915,25 @@ actor PeopleClusterer {
             let score: Float
             let pixels: Int
             let embedding: Data
+            let shared: Bool
         }
+        // Their own library's hashes once, matched by a join, rather than a
+        // probe per face: a person can have tens of thousands of faces.
         let rows = try await app.sql.raw("""
+            WITH own AS (
+                SELECT DISTINCT a.sha256
+                FROM space_members m
+                JOIN spaces s ON s.id = m.space_id AND s.kind = 'personal'
+                JOIN space_assets sa ON sa.space_id = s.id
+                                    AND (sa.deleted_at IS NULL OR sa.purged_at IS NULL)
+                JOIN assets a ON a.id = sa.asset_id
+                WHERE m.user_id = \(bind: userID)
+            )
             SELECT f.sha256, f.ordinal::int AS ordinal, f.frame::int AS frame, f.box, f.score,
-                   f.size_px::int AS pixels, f.embedding
+                   f.size_px::int AS pixels, f.embedding, (o.sha256 IS NULL) AS shared
             FROM nas_faces f
             JOIN nas_analysis n ON n.user_id = f.user_id AND n.sha256 = f.sha256
+            LEFT JOIN own o ON o.sha256 = f.sha256
             WHERE f.user_id = \(bind: userID) AND n.status = 'done' AND f.embedding IS NOT NULL
               AND f.score >= \(bind: Self.minScore) AND f.size_px >= \(bind: Self.minPixels)
             ORDER BY f.sha256, f.ordinal
@@ -914,7 +957,7 @@ actor PeopleClusterer {
             let frame = frames[frameKey] ?? frames.count
             frames[frameKey] = frame
             library.faces.append(Face(sha256: row.sha256, ordinal: row.ordinal, box: row.box,
-                                      pixels: row.pixels, file: file, frame: frame))
+                                      pixels: row.pixels, file: file, frame: frame, shared: row.shared))
         }
         return library
     }

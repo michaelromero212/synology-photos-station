@@ -38,8 +38,10 @@ final class AssetDetailModel {
     /// schedule — see `loadPreview`.
     private var hasLoadedPreview = false
     private var isLoadingPreview = false
-    /// Who the NAS found in it, for someone with People: their own library,
-    /// analyzed by the NAS. Nil otherwise, and then no People section.
+    /// Who the NAS found in it, for someone with People: in their own
+    /// library, or in a shared library or shared album they're in (a NAS from
+    /// before the family's photos says only for their own). Nil otherwise,
+    /// and then no People section.
     var photoPeople: PhotoPeopleResponse?
     private var hasLoadedPeople = false
 

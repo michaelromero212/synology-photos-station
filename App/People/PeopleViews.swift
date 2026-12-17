@@ -205,8 +205,10 @@ struct FaceCircle: View {
             else { return nil }
             return await loader.face(at: url, key: key, pixels: pixels)
         case .suggestion(let face):
+            // In the library its photo is in: a question about a face in
+            // the family's photos says which.
             guard let url = await client.assetFaceURL(
-                spaceID: spaceID, assetID: face.assetID, ordinal: face.ordinal, size: size
+                spaceID: face.spaceID ?? spaceID, assetID: face.assetID, ordinal: face.ordinal, size: size
             ) else { return nil }
             return await loader.face(at: url, key: key, persist: false, pixels: pixels)
         }
@@ -1495,6 +1497,12 @@ struct FaceIdentitySheet: View {
         .suggestion(PersonSuggestion(assetID: assetID, ordinal: face.ordinal))
     }
 
+    /// Where People is: the owner's own library, whichever library the photo
+    /// is in. A photo from a shared library or shared album says who's in it
+    /// there (`spaceID`), and its faces are cut there, but the people to
+    /// choose from, their circles and their names are the owner's.
+    private var peopleSpaceID: UUID { session.personalSpace?.id ?? spaceID }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -1545,7 +1553,7 @@ struct FaceIdentitySheet: View {
                             } label: {
                                 HStack(spacing: 12) {
                                     FaceCircle(
-                                        session: session, spaceID: spaceID,
+                                        session: session, spaceID: peopleSpaceID,
                                         source: .person(person), diameter: 34
                                     )
                                     Text(person.isMe ? "\(person.name ?? "") (You)" : person.name ?? "")
@@ -1589,7 +1597,7 @@ struct FaceIdentitySheet: View {
             }
             .task {
                 guard let client = session.client else { return }
-                everyone = (try? await client.people(spaceID: spaceID)) ?? []
+                everyone = (try? await client.people(spaceID: peopleSpaceID)) ?? []
             }
         }
         #if os(macOS)
@@ -1626,7 +1634,7 @@ struct FaceIdentitySheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            _ = try await client.namePerson(spaceID: spaceID, personID: personID, name: trimmed)
+            _ = try await client.namePerson(spaceID: peopleSpaceID, personID: personID, name: trimmed)
             onFinished(try await client.photoPeople(spaceID: spaceID, assetID: assetID))
         } catch {
             failure = "Couldn't save: \(error.localizedDescription)"

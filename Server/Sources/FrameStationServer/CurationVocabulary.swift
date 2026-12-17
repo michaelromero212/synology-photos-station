@@ -418,6 +418,28 @@ enum CurationVocabulary {
     /// nothing else can.
     static let anyGame = "sports"
 
+    /// The events the family's photos in a shared library can make an album
+    /// of on your page, about someone else's day: what people come together
+    /// for, and would want to see even if they missed it. "It could be a
+    /// celebration, or a wedding, or sporting event" (his word, 2026-12-16).
+    /// See `FamilyAlbums`.
+    static let familyEvents: Set<String> = [
+        "wedding", "graduation", "birthday", "concert", "parade",
+        "soccer", "baseball", "softball", "basketball", "football", "volleyball",
+        "hockey", "gymnastics", anyGame,
+    ]
+
+    /// Everyday outings. A day at the pool is worth an album of your own, and
+    /// nobody's page needs one of an aunt's: "Leave them out" (his word,
+    /// 2026-12-16). Never an album from the family's photos, only from yours.
+    /// Every event in `events` is in this list or `familyEvents`, so the next
+    /// one added there is decided on, not left out by default.
+    static let everydayOutings: Set<String> = [
+        "beach", "lake", "pool", "bowling", "hiking", "museum", "aquarium", "zoo",
+        "fishing", "golf", "tennis", "camping", "snow", "boating",
+        "ice_skating", "roller_skating", "go_karts", "climbing", "amusement_park",
+    ]
+
     /// What a day, or a trip, was.
     ///
     /// A wedding, a graduation or a birthday first, in that order, however

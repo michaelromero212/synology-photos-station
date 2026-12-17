@@ -387,4 +387,76 @@ final class CollectionsDecodingTests: XCTestCase {
             """)
         XCTAssertEqual(page.featured?.map(\.isFeaturedPhoto), [true, false, false])
     }
+
+    // MARK: The family's albums
+
+    private let library = "6F1C2B3A-1111-4222-8333-444455556666"
+
+    func testASharedRowReadsItsCardsAndTheirLibrary() throws {
+        let page = try decode("""
+            {"trips":[],"days":[],"revisits":[],"mediaTypes":[],
+             "shared":[{"spaceID":"\(library)","name":"Family Shared","cards":[
+                {"kind":"trip","key":"2026-07-18","title":"OBX Beach Week 2026","count":80,
+                 "coverAssetIDs":[],"isNamed":false,"recursAnnually":false,
+                 "spaceID":"\(library)"}]}]}
+            """)
+
+        XCTAssertEqual(page.shared?.count, 1)
+        XCTAssertEqual(page.shared?.first?.name, "Family Shared")
+        XCTAssertEqual(page.shared?.first?.spaceID, UUID(uuidString: library))
+        XCTAssertEqual(page.shared?.first?.cards.map(\.title), ["OBX Beach Week 2026"])
+        XCTAssertEqual(page.shared?.first?.cards.first?.spaceID, UUID(uuidString: library))
+        XCTAssertFalse(page.isEmpty)
+    }
+
+    func testAnUnreadableCardInASharedRowCostsOnlyThatCard() throws {
+        let page = try decode("""
+            {"trips":[],"days":[],"revisits":[],"mediaTypes":[],
+             "shared":[{"spaceID":"\(library)","name":"Family Shared","cards":[
+                {"kind":"someFutureKind","key":"x","title":"Concert","count":3,
+                 "coverAssetIDs":[],"isNamed":false,"recursAnnually":false},
+                {"kind":"day","key":"2026-05-02","title":"Graduation 2026","count":30,
+                 "coverAssetIDs":[],"isNamed":false,"recursAnnually":false,
+                 "spaceID":"\(library)"}]}]}
+            """)
+
+        XCTAssertEqual(page.shared?.first?.cards.map(\.title), ["Graduation 2026"])
+    }
+
+    func testAPageWithoutASharedFieldReadsNil() throws {
+        let page = try decode(#"{"trips":[],"days":[],"revisits":[],"mediaTypes":[]}"#)
+        XCTAssertNil(page.shared)
+        XCTAssertTrue(page.isEmpty)
+    }
+
+    func testACardKnowsItsLibraryOnlyWhenTheServerSaysSo() throws {
+        let page = try decode("""
+            {"trips":[
+                {"kind":"trip","key":"2026-07-18","title":"OBX Beach Week 2026","count":80,
+                 "coverAssetIDs":[],"isNamed":false,"recursAnnually":false,
+                 "spaceID":"\(library)"},
+                \(card("trip", "2025-07-18", "WDW Vacation 2025"))],
+             "days":[],"revisits":[],"mediaTypes":[]}
+            """)
+
+        XCTAssertEqual(page.trips.first?.spaceID, UUID(uuidString: library))
+        XCTAssertNil(page.trips.last?.spaceID)
+    }
+
+    /// The page is kept on disk between launches (`AlbumsSnapshotStore`), so
+    /// the family's row and each card's library must survive being written.
+    func testTheSharedRowSurvivesTheSnapshot() throws {
+        let page = try decode("""
+            {"trips":[],"days":[],"revisits":[],"mediaTypes":[],
+             "shared":[{"spaceID":"\(library)","name":"Family Shared","cards":[
+                {"kind":"trip","key":"2026-07-18","title":"OBX Beach Week 2026","count":80,
+                 "coverAssetIDs":[],"isNamed":false,"recursAnnually":false,
+                 "spaceID":"\(library)"}]}]}
+            """)
+        let kept = try FrameStationCoding.decoder.decode(
+            CollectionsResponse.self, from: FrameStationCoding.encoder.encode(page)
+        )
+        XCTAssertEqual(kept, page)
+        XCTAssertEqual(kept.shared?.first?.cards.first?.spaceID, UUID(uuidString: library))
+    }
 }

@@ -285,8 +285,10 @@ actor RetentionWorker {
         case deviceObservations
         /// What the NAS's analyzer saw (`nas_analysis`, whose faces and scene
         /// labels go with it), and the names given to those faces. It stays
-        /// while the person's own library holds the file, the only library
-        /// the NAS analyzes.
+        /// while any library the person is in holds the file, shared
+        /// libraries and shared albums included, since those are what the NAS
+        /// analyzes for them (`AnalysisWorker`): their family's vacation photos
+        /// in Family Shared are part of their albums and their people.
         case nasAnalysis
     }
 
@@ -350,25 +352,25 @@ actor RetentionWorker {
     ///
     /// Whether a row is held is worked out row by row, in the page's select
     /// list, so the plan is always a few index probes per row and never a scan
-    /// of every placement in the house. What's spliced in is constant SQL,
-    /// never input.
+    /// of every placement in the house. Both kinds are held the same way: by a
+    /// placement of the same bytes, not purged, in any library the person is
+    /// a member of. Leaving a library ends membership there (its row in
+    /// `space_members` goes), so what it alone held goes on the next pass.
+    /// What's spliced in is constant SQL, never input.
     private static func page(
         of what: Forgotten, after user: UUID, _ hash: String, limit: Int
     ) -> SQLQueryString {
         let table: String
-        let scope: String
         let along: String
         switch what {
         case .deviceObservations:
             table = "media_observations"
-            scope = ""
             along = ""
         case .nasAnalysis:
             // Its faces and scene labels go with the row, by cascade. The names
             // given to those faces are kept by file and place rather than by
             // face row, so that a name outlives a model upgrade, and go here.
             table = "nas_analysis"
-            scope = "JOIN spaces s ON s.id = sa.space_id AND s.kind = 'personal'"
             along = """
                 , names AS (
                     DELETE FROM person_faces pf
@@ -383,7 +385,6 @@ actor RetentionWorker {
                        EXISTS (
                            SELECT 1 FROM assets a
                            JOIN space_assets sa ON sa.asset_id = a.id
-                           \(unsafeRaw: scope)
                            JOIN space_members m
                              ON m.space_id = sa.space_id AND m.user_id = o.user_id
                            WHERE a.sha256 = o.sha256

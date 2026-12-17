@@ -177,10 +177,16 @@ checked by hash.
 - **`users.nas_analysis`:** `off`, `shadow` or `on`, off by default.
   - `shadow` analyzes and stores, and changes nothing anyone sees.
   - `on` is for when results start feeding the Albums page.
-- **The server is the only writer.** It hands the analyzer one file at a time:
-  new uploads first, then the library from newest to oldest. A file waits until
-  its thumbnails are made, and the video half of a Live Photo is skipped like
-  everywhere else. A file that fails is tried three times, six hours apart.
+- **The server is the only writer.** It hands the analyzer one file at a time,
+  from every library the person is in: their own first, then the shared
+  libraries and shared albums, newest first. A file another member has already
+  analyzed at the same analyzer version and models is copied, not read again.
+  The scene is copied as is, and each face template is opened in memory and
+  sealed again under the new person's key. Only where the copy lacks templates
+  the person needs (the other member has People off) is the file read again.
+  A file waits until its thumbnails are made, and the video half of a Live
+  Photo is skipped like everywhere else. A file that fails is tried three
+  times, six hours apart.
   A file the analyzer stops on three times in a row is set aside
   (`analyzer-stopped`), so a crash can't hold up the rest of the library.
 - **Keyed by the file's hash**, which the server reads from the asset row. The
@@ -192,23 +198,27 @@ The rules:
 
 1. **It never leaves the NAS.** No endpoint returns a face embedding, now or
    later. Apps receive names, counts, which photos, and pictures of faces
-   cropped from the person's own photos, and only for the person's own
-   library.
+   cropped from photos the person can see: their own library, or a shared
+   library or shared album they're in.
 2. **Sealed at rest.** Every embedding is encrypted with AES-GCM under a key in
    `secrets/` (root-only, like the push key) and bound to its own row. A
    database dump, or a copy of `pgdata`, doesn't carry usable face templates.
    Losing the key loses nothing that can't be recomputed: the analyzer runs
    again.
-3. **Per person, per library.** Faces from a person's library are compared only
-   within that library. Nothing compares faces across two people's libraries,
-   and nothing answers "who is this?" about an image from outside the NAS.
+3. **Per person.** A person's faces come from every library they're in, and
+   are compared only with their own people. Faces from the family's photos only
+   join people they named (or marked "This is me"); they never start a person.
+   Nothing compares two people's faces, and nothing answers "who is this?"
+   about an image from outside the NAS.
 4. **Never logged.** Logs carry counts, timings and a hash prefix: never a box,
    a landmark, an embedding, a name or a path.
 5. **Gone when the person says so.** "Delete AI data" deletes it along with the
    device labels, and so does deleting the account. A photo deleted for good
    takes its faces, and the names given to them, with it within the hour,
-   whether or not the analyzer is running. Turning curation off stops
-   analysis.
+   whether or not the analyzer is running. Retention follows every library the
+   person belongs to: a file's analysis stays while any of them holds it, and
+   goes when the file is deleted for good or the person leaves the shared
+   library. Turning curation off stops analysis.
 6. **Names, in the People phase, belong to the person who gave them.** One
    person's "Mom" is someone else's "Grandma".
    - A name attaches to a face in a photo (the file and the box), not to the
@@ -225,6 +235,13 @@ The rules:
      Nothing analyzed while it's off keeps a template.
    - **People on** again has the NAS read the library for faces once more,
      newest first.
+   - **Family photos, scanned for everyone (decided 2026-12-16).** A family
+     member's photos in a shared library are scanned for faces for every other
+     member in it, even when the person who shared them has People off. People
+     off covers your own People page and the faces in your own library. The
+     app's People setting says: "Turn off People and your NAS stops recognizing
+     faces for you. Faces in photos you add to a shared library can still be
+     recognized for the others in it."
 
 **What this raises.** The `/volume1/docker` share gives Everyone read access
 (found 2026-10-23). `pgdata`, `.env` and `secrets/` are private, but database
@@ -241,8 +258,9 @@ faces are used for anything.
   `secrets/`. Once the share is fixed, they can't read dumps either.
 - **The server itself, compromised:** it already holds every photograph.
   Sealing protects copies of the data, not the running server.
-- **Someone using the app:** no endpoint exposes faces. People endpoints, when
-  they come, are scoped to the caller's own library.
+- **Someone using the app:** no endpoint exposes faces. People endpoints act
+  only on the caller's own people and faces, for photos in libraries they
+  belong to.
 
 ## 7. Rollout
 
@@ -295,7 +313,7 @@ faces are used for anything.
      analyzer whose scene vectors are solved to match one concept each.
      Scaling a concept's own vector instead would match dozens of others,
      because the 224 share a median cosine of 0.84.
-3. **People (built).** Faces grouped per library, named by the person, and an
+3. **People (built).** Faces grouped per person, named by the person, and an
    occasional "Is this Emma?" (shipped 2026-11-05, build 21). Then, from
    2026-11-09:
    - **Who they are.** A relationship per person, in the word the owner picks:
@@ -426,7 +444,11 @@ faces are used for anything.
      NAS nor a device keeps serving the old ones.
    - **The People switch** (§6, rule 7), in Curated Albums settings.
    - **Grouping.** `PeopleClusterer` compares each face with each person's
-     average face (cosine on SFace's numbers), within one library only.
+     average face (cosine on SFace's numbers), among one person's own faces
+     and people only. Since 2026-12-16 those faces include the family's
+     photos in the shared libraries and shared albums they're in; a face from
+     one of those joins only someone they named or marked "This is me", never
+     waits, and so never starts a person (§6, rule 3).
      - At 0.50 or closer, a face joins that person (0.56 for a face under
        40 px, which is blurrier).
      - At 0.40 to someone named, it becomes a question for them, at most 60
@@ -546,8 +568,8 @@ faces are used for anything.
        through a library, and within a minute of anything the person
        decides.
      - `analysis time-grouping <faces>` times it on the NAS itself (§8).
-   - **Endpoints.** All are for the caller's own personal library, with a 404
-     for anyone else's:
+   - **Endpoints.** They answer for any library the caller belongs to, reading
+     only the caller's own people and faces there, with a 404 otherwise:
      - `GET people`;
      - `PUT people/:id` names someone;
      - `POST people/:id/merge`;
@@ -682,8 +704,9 @@ faces are used for anything.
    or logged. See ARCHITECTURE.md, "Every album has a reason".
 4. **Can face information leave?** No endpoint returns a face's numbers,
    they're sealed at rest, and they're never logged. The person's own devices
-   get pictures of faces cropped from their own photos, which those devices
-   could already see whole, and the names they gave.
+   get pictures of faces cropped from photos they can see (their own, or in a
+   shared library or shared album they're in), which those devices could
+   already see whole, and the names they gave.
 5. **Can GPS leave?** The analyzer never reads location. Nothing changes for
    GPS.
 6. **Can embeddings leave?** No endpoint returns one.
@@ -702,14 +725,15 @@ faces are used for anything.
 13. **Are temporary files handled safely?** None are written. The root
     filesystem is read-only, with a small tmpfs.
 14. **Can people disable it?** Yes. The People switch forgets everyone and
-    keeps no face template; the curation switch stops analysis; and there's
-    `analysis remove`.
+    keeps no face template for that person; the curation switch stops
+    analysis; and there's `analysis remove`. Photos someone adds to a shared
+    library can still be recognized for the others in it (§6, rule 7).
 15. **Can people delete it?** Yes: "Delete AI data", account deletion, and
     `RetentionWorker`'s hourly pass after a permanent delete, which runs
     whether or not the analyzer does. The pass takes the NAS's analysis, its
-    faces and the names given to them once the file leaves the person's own
-    library, and what their phones saw once no library they're in still
-    holds it.
+    faces and the names given to them once no library the person belongs to
+    still holds the file, and what their phones saw once no library they're in
+    still holds it.
 16. **Are user overrides preserved?** Shadow mode changes nothing. Later,
     names and edits always win.
 17. **Are logs privacy-safe?** Yes: counts, timings and hash prefixes only.
@@ -717,4 +741,4 @@ faces are used for anything.
     to commits from the model authors' or Hugging Face's own repositories, and
     the SHA-256 is checked at build and at every start.
 19. **Can one person's AI data leak to another?** No. Rows are keyed by person,
-    and faces are never compared across libraries.
+    and nothing compares one person's faces with another's.

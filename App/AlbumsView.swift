@@ -730,6 +730,7 @@ struct AlbumsView: View {
                     shared(store, layout: layout)
                     if let space, let collections, let found {
                         trips(found, space: space, layout: layout)
+                        sharedAlbums(found, space: space, layout: layout)
                         occasions(found, space: space, layout: layout)
                         traditions(found, space: space, layout: layout)
                         mediaTypes(found, space: space, layout: layout)
@@ -1028,6 +1029,29 @@ struct AlbumsView: View {
         )
     }
 
+    /// What the family's photos made that you weren't at, one row for each
+    /// shared library, right after Trips and drawn like it: "From Family
+    /// Shared". A trip, a wedding, a game. Each card opens in the library it
+    /// was found in (`CollectionDetailView`).
+    ///
+    /// A library with nothing to show has no row at all, and a server that
+    /// predates it sends none: no empty card either way.
+    @ViewBuilder
+    private func sharedAlbums(
+        _ found: CollectionsResponse, space: SpaceDTO, layout: CollectionsLayout
+    ) -> some View {
+        ForEach((found.shared ?? []).filter { !$0.cards.isEmpty }) { row in
+            let libraryID = row.spaceID
+            curated(
+                "shared.\(libraryID)", "From \(row.name)",
+                rows: oneRow(row.cards, layout),
+                all: row.cards,
+                seeAll: { $0.shared?.first { $0.spaceID == libraryID }?.cards },
+                space: space, layout: layout, empty: nil
+            )
+        }
+    }
+
     /// What happened once. The years of what comes around every year are
     /// under Over the Years, and showing Christmas 2023 here too was the same
     /// photos twice on one page.
@@ -1059,8 +1083,8 @@ struct AlbumsView: View {
     /// with the title leading to every one of them.
     private func curated(
         _ key: String, _ title: String, rows: [CollectionSummary], all: [CollectionSummary]?,
-        seeAll: KeyPath<CollectionsResponse, [CollectionSummary]?>, space: SpaceDTO,
-        layout: CollectionsLayout, empty: CollectionsEmptyCard
+        seeAll: @escaping (CollectionsResponse) -> [CollectionSummary]?, space: SpaceDTO,
+        layout: CollectionsLayout, empty: CollectionsEmptyCard?
     ) -> some View {
         // Whenever there's anything in the list, not only when it holds more
         // than the row: like every other section's, the title opens the
@@ -1079,8 +1103,10 @@ struct AlbumsView: View {
         let side = layout.side(.medium)
         return section(key, title, destination: destination, layout: layout) {
             if rows.isEmpty {
-                empty
-                    .padding(.horizontal, layout.margin)
+                if let empty {
+                    empty
+                        .padding(.horizontal, layout.margin)
+                }
             } else {
                 cardRow(layout, .medium) {
                     ForEach(rows) { row in

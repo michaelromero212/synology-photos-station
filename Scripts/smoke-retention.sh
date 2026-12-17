@@ -8,9 +8,10 @@
 # that restoring takes it back out, and that the sweeper's own query picks it
 # up once it is old enough — against the real schema rather than a
 # hand-written one. And that what a person's phone saw in a photo goes once
-# no library they're in holds it, and what the NAS's analyzer saw, faces and
-# the names given them included, once their own library doesn't: by the pass
-# the server makes as it starts and hourly after, with no analyzer set up.
+# no library they're in holds it, and so does what the NAS's analyzer saw,
+# faces and the names given them included, since the NAS reads the shared
+# libraries they're in as well as their own: by the pass the server makes as
+# it starts and hourly after, with no analyzer set up.
 # And that the same pass clears away an upload nobody has added to in two
 # weeks, and a staging folder no upload owns, while one paused for days keeps
 # what it sent, and the phone's next probe starts the cleared one over.
@@ -243,7 +244,7 @@ check "and the neighbor's phone's, of their copy" "1" "$(observe "$SPN" "$OTHER"
 # And what the NAS saw, as if it had analyzed them. This server has no
 # analyzer, so the pass below has to forget it without one.
 q "insert into people (user_id, name) values ('$UM', 'Mom'), ('$UN', 'Grandpa');" >/dev/null
-for x in "$F_KEEP" "$F_HELD" "$F_GONE" "$F_SHARED"; do nas "$UM" "$x"; done
+for x in "$F_KEEP" "$F_HELD" "$F_GONE" "$F_SHARED" "$F_THEIRS"; do nas "$UM" "$x"; done
 nas "$UN" "$F_GONE"
 check "the NAS's analyses are stored, with faces and names" "1|1|1|1" "$(nasleft "$UM" "$F_GONE")"
 lacks "and no analyzer is set up" "expecting the analyzer" "$(cat "$ROOT/server.log")"
@@ -267,13 +268,14 @@ check "kept while his family library holds the photo" "1" "$(seen "$UM" "$F_SHAR
 check "and while a library he's in holds the same bytes" "1" "$(seen "$UM" "$F_THEIRS")"
 check "a photo nobody deleted keeps it" "1" "$(seen "$UM" "$F_KEEP")"
 check "the NAS's analysis goes too, faces, names and all" "0|0|0|0" "$(nasleft "$UM" "$F_GONE")"
-check "out of his own library, it goes, the family library notwithstanding" "0|0|0|0" \
+check "out of his own library, the NAS's is kept while his family library holds it" "1|1|1|1" \
   "$(nasleft "$UM" "$F_SHARED")"
+check "and while the neighbor's library he's in holds it" "1|1|1|1" "$(nasleft "$UM" "$F_THEIRS")"
 check "in Recently Deleted, the NAS's is kept too" "1|1|1|1" "$(nasleft "$UM" "$F_HELD")"
 check "and for the photo nobody deleted" "1|1|1|1" "$(nasleft "$UM" "$F_KEEP")"
 check "the neighbor's copy keeps the NAS's analysis of it" "1|1|1|1" "$(nasleft "$UN" "$F_GONE")"
 check "the names given stay with their person" "2" "$(q "select count(*) from people where name is not null;")"
-has "the log says how many went" "retention: removed 2 device observations and 2 NAS analyses" \
+has "the log says how many went" "retention: removed 2 device observations and 1 NAS analyses" \
   "$(grep 'retention:' "$ROOT/server.log")"
 
 remove "$FAM" "$A" "$FAMID"; purge "$FAM" "$A" "$FAMID"
@@ -282,7 +284,9 @@ check "he leaves the neighbor's library" "204" \
 
 pass 2
 check "deleted for good from his last library, it goes" "0" "$(seen "$UM" "$F_SHARED")"
+check "and so does the NAS's, faces, names and all" "0|0|0|0" "$(nasleft "$UM" "$F_SHARED")"
 check "once he's left the library that held it, it goes" "0" "$(seen "$UM" "$F_THEIRS")"
+check "and so does the NAS's" "0|0|0|0" "$(nasleft "$UM" "$F_THEIRS")"
 check "Recently Deleted still keeps it" "1" "$(seen "$UM" "$F_HELD")"
 check "and the photo nobody deleted" "1" "$(seen "$UM" "$F_KEEP")"
 curl -s -o /dev/null -X POST "$API/v1/spaces/$SP/collections/deleted/restore" -H "$A" \

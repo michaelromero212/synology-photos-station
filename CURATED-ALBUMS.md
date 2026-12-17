@@ -497,3 +497,127 @@ images, and those stay out of the repo and out of CI (spec §53, Q8).
    back, and add the results to §4.
 3. **Phase 1.** Ship lenient `CollectionKind` decoding on its own. It changes
    nothing anyone can see, and it has to reach every device first.
+
+---
+
+## 12. The family's photos in your albums (planned 2026-12-16)
+
+**The problem, in his words:** when the family goes on vacation and everyone
+adds photos and videos to Family Shared, "the curated albums will only consist
+of the media that I took during the vacation and not the media that my whole
+family took." Since v1 (Q1, "personal libraries only"), the Albums page, every
+query behind it, the phone's analysis and the NAS's faces have read the
+caller's personal library and nothing else.
+
+**What Apple does.** An iCloud Shared Photo Library feeds every member's
+Memories, Featured Photos and widget, with no difference between a trip you
+were on and one you weren't. Face names stay with whoever gave them. Shared
+Albums (the older feature) stay out. We go further on one point: knowing
+which albums were yours.
+
+### 12.1 His decisions (2026-12-16)
+
+- **Scan the family's photos for faces, for everyone who can see them,** even
+  when the person who shared them has People off ("Yes, scan them"). Per
+  viewer, as Apple's devices do. People off now covers your own library; what
+  you share can still be recognized by the others in it, and the People
+  setting says so.
+- **A "From Family Shared" row, right after Trips** ("Yes, add that row"),
+  named for the library, for albums you weren't at. Not just trips: "it could
+  be a celebration, or a wedding, or sporting event." Everyday outings stay out
+  ("Leave them out").
+- **"Yes, start"** to the rest: your albums are found from your photos, or
+  from your face in the family's; each is filled from every library and shared
+  album you're in; a family trip is judged from its photographer's home; faces
+  in shared photos only add to people you named; each shared file is analyzed
+  once for the household; the NAS, not the phone, reads the family's photos.
+- **A trip you were all on stays everyone's own album** ("Each keeps their
+  own"). Your card keeps your name for it and your covers and takes in the
+  family's photos; each of them has their own card of the same trip, filled
+  the same way. It never becomes one shared album, and a name one person gives
+  it doesn't rename anyone else's. Its days are still the ones your photos are
+  on.
+
+### 12.2 Design
+
+**A. The NAS reads the family's photos.** `AnalysisWorker` takes files from
+every library a person belongs to (personal, shared libraries, shared albums),
+for each person enrolled with curation on, their own library first. A file
+another member already has analyzed at the current analyzer version is copied,
+not read again: its scene, and its faces resealed under the new person's key
+binding. The analyzer is deterministic, so a copy is the same answer. Only
+where the copy lacks face templates the person needs (the other member has
+People off) is the file read again. `RetentionWorker` keeps the analysis while
+any library the person belongs to holds the file.
+
+**B. Faces in shared photos only add to people you named.** A face from a file
+that isn't in your own library can join a person you named, and can be asked
+about ("Is this Emma?"), but never waits to start a new person or joins an
+unnamed one, so strangers in the family's photos never fill your People page.
+
+**C. Your albums, filled.** Albums are still found from your own library,
+exactly as today. Then each takes in the photos from your other libraries (the
+shared libraries and shared albums you're in) that are near its own: on the
+same day, within 50 km of the trip's photos away from home, or within a
+kilometer of an occasion's photos (and, for an event, within 90 minutes of its
+stretch). A photo with no location joins nothing. The same file shows once,
+your own copy first (a shared copy keeps the file's SHA-256). Nothing is
+copied. Counts and the album's contents include them; covers and highlights
+still come from your own photos. Leaving a library takes its photos out.
+
+**D. Albums found in the family's photos.** For each shared library, the page
+also finds its trips and occasions, as the person's own page would, with three
+differences:
+- each photo is judged away or not from its photographer's home (where most of
+  their own library is), not the library's, so someone living in another state
+  doesn't turn ordinary weekends into trips;
+- only albums worth having about someone else's life: trips, weddings,
+  graduations, birthday parties, games and meets, concerts, parades, and a
+  holiday that looks like itself (evidence required, never the date alone);
+  never an everyday outing such as a pool day, bowling or a hike;
+- what's in the photos is the NAS's reading, for the viewer.
+
+Each such album is then one of three things:
+- **you have an album there already** (its days overlap one of your trips, or
+  your occasion that day): it's left out, and yours is filled with its photos;
+- **you were there** (a photo of yours on the same day near its photos, or
+  your "This is me" face in them): it joins your Trips or Holidays & Occasions,
+  filled with your photos, and any occasion of yours inside its days goes with
+  it;
+- **you weren't**: it goes in "From Family Shared".
+
+These albums are worked out on each visit and never saved, so a family
+member's deletion or a new rule changes them without any retiring.
+
+**E. People pages see the family's photos too.** A person's page, count and
+questions read every library you're in, so your kids show up in the photos
+their grandparents took. Their circles still come from your own photos.
+
+### 12.3 Compatibility and safety
+
+- **Older apps see nothing new.** The page, album and People requests carry
+  `family=1` from new apps. Without it the NAS answers exactly as before: an
+  older app's viewer acts on the library it opened, and a photo from another
+  library in its grid would be acted on in the wrong one.
+- **New fields are optional:** `CollectionSummary.spaceID` (where a card's
+  photos were found, when that isn't the library asked about) and
+  `CollectionsResponse.shared` (the From Family Shared rows).
+- **Membership is checked on every request,** as everywhere else: a library you
+  left adds nothing, and a placement deleted there leaves at once.
+- **Face data stays per person.** Templates are sealed per person and file, a
+  copy is opened and resealed in memory, nothing biometric is logged, and
+  faces are compared only within one person's own set, which now includes the
+  files they can see in shared libraries. NAS-ANALYSIS.md §6 says so.
+
+### 12.4 Status
+
+| Part | State |
+|---|---|
+| Plan | This section. |
+| A. NAS reads shared files, once per file | Built. `AnalysisWorker` reads every library a person is in, copies another member's analysis of the same bytes (templates resealed in memory), and `RetentionWorker` keeps it while any of their libraries holds the file. smoke-analysis 66/0, smoke-retention 66/0. |
+| B. Shared faces only join named people | Built. `PeopleClusterer`: a face from a file outside your own library joins only someone you named or marked "This is me", and never waits to start a person. smoke-people 133/0. |
+| C. Your albums filled | Built. With `family=1`, each trip and occasion takes in the photos from your other libraries taken the same day and nearby (within 50 km of a trip's away photos; within 1 km of an occasion's, and within 90 minutes on an event day). Each file shows once, your copy first; nothing is copied. |
+| D. Albums found in the family's photos, and the row | Built. The "From Family Shared" row, right after Trips, built on each visit and never saved: albums in a shared library you weren't at, judged from each photographer's home, everyday outings left out. The server caches per viewer and library, invalidated by the change log, NAS observations, and reports and blocks. |
+| E. People pages across libraries | Built. With `family=1`, a person's count and page cover every library they're in, each file once. Naming, "Who's in this photo" and face pictures work in any library they belong to, on their own people and faces only. Without `family=1`, People is unchanged. |
+| App: the row, mixed-library albums, People wording | Built. iOS, macOS and tvOS build; kit tests pass. Asks for the family's photos (`family=1`) on your own page and on cards found in the family's photos, not on a shared library's own albums. Not yet seen on screen: the simulator check (2026-12-17) read the new server's answers as the app asks for them. |
+| Tests: `smoke-family-curation.sh` (port 8114), analysis, people | Built. smoke-family-curation 151/0 (fill, occasions, the From row, away photos only, split by place, you were there, leaving, People, older apps, a shared library's own page); smoke-analysis, smoke-people, smoke-retention, smoke-curation, kept-albums, traditions, items, m1a and m2 all pass. |

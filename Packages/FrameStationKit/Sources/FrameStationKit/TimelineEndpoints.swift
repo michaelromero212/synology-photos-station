@@ -122,7 +122,7 @@ extension FrameStationClient {
     /// person is having, and a NAS in another timezone — or simply a request
     /// made at one in the morning — would otherwise answer for the wrong one.
     public func collections(spaceID: UUID, on date: Date = Date()) async throws -> CollectionsResponse {
-        try await get("v1/spaces/\(spaceID)/collections?date=\(Self.dayStamp(date))")
+        try await get("v1/spaces/\(spaceID)/collections?date=\(Self.dayStamp(date))&family=1")
     }
 
     /// The photos inside one collection, opened with the key its card carried.
@@ -132,11 +132,18 @@ extension FrameStationClient {
     /// everything when the server can't choose: the collection isn't analyzed
     /// enough, it's small, or the server predates highlights.
     ///
+    /// With `family`, the family's photos too (`family=1`): an album on your
+    /// own page, or one found in the family's photos, takes in the photos
+    /// from the other libraries you're in, each carrying its own `spaceID`.
+    /// Leave it off for a shared library's own page, whose albums are that
+    /// library's alone, as its counts are. A server that predates it ignores
+    /// the parameter.
+    ///
     /// A person's photos come a page at a time, newest first: `nextOffset`
     /// is where the next page starts, passed back as `offset`.
     public func collectionItems(
         spaceID: UUID, kind: CollectionKind, key: String, on date: Date = Date(),
-        highlights: Int? = nil, offset: Int? = nil
+        highlights: Int? = nil, offset: Int? = nil, family: Bool = true
     ) async throws -> SearchResults {
         let encodedKey = key.addingPercentEncoding(
             withAllowedCharacters: .urlQueryValue
@@ -146,6 +153,7 @@ extension FrameStationClient {
             + "?kind=\(kind.rawValue)&key=\(encodedKey)&date=\(Self.dayStamp(date))"
             + (highlights.map { "&highlights=\($0)" } ?? "")
             + (offset.map { "&offset=\($0)" } ?? "")
+            + (family ? "&family=1" : "")
         )
     }
 

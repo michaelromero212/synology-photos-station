@@ -4,10 +4,14 @@
 #
 # What it checks:
 #  - only an enrolled person's library is read;
+#  - a family library is read for everyone in it, each file once: a second
+#    person's analysis is copied, faces sealed afresh for them, and read
+#    again only where the copy lacks the templates they need;
 #  - faces are sealed, and nothing reaches any endpoint;
 #  - the same file gives the same answer twice;
 #  - turning curation off, deleting AI data, removing a person, deleting a
-#    photo for good and deleting an account all take it away;
+#    photo for good, leaving a family library and deleting an account all
+#    take it away;
 #  - an analyzer that's gone, or one that lies, never breaks the server.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-analysis.sh
@@ -78,8 +82,9 @@ newuser(){ local c; c=$(cli invite | grep "Invite code:" | awk '{print $3}')
     | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["token"],d["personalSpace"]["id"],d["user"]["id"])'; }
 read -r T1 P1 U1 <<< "$(newuser Owner)"
 read -r T2 P2 U2 <<< "$(newuser Neighbor)"
-A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"
-[ -n "$P1" ] && [ -n "$P2" ] || { echo "setup failed: no space"; tail -20 "$ROOT/server.log"; exit 1; }
+read -r T3 P3 U3 <<< "$(newuser Grandma)"
+A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"; A3="Authorization: Bearer $T3"
+[ -n "$P1" ] && [ -n "$P2" ] && [ -n "$P3" ] || { echo "setup failed: no space"; tail -20 "$ROOT/server.log"; exit 1; }
 
 # upload <file> <space> <auth> <photo|video> <mime> <capturedAt> → asset id
 upload(){
@@ -190,9 +195,12 @@ stop_analyzer
 cat > "$ROOT/fake.py" <<'PY'
 # A stand-in analyzer. "lie": a scene vector of NaNs. "faces": a valid answer
 # with two made-up faces, so storing and sealing is tested without anyone's.
-# "crash": healthy, then dies on every file, as a decoder crash would.
-import http.server, json, os, socketserver, sys, base64, struct, random
+# "crash": healthy, then dies on every file, as a decoder crash would. Each
+# file it's asked about is noted by its SHA-256 in the file named third, so
+# the test can count how often a file was read.
+import http.server, json, os, socketserver, sys, base64, struct, random, hashlib
 mode = sys.argv[2]
+asked = sys.argv[3] if len(sys.argv) > 3 else None
 def vec(n, value=None):
     rng = random.Random(n)
     return base64.b64encode(struct.pack("<%df" % n, *([value] * n if value is not None else [rng.uniform(-1, 1) for _ in range(n)]))).decode()
@@ -208,9 +216,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.reply({"status": "ok", "protocol": 1, "analyzer": 1, "models": {"scene": "fake@0"}, "threads": 1})
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if mode == "crash":
             os._exit(1)
+        if asked:
+            with open(request["path"], "rb") as f, open(asked, "a") as log:
+                log.write(hashlib.sha256(f.read()).hexdigest() + "\n")
         frame = {"ms": None, "width": 1280, "height": 960, "faces": []}
         if mode == "lie":
             frame["scene"] = vec(768, float("nan"))
@@ -219,7 +230,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.reply({"protocol": 1, "analyzer": 1, "models": {"scene": "fake@0"}, "timings": {"totalMS": 1}, "frames": [frame]})
 socketserver.UnixStreamServer(sys.argv[1], H).serve_forever()
 PY
-fake(){ stop_analyzer; rm -f "$SOCK"; python3 "$ROOT/fake.py" "$SOCK" "$1" >> "$ROOT/analyzer.log" 2>&1 & ANALYZER=$!; until_true 20 '[ -S "$SOCK" ]'; }
+fake(){ stop_analyzer; rm -f "$SOCK"; python3 "$ROOT/fake.py" "$SOCK" "$1" "$ROOT/asked.log" >> "$ROOT/analyzer.log" 2>&1 & ANALYZER=$!; until_true 20 '[ -S "$SOCK" ]'; }
 fake lie
 cp "${PHOTOS[25]}" "$ROOT/files/lie.${PHOTOS[25]##*.}"
 LIE=$(upload "$ROOT/files/lie.${PHOTOS[25]##*.}" "$P1" "$A1" photo "$(mime_of "${PHOTOS[25]}")" "2025-11-02T12:00:00Z")
@@ -242,6 +253,81 @@ check "box, landmarks, score and size kept" "{0.1,0.2,0.1,0.15}:10:0.93:120:" \
 has "the stored faces open with the server's key" "Owner: 2 of 2 faces open" "$(cli analysis verify Owner)"
 q "UPDATE nas_faces SET embedding = (SELECT embedding FROM nas_faces WHERE sha256 = '$FACED_SHA' AND ordinal = 0) WHERE sha256 = '$FACED_SHA' AND ordinal = 1" >/dev/null
 has "a sealed face moved to another row won't open" "Owner: 1 of 2 faces open" "$(cli analysis verify Owner)"
+
+echo "The family's photos, read once"
+# Grandma's family library, which the owner is in, and both of them enrolled.
+# What either adds there is read for both, but the analyzer reads it once.
+FAM=$(curl -s -X POST "$API/v1/spaces" -H "$A3" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Family\",\"memberIDs\":[\"$U1\"]}" | jq '["id"]')
+[ -n "$FAM" ] || { echo "setup failed: no family library"; tail -20 "$ROOT/server.log"; exit 1; }
+has "enrolling Grandma" "Grandma: analyzed by the NAS in shadow mode" "$(cli analysis enroll Grandma)"
+# noise <name> → a new JPEG, its bytes unlike any other's. The stand-in
+# analyzer doesn't look, so no one's photo is needed.
+noise(){ local f="$ROOT/files/$1.jpg"
+  vips gaussnoise "$ROOT/files/n.v" 400 300 >/dev/null 2>&1; vips copy "$ROOT/files/n.v" "$f" >/dev/null 2>&1
+  echo "$f"; }
+sha_of(){ shasum -a 256 "$1" | awk '{print $1}'; }
+# asked <sha> → how many times the analyzer was asked to read that file
+asked(){ local n; n=$(grep -cx "$1" "$ROOT/asked.log" 2>/dev/null); echo "${n:-0}"; }
+# rows <user> <sha> → how many analyses that person has of the file
+rows(){ q "SELECT count(*) FROM nas_analysis WHERE user_id = '$1' AND sha256 = '$2' AND status = 'done'"; }
+# kept <user> <sha> → faces:templates that person has for the file
+kept(){ q "SELECT count(*) || ':' || count(embedding) FROM nas_faces WHERE user_id = '$1' AND sha256 = '$2'"; }
+
+F1=$(noise fam1); S1=$(sha_of "$F1")
+FAM1=$(upload "$F1" "$FAM" "$A3" photo image/jpeg "2025-07-04T12:00:00Z")
+until_true 90 '[ "$(rows "$U1" "$S1")$(rows "$U3" "$S1")" = "11" ]'
+check "a photo she adds to the family library is analyzed for both of them" "1:1" "$(rows "$U1" "$S1"):$(rows "$U3" "$S1")"
+check "and the analyzer read it once" "1" "$(asked "$S1")"
+check "the same scene and the same faces for each" "1:2:4" \
+  "$(q "SELECT (SELECT count(DISTINCT md5(scene)) FROM nas_analysis WHERE sha256 = '$S1') || ':' || count(DISTINCT box::text || landmarks::text || score || ':' || size_px || ':' || sharpness) || ':' || count(*) FROM nas_faces WHERE sha256 = '$S1'")"
+check "each face sealed for its own person" "4" "$(q "SELECT count(DISTINCT md5(embedding)) FROM nas_faces WHERE sha256 = '$S1' AND octet_length(embedding) = 540")"
+has "and hers open with the server's key" "Grandma: 2 of 2 faces open" "$(cli analysis verify Grandma)"
+until_true 30 'grep -Eq "analysis: [0-9]+ analyzed, [1-9][0-9]* copied" "$ROOT/server.log"'
+has "the report counts what was copied" " copied, " "$(grep -E "analysis: [0-9]+ analyzed, [1-9][0-9]* copied" "$ROOT/server.log")"
+
+# With her People off, she keeps where the faces are and no templates; the
+# owner, with his on, has them. Still one read.
+check "Grandma turns People off" "200" "$(code -X PUT "$API/v1/curation/settings" -H "$A3" -H 'Content-Type: application/json' -d '{"people":false}')"
+F2=$(noise fam2); S2=$(sha_of "$F2")
+FAM2=$(upload "$F2" "$FAM" "$A3" photo image/jpeg "2025-07-05T12:00:00Z")
+until_true 90 '[ "$(rows "$U1" "$S2")$(rows "$U3" "$S2")" = "11" ]'
+check "with People off, hers has the faces and no templates" "2:0" "$(kept "$U3" "$S2")"
+check "his has their templates" "2:2" "$(kept "$U1" "$S2")"
+check "and the analyzer read it once" "1" "$(asked "$S2")"
+
+# One she had read with People off, then shared: her copy has no templates
+# to give him, so it's read again for him.
+F3=$(noise fam3); S3=$(sha_of "$F3")
+OWN3=$(upload "$F3" "$P3" "$A3" photo image/jpeg "2025-07-06T12:00:00Z")
+until_true 90 '[ "$(rows "$U3" "$S3")" = "1" ]'
+check "in her own library, she has it read without templates" "2:0" "$(kept "$U3" "$S3")"
+check "and he doesn't" "0" "$(rows "$U1" "$S3")"
+curl -s -o /dev/null -X POST "$API/v1/spaces/$P3/assets/share" -H "$A3" -H 'Content-Type: application/json' \
+  -d "{\"assetIDs\":[\"$OWN3\"],\"destinationSpaceID\":\"$FAM\"}"
+until_true 90 '[ "$(rows "$U1" "$S3")" = "1" ]'
+check "shared, it's read again for him, since he needs the templates" "2" "$(asked "$S3")"
+check "and his has them" "2:2" "$(kept "$U1" "$S3")"
+check "status counts the family's files as his" "Owner (shadow): 30 of 31 files" "$(cli analysis status | grep -o 'Owner (shadow): [0-9]* of [0-9]* files')"
+
+echo "Leaving the family's photos"
+# Deleted for good there, it goes for both; left, it goes for him alone. The
+# pass runs as the server starts.
+curl -s -o /dev/null -X DELETE "$API/v1/spaces/$FAM/assets/$FAM2" -H "$A3"
+curl -s -o /dev/null -X POST "$API/v1/spaces/$FAM/collections/deleted/purge" -H "$A3" -H 'Content-Type: application/json' \
+  -d "{\"assetIDs\":[\"$FAM2\"]}"
+stop_server; start_server
+until_true 30 '[ "$(rows "$U1" "$S2")$(rows "$U3" "$S2")" = "00" ]'
+check "deleted for good from the family library, it goes for both" "0:0" "$(rows "$U1" "$S2"):$(rows "$U3" "$S2")"
+check "a photo only in the family library stays his while he's in it" "1:2:2" "$(rows "$U1" "$S1"):$(kept "$U1" "$S1")"
+check "he leaves the family library" "204" "$(code -X DELETE "$API/v1/spaces/$FAM/members/$U1" -H "$A1")"
+stop_server; start_server
+until_true 30 '[ "$(rows "$U1" "$S1")$(rows "$U1" "$S3")" = "00" ]'
+check "once he's left, his analyses of its photos go, faces and all" "0:0:0" \
+  "$(rows "$U1" "$S1"):$(rows "$U1" "$S3"):$(q "SELECT count(*) FROM nas_faces WHERE user_id = '$U1' AND sha256 IN ('$S1', '$S3')")"
+check "and hers stay" "1:1" "$(rows "$U3" "$S1"):$(rows "$U3" "$S3")"
+sleep 4
+check "and nothing of it is read for him again" "0:0" "$(rows "$U1" "$S1"):$(rows "$U1" "$S3")"
 
 echo "A file that keeps crashing the analyzer is set aside"
 stop_analyzer; rm -f "$SOCK" "$ROOT/stop-crash"

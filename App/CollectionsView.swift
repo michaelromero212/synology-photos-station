@@ -623,6 +623,7 @@ extension CollectionsResponse {
         }
         for trip in (wideTrips ?? trips).prefix(12) { add(trip.covers) }
         for day in onceDays(limit: 12) { add(day.covers) }
+        for row in shared ?? [] { for card in row.cards.prefix(12) { add(card.covers) } }
         for tradition in (traditions ?? []).prefix(12) { add(tradition.covers) }
         return pictures
     }
@@ -639,9 +640,13 @@ extension CollectionsResponse {
         let drawnCards = [shown.recentlyAdded, shown.favorites, shown.recentlyDeleted].compactMap { $0 }
             + shown.trips + (shown.wideTrips ?? []) + shown.days + (shown.wideDays ?? [])
             + (shown.allTrips ?? []) + (shown.allOccasions ?? []) + shown.mediaTypes + shown.revisits
-        for card in drawnCards where drawn[card.id] == nil { drawn[card.id] = card }
+            + (shown.shared ?? []).flatMap(\.cards)
+        // By library too: a day in the family's photos can share its date,
+        // and so its id, with one in yours.
+        func tag(_ card: CollectionSummary) -> String { "\(card.spaceID?.uuidString ?? ""):\(card.id)" }
+        for card in drawnCards where drawn[tag(card)] == nil { drawn[tag(card)] = card }
         func keep(_ card: CollectionSummary) -> CollectionSummary {
-            drawn[card.id].map(card.withCovers(of:)) ?? card
+            drawn[tag(card)].map(card.withCovers(of:)) ?? card
         }
 
         // The server leaves each card in the top row out of the sections
@@ -656,11 +661,29 @@ extension CollectionsResponse {
         var latest: [String: CollectionSummary] = [:]
         let freshCards = (featured ?? []) + [hero].compactMap { $0 } + trips + (wideTrips ?? [])
             + days + (wideDays ?? []) + (allTrips ?? []) + (allOccasions ?? [])
-        for card in freshCards where latest[card.id] == nil { latest[card.id] = card }
+            + (shared ?? []).flatMap(\.cards)
+        for card in freshCards where latest[tag(card)] == nil { latest[tag(card)] = card }
         func section(_ fresh: [CollectionSummary], shown before: [CollectionSummary]) -> [CollectionSummary] {
             guard showing != coming else { return fresh.map(keep) }
             // As they're drawn, brought up to date, less any that are gone.
-            return before.compactMap { latest[$0.id].map(keep) }
+            return before.compactMap { latest[tag($0)].map(keep) }
+        }
+        // The From rows are held as Trips is: the row as drawn, brought up to
+        // date, while the top row is the one showing. A row the page wasn't
+        // drawing yet, or an answer that held none before, comes as it is.
+        let drawnRows = Dictionary(
+            (shown.shared ?? []).map { ($0.spaceID, $0) }, uniquingKeysWith: { first, _ in first }
+        )
+        let heldRows = shared.map { rows in
+            rows.map { row in
+                guard let before = drawnRows[row.spaceID] else {
+                    return SharedAlbums(spaceID: row.spaceID, name: row.name, cards: row.cards.map(keep))
+                }
+                return SharedAlbums(
+                    spaceID: row.spaceID, name: row.name,
+                    cards: section(row.cards, shown: before.cards)
+                )
+            }
         }
 
         let drawnTraditions = Dictionary(
@@ -690,7 +713,8 @@ extension CollectionsResponse {
             people: people?.map { person in
                 faces[person.id].map(person.withFace) ?? person
             },
-            together: together
+            together: together,
+            shared: heldRows
         )
     }
 }
@@ -1107,11 +1131,13 @@ struct CollectionListView: View {
     let space: SpaceDTO
     let title: String
     let store: CollectionsStore
-    let list: KeyPath<CollectionsResponse, [CollectionSummary]?>
+    /// Which cards of the page's answer this screen lists: a key path for a
+    /// section the page names, a closure for a shared library's row.
+    let list: (CollectionsResponse) -> [CollectionSummary]?
 
     @State private var naming: CollectionSummary?
 
-    private var rows: [CollectionSummary] { store.page?[keyPath: list] ?? [] }
+    private var rows: [CollectionSummary] { store.page.flatMap(list) ?? [] }
 
     var body: some View {
         GeometryReader { proxy in
@@ -1204,6 +1230,42 @@ struct CollectionDetailView: View {
     private let spacing: CGFloat = PhotoGridMetrics.spacing
     private static let highlightCount = 30
 
+    /// The library the collection's contents are asked of: the shared library
+    /// a card from the family's photos was found in, otherwise the page's own.
+    /// A library you've since left isn't in the session, and the page's is
+    /// asked instead, as an older NAS would have.
+    private var source: SpaceDTO {
+        guard let id = collection.spaceID,
+              let found = session.spaces.first(where: { $0.id == id }) else { return space }
+        return found
+    }
+
+    /// Whether the album takes in the family's photos: one on your own page,
+    /// or one found in the family's photos. A shared library's own albums are
+    /// that library's alone, as the counts on its page are.
+    private var withFamily: Bool {
+        collection.spaceID != nil || space.kind == .personal
+    }
+
+    /// The library one photo is in, which everything the viewer does to it
+    /// (delete, favorite, share, add to an album) is done in. An album from
+    /// the family's photos holds photos from several libraries.
+    ///
+    /// A shared album's photos sit in a library of the album's own, which
+    /// isn't among the session's libraries: it's found through the album. One
+    /// the app doesn't know at all opens in its own library as a viewer, so
+    /// nothing done to it lands in the wrong library and nothing it can't do
+    /// is offered.
+    private func space(of item: TimelineItem) -> SpaceDTO {
+        if item.spaceID == source.id { return source }
+        if let known = session.spaces.first(where: { $0.id == item.spaceID }) { return known }
+        if let album = session.albumStore().albums.first(where: { $0.spaceID == item.spaceID }),
+           let albumSpace = album.ownSpace {
+            return albumSpace
+        }
+        return SpaceDTO(id: item.spaceID, kind: .shared, name: "", role: .viewer, memberCount: 0)
+    }
+
     /// Things that happened, as opposed to filters. Favorites are already a
     /// person's own pick, and a media type is a filter rather than an event.
     private var offersHighlights: Bool {
@@ -1242,7 +1304,7 @@ struct CollectionDetailView: View {
         // rebuilt the view. Keying the load to the collection restarts it the
         // moment the row changes. The highlights switch is part of the key, so
         // flipping it loads the other set.
-        .task(id: "\(collection.key)#\(showAll)#\(revision)") { await load() }
+        .task(id: "\(collection.spaceID?.uuidString ?? "")\(collection.key)#\(showAll)#\(revision)") { await load() }
         // A photo deleted from the viewer drops out of the trip it was in, and
         // one restored comes back to it. See `FollowsOwnChanges`.
         .modifier(FollowsOwnChanges(session: session) { await load() })
@@ -1339,9 +1401,10 @@ struct CollectionDetailView: View {
     private func pushed(_ item: TimelineItem, size: CGSize) -> some View {
         NavigationLink {
             AssetDetailView(
-                item: item, space: space, session: session,
+                item: item, space: space(of: item), session: session,
                 pageItems: items
             )
+            .spaces(space(of:))
         } label: {
             PhotoCell(item: item, loader: session.loader, size: size)
         }
@@ -1353,12 +1416,13 @@ struct CollectionDetailView: View {
         overlay.open(
             OpenedPhoto(item: item, dayItems: [], pageItems: items),
             from: tiles, session: session
-        ) { [tiles, space, session] opened in
+        ) { [tiles] opened in
             AssetDetailView(
-                item: opened.item, space: space, session: session,
+                item: opened.item, space: space(of: opened.item), session: session,
                 pageItems: opened.pageItems,
                 onFocus: { overlay.follow($0, in: tiles) }
             )
+            .spaces(space(of:))
             .staged(on: overlay.stage)
         }
     }
@@ -1385,13 +1449,14 @@ struct CollectionDetailView: View {
         let showing = loadedKey == collection.key ? items.count : 0
         do {
             var page = try await client.collectionItems(
-                spaceID: space.id, kind: collection.kind, key: collection.key,
-                highlights: wantHighlights ? Self.highlightCount : nil
+                spaceID: source.id, kind: collection.kind, key: collection.key,
+                highlights: wantHighlights ? Self.highlightCount : nil, family: withFamily
             )
             var fetched = page.items
             while fetched.count < showing, let offset = page.nextOffset {
                 page = try await client.collectionItems(
-                    spaceID: space.id, kind: collection.kind, key: collection.key, offset: offset
+                    spaceID: source.id, kind: collection.kind, key: collection.key, offset: offset,
+                    family: withFamily
                 )
                 fetched += page.items
             }
@@ -1411,7 +1476,7 @@ struct CollectionDetailView: View {
         defer { isLoadingMore = false }
         let key = collection.key
         guard let page = try? await client.collectionItems(
-            spaceID: space.id, kind: collection.kind, key: key, offset: offset
+            spaceID: source.id, kind: collection.kind, key: key, offset: offset, family: withFamily
         ), key == collection.key, offset == nextOffset else { return }
         // A photo can move between pages while they're read; never twice.
         let seen = Set(items.map(\.id))
@@ -1586,14 +1651,20 @@ extension View {
         #if os(tvOS)
         self
         #else
-        contextMenu {
-            Button {
-                onName(collection)
-            } label: {
-                Label(
-                    collection.isNamed ? "Rename" : "Name This Day",
-                    systemImage: collection.isNamed ? "pencil" : "textformat"
-                )
+        // A day found in a shared library is named there, by the people it
+        // belongs to; naming it here would name this library's day.
+        if collection.spaceID != nil {
+            self
+        } else {
+            contextMenu {
+                Button {
+                    onName(collection)
+                } label: {
+                    Label(
+                        collection.isNamed ? "Rename" : "Name This Day",
+                        systemImage: collection.isNamed ? "pencil" : "textformat"
+                    )
+                }
             }
         }
         #endif
