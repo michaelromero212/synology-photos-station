@@ -1566,16 +1566,24 @@ struct TimelineCollection: UIViewRepresentable {
             // somebody's scroll folds the tab bar. See
             // `ScrollProgress.foldsTabBar`.
             parent.progress.noteUserScrolling(scrollView.isDragging || scrollView.isDecelerating)
+            parent.progress.fingerOnGrid = scrollView.isDragging
             report()
             updateLoads()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            parent.progress.fingerOnGrid = false
             if !decelerate { parent.progress.noteUserScrolling(false) }
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
             parent.progress.noteUserScrolling(false)
+        }
+
+        /// A tap on the status bar took you to the oldest photos: your move,
+        /// though neither a drag nor a fling, so the tab bar is told here.
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            parent.progress.noteLeftNewest()
         }
 
         @objc private func handleHover(_ hover: UIHoverGestureRecognizer) {

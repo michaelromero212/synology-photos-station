@@ -147,12 +147,13 @@ struct RootTabView: View {
                 onReselect: { tab in
                     if tab == Tabs.photos { newestRequests += 1 }
                 },
-                // Folded on the library, so Personal | All is in reach, and
-                // never on a NAS that has said it doesn't serve All: an older
-                // one keeps the bar as it was. Not yet knowing counts as
-                // serving it, as it does for the grid (`LibraryScope.effective`):
-                // the NAS answers a moment after launch, and waiting would
-                // open the bar on every launch only to fold it a beat later.
+                // Folds on the library once you're into it, so Personal | All
+                // is in reach, and never on a NAS that has said it doesn't
+                // serve All: an older one keeps the bar as it was. Not yet
+                // knowing counts as serving it, as it does for the grid
+                // (`LibraryScope.effective`): the NAS answers a moment after
+                // launch, and waiting would leave a quick first scroll with
+                // the whole bar, only to fold it a beat later.
                 // See `FloatingTabBar.foldable`.
                 foldable: tab == .photos && session.personalSpace != nil
                     && !session.lacks(ServerCapability.allLibraries)
@@ -160,7 +161,8 @@ struct RootTabView: View {
             .modifier(TabBarStepsAside())
         }
         // Whichever tab you go to, the bar is open there; coming back to
-        // Photos finds it folded again. See `GridChrome.tabBarOpen`.
+        // Photos finds it as the library's place says: open on the newest,
+        // folded above them. See `GridChrome.tabBarOpen`.
         .onChange(of: tab) { _, _ in GridChrome.shared.foldTabBar() }
         // The library's viewer for albums, collections and Recently Deleted:
         // over the tab view, so over their navigation bars too. See

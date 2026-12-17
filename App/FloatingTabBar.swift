@@ -107,27 +107,43 @@ final class GridChrome {
     /// Whether the bar should be out of the way.
     var hidesTabBar: Bool { !bottomBars.isEmpty || !openViewers.isEmpty }
 
-    /// Whether the bar has been opened out of its folded state.
+    /// Whether the bar is open on the Photos tab, rather than folded.
     ///
-    /// On the Photos tab the bar rests folded — the tab's own circle, Personal
-    /// | All, search — so the switch is in reach while you browse. A tap on the
-    /// circle opens it (`openTabBar`); scrolling the library folds it again,
-    /// reported by the grid's `ScrollProgress`, and so does changing tabs, so
-    /// coming back to Photos finds it folded. Elsewhere the bar never folds,
-    /// whatever this says. See `FloatingTabBar.foldable`.
+    /// As Photos does it (his call, 2026-12-17): at the bottom of your
+    /// library, on its newest photos — where the grid opens — the whole bar
+    /// shows. Swipe up into the library and it folds to the tab's own circle,
+    /// Personal | All, and search, and stays folded anywhere above the bottom;
+    /// back at the bottom it opens again by itself. A tap on the circle opens
+    /// it anywhere (`openTabBar`) until you scroll on or change tabs. A
+    /// selection's own bar replaces it either way (`hidesTabBar`). Elsewhere
+    /// the bar never folds, whatever this says. See `FloatingTabBar.foldable`.
     ///
     /// Here, beside `hidesTabBar`, for the same reason that is: the grid that
     /// scrolls and the bar that folds are far apart. Written only on a change,
     /// from a tap or a scroll — never from a view's body — and read only by
     /// the bar.
-    private(set) var tabBarOpen = false
+    var tabBarOpen: Bool { libraryAtNewest || openedByTap }
 
-    func openTabBar() {
-        if !tabBarOpen { tabBarOpen = true }
+    /// Whether your library's grid is resting on its newest photos, as its
+    /// `ScrollProgress` last reported. True until it says otherwise: the grid
+    /// opens there.
+    private(set) var libraryAtNewest = true
+
+    /// Whether a tap on the folded circle opened the bar.
+    private(set) var openedByTap = false
+
+    func noteLibraryAtNewest(_ atNewest: Bool) {
+        if libraryAtNewest != atNewest { libraryAtNewest = atNewest }
     }
 
+    func openTabBar() {
+        if !openedByTap { openedByTap = true }
+    }
+
+    /// Puts away what a tap opened: a scroll does, and so does changing tabs.
+    /// At the bottom of the library the bar stays open regardless.
     func foldTabBar() {
-        if tabBarOpen { tabBarOpen = false }
+        if openedByTap { openedByTap = false }
     }
 }
 
@@ -203,8 +219,10 @@ struct FloatingTabBar<Tab: Hashable>: View {
     /// A tap on the tab already showing — the Photos tab's "take me back to
     /// the newest".
     var onReselect: (Tab) -> Void = { _ in }
-    /// Whether the bar rests folded here: the current tab's circle, Personal |
-    /// All, search. The Photos tab's library, on a NAS that serves All; false
+    /// Whether the bar folds here, once you're into the library and away from
+    /// its newest photos: the current tab's circle, Personal | All, search
+    /// (`GridChrome.tabBarOpen` says when). The Photos tab's library, on a
+    /// NAS that serves All; false
     /// everywhere else, where the bar is what it always was. Open or folded,
     /// it's the same height in the same place, so nothing under it moves —
     /// `FloatingTabBarMetrics.contentInset` is one number for both.

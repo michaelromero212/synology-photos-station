@@ -421,28 +421,35 @@ final class ScrollProgress {
     private var travel: Double = 0
 
     #if os(iOS)
-    /// Whether scrolling this grid folds the floating tab bar back down after
-    /// a tap opened it: your library's own grid, the one the bar folds over.
-    /// Set by the grid as it opens, never from a body. See
-    /// `GridChrome.tabBarOpen`.
+    /// Whether this grid's place decides the floating tab bar: your library's
+    /// own grid, the one the bar folds over. Open on the newest photos, folded
+    /// above them, and a tap's opening put away by a scroll. Set by the grid
+    /// as it opens, never from a body. See `GridChrome.tabBarOpen`.
     @ObservationIgnored var foldsTabBar = false
 
     /// How far somebody has scrolled, either way, since the bar was opened.
     @ObservationIgnored private var travelWhileBarOpen: Double = 0
 
-    /// Folds the bar once somebody has scrolled a little way with it open:
-    /// the same twenty-four points the top bar waits for, either direction.
+    /// Whether a finger is moving the grid right now: dragging, not the coast
+    /// after it. Set by the grid on every scroll, so unobserved.
+    @ObservationIgnored var fingerOnGrid = false
+
+    /// Puts away what a tap on the folded circle opened, once somebody has
+    /// scrolled a little way with it open: the same twenty-four points the
+    /// top bar waits for, either direction.
     ///
-    /// Somebody's scroll only. The app moving the grid — a jump to a day,
-    /// keeping a place through a change, going to the newest — isn't you
-    /// putting the bar away. Told to `GridChrome` once, when it crosses, not
-    /// on every frame, so the bar redraws once.
+    /// A finger on the grid only. The app moving the grid — a jump to a day,
+    /// keeping a place through a change — isn't you putting the bar away, and
+    /// neither is the coast of a swipe you'd already made: a tap on the circle
+    /// while the grid was still gliding opened the bar and the glide folded
+    /// it again at once, so the tap seemed to do nothing. Told to `GridChrome`
+    /// once, when it crosses, not on every frame, so the bar redraws once.
     private func foldTabBar(after delta: Double) {
-        guard foldsTabBar, GridChrome.shared.tabBarOpen else {
+        guard foldsTabBar, GridChrome.shared.openedByTap else {
             travelWhileBarOpen = 0
             return
         }
-        guard isUserScrolling else { return }
+        guard fingerOnGrid else { return }
         travelWhileBarOpen += abs(delta)
         guard travelWhileBarOpen > 24 else { return }
         travelWhileBarOpen = 0
@@ -479,7 +486,38 @@ final class ScrollProgress {
             topBarHidden = false
             travel = 0
         }
+        #if os(iOS)
+        noteNewest(report)
+        #endif
     }
+
+    #if os(iOS)
+    /// Tells the tab bar whether your library rests on its newest photos.
+    ///
+    /// Arriving there opens the bar however you came — a fling, the Photos
+    /// tab's jump to the newest, a switch that lands there. Leaving folds it
+    /// only when it's you moving the grid, by finger or by the scrubber, and
+    /// only once you're clearly away: forty-eight points, past the end's
+    /// twenty-four, so a bounce at the bottom can't flap it. The app moving
+    /// the grid elsewhere (a day opened from search, a place kept through a
+    /// change) leaves it as it was until your next scroll. Told on a change
+    /// only, so the bar redraws once.
+    /// You took the grid away from the newest photos some other way than a
+    /// scroll — a tap on the status bar, which goes to the oldest.
+    func noteLeftNewest() {
+        guard foldsTabBar else { return }
+        GridChrome.shared.noteLibraryAtNewest(false)
+    }
+
+    private func noteNewest(_ report: ScrollReport) {
+        guard foldsTabBar else { return }
+        if report.toEnd < 24 {
+            GridChrome.shared.noteLibraryAtNewest(true)
+        } else if report.toEnd > 48, isUserScrolling || isScrubbing {
+            GridChrome.shared.noteLibraryAtNewest(false)
+        }
+    }
+    #endif
 
     /// Brings the bar back for a reason other than scrolling.
     ///

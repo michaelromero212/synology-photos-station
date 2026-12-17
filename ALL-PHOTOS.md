@@ -27,6 +27,10 @@ the iPhone simulator against the dev library. Not committed or shipped yet.
   Photos tab the bar shrinks to one Photos button with Personal | All beside
   it and search on the right; tapping the button opens Photos / Albums / More;
   scrolling shrinks it again, with a short animation between the two.
+  Refined after build 76 (12-17, his screenshots): the whole bar shows at the
+  bottom of the grid, on the newest photos, where it opens; it folds as you
+  swipe up into the library and stays folded above the bottom; back at the
+  bottom it opens again; selecting shows the selection bar instead.
 
 ## 2. Rules the build keeps
 
@@ -106,9 +110,11 @@ New routes, behind the device token, with the caller's libraries from
   only); Zoom In / Zoom Out are in the View Options menu on every grid's
   toolbar (`ZoomMenu`), as on the iPhone's top bar.
 - **iPhone and iPad:** `FloatingTabBar` gets a shrunk state on the Photos tab
-  only: the Photos button, Personal | All, search. Scrolling the grid more
-  than a few points shrinks it; tapping the Photos button opens Photos /
-  Albums / More; changing tabs opens it. It stays a floating overlay: the
+  only: the Photos button, Personal | All, search. Open on the newest photos
+  (within 24 pt of the bottom); your own scroll or scrub more than 48 pt
+  above them folds it (`ScrollProgress.noteNewest` → `GridChrome`); tapping
+  the Photos button opens Photos / Albums / More until the next scroll or tab
+  change. It stays a floating overlay: the
   grid's insets never change with it (see `ScrollProgress`). Reduce Motion
   cross-fades instead of morphing.
 - **TV:** unchanged.

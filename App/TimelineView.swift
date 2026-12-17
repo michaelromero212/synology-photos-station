@@ -794,8 +794,9 @@ struct TimelineView: View {
         // never found out. Asks nothing once it's known.
         if isLibraryHome { Task { await session.loadCapabilities() } }
         #if os(iOS)
-        // Your library's grid is the one the tab bar folds over, so its
-        // scrolling is what folds the bar back down. See `GridChrome.tabBarOpen`.
+        // Your library's grid is the one the tab bar folds over, so its place
+        // decides the bar: open on the newest, folded above them. See
+        // `GridChrome.tabBarOpen`.
         scrollProgress.foldsTabBar = isLibraryHome
         #endif
         if switching, let outgoing, let newStore {
