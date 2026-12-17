@@ -602,13 +602,23 @@ final class AppSession {
     ///
     /// Cleared on `signOut`, with everything else that must not outlive the
     /// session that fetched it.
-    private var timelineStores: [UUID: TimelineStore] = [:]
+    ///
+    /// Keyed by where the timeline comes from, so All Photos is a store of its
+    /// own beside the personal library's: switching between them keeps each
+    /// one's days, and switching back is instant.
+    private var timelineStores: [TimelineSource: TimelineStore] = [:]
 
     func timelineStore(for space: SpaceDTO) -> TimelineStore? {
+        timelineStore(for: .library(space.id))
+    }
+
+    /// `zoom` is the density a store made now opens at; one already made keeps
+    /// its own.
+    func timelineStore(for source: TimelineSource, zoom: TimelineZoom = .day) -> TimelineStore? {
         guard let client else { return nil }
-        if let existing = timelineStores[space.id] { return existing }
-        let store = TimelineStore(client: client, spaceID: space.id)
-        timelineStores[space.id] = store
+        if let existing = timelineStores[source] { return existing }
+        let store = TimelineStore(client: client, source: source, zoom: zoom)
+        timelineStores[source] = store
         return store
     }
 
@@ -666,8 +676,16 @@ final class AppSession {
     /// fetched: once this has moved past what they were answered at, they are
     /// behind the grid. A photo trashed, a favorite, a backup landing — each
     /// moves it.
+    ///
+    /// For your own library, All Photos counts too: its cursor is a point in
+    /// the same sequence (the NAS numbers every library's changes in one), and
+    /// while the Photos grid shows All, that is the store following along.
+    /// The Albums page takes in the family's photos, so a change there is one
+    /// it wants to hear about anyway.
     func changeCursor(for spaceID: UUID) -> Int64? {
-        timelineStores[spaceID]?.cursor
+        let own = timelineStores[.library(spaceID)]?.cursor
+        guard let all = timelineStores[.allLibraries(personal: spaceID)]?.cursor else { return own }
+        return max(own ?? all, all)
     }
 
     /// The Albums page's two stores, kept here for the reason `timelineStores`

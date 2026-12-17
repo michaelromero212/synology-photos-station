@@ -68,6 +68,22 @@ extension View {
             in: Circle(), tint: tint, interactive: interactive, fallback: fallback
         )
     }
+
+    /// Names this piece of glass, so that when one piece leaves and another
+    /// with the same name arrives inside the same `GlassGroup`, the glass
+    /// morphs from one shape into the other instead of the two cross-fading.
+    /// After the glass it names, as `glassEffectID` must be.
+    ///
+    /// Nothing before 26, where there's no glass to morph, and nothing for a
+    /// nil namespace: a caller passes nil to opt out, for Reduce Motion.
+    @ViewBuilder
+    func glassMorphID(_ id: some Hashable & Sendable, in namespace: Namespace.ID?) -> some View {
+        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *), let namespace {
+            self.glassEffectID(id, in: namespace)
+        } else {
+            self
+        }
+    }
 }
 
 extension Color {

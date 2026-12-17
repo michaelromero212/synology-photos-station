@@ -17,8 +17,9 @@ import SwiftUI
 /// captions simply appear once you're zoomed far enough out for them to be the
 /// only way to tell where you are.
 ///
-/// Apple keeps it two taps deep in View Options. On a library this size it gets
-/// used constantly, so here it stays in reach.
+/// Apple keeps it two taps deep in View Options, and since 2026-12-17 the
+/// iPhone, iPad and Mac do too (`ZoomMenu`). This pill is the TV's, where a
+/// menu is somewhere the remote has to travel to and the bar is not.
 struct ZoomBar: View {
     let zoom: TimelineZoom
     let onChange: (TimelineZoom) -> Void
@@ -81,6 +82,39 @@ struct ZoomBar: View {
             #endif
             .transition(.opacity.combined(with: .scale(scale: 0.85)))
         }
+    }
+}
+
+/// Zoom In / Zoom Out in a menu at the top of the grid, behind one button,
+/// the way Photos keeps them in View Options beside Select.
+///
+/// It took over from the floating pill on the iPhone, iPad and Mac
+/// (2026-12-17): a pill over the bottom of the grid sat on the photos the
+/// whole time for a control used now and then. A step that has run out stays
+/// in the menu, dimmed, as menus do, so the pair never moves.
+struct ZoomMenu<Content: View>: View {
+    let zoom: TimelineZoom
+    let onChange: (TimelineZoom) -> Void
+    @ViewBuilder let label: () -> Content
+
+    var body: some View {
+        Menu {
+            Section("View Options") {
+                step(to: zoom.zoomedIn, symbol: "plus.magnifyingglass", title: "Zoom In")
+                step(to: zoom.zoomedOut, symbol: "minus.magnifyingglass", title: "Zoom Out")
+            }
+        } label: {
+            label()
+        }
+    }
+
+    private func step(to destination: TimelineZoom?, symbol: String, title: String) -> some View {
+        Button {
+            if let destination { onChange(destination) }
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .disabled(destination == nil)
     }
 }
 

@@ -420,6 +420,36 @@ final class ScrollProgress {
     /// stray pixel of jitter.
     private var travel: Double = 0
 
+    #if os(iOS)
+    /// Whether scrolling this grid folds the floating tab bar back down after
+    /// a tap opened it: your library's own grid, the one the bar folds over.
+    /// Set by the grid as it opens, never from a body. See
+    /// `GridChrome.tabBarOpen`.
+    @ObservationIgnored var foldsTabBar = false
+
+    /// How far somebody has scrolled, either way, since the bar was opened.
+    @ObservationIgnored private var travelWhileBarOpen: Double = 0
+
+    /// Folds the bar once somebody has scrolled a little way with it open:
+    /// the same twenty-four points the top bar waits for, either direction.
+    ///
+    /// Somebody's scroll only. The app moving the grid — a jump to a day,
+    /// keeping a place through a change, going to the newest — isn't you
+    /// putting the bar away. Told to `GridChrome` once, when it crosses, not
+    /// on every frame, so the bar redraws once.
+    private func foldTabBar(after delta: Double) {
+        guard foldsTabBar, GridChrome.shared.tabBarOpen else {
+            travelWhileBarOpen = 0
+            return
+        }
+        guard isUserScrolling else { return }
+        travelWhileBarOpen += abs(delta)
+        guard travelWhileBarOpen > 24 else { return }
+        travelWhileBarOpen = 0
+        GridChrome.shared.foldTabBar()
+    }
+    #endif
+
     func apply(_ report: ScrollReport) {
         viewport = report.container
         let next = trueFraction(report) ?? (
@@ -483,6 +513,9 @@ final class ScrollProgress {
         // past it is the content resizing underneath us. Dropped, and the
         // `defer` re-baselines from the new offset.
         guard abs(delta) < 400 else { travel = 0; return }
+        #if os(iOS)
+        foldTabBar(after: delta)
+        #endif
         if delta < 0 {                                   // toward older (up) → hide
             travel = Swift.min(travel, 0) + delta
             if travel < -24, !topBarHidden { travel = 0; topBarHidden = true }

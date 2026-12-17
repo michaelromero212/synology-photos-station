@@ -33,6 +33,62 @@ extension FrameStationClient {
         try await get("v1/spaces/\(spaceID)/changes?since=\(since)&limit=\(limit)")
     }
 
+    // MARK: - Every library at once
+
+    /// The outline of every library the person is in, the same file once.
+    /// `spaceID` is their own library. Needs `ServerCapability.allLibraries`.
+    public func allLibrariesTimeline(zoom: TimelineZoom = .day) async throws -> TimelineManifest {
+        try await get("v1/library/timeline?zoom=\(zoom.rawValue)")
+    }
+
+    /// One day, month or year of every library at once. Each item carries its
+    /// own library's `spaceID`, and `otherLibraries` when the family has the
+    /// same file too.
+    public func allLibrariesBucket(
+        key: String, zoom: TimelineZoom = .day
+    ) async throws -> TimelineBucketPage {
+        try await get("v1/library/timeline/\(key)?zoom=\(zoom.rawValue)")
+    }
+
+    /// What changed in any of them since `since`, already put the way the
+    /// grid shows them: a copy now hidden behind another arrives as a delete,
+    /// and the copy that takes its place as an insert.
+    public func allLibrariesChanges(
+        since: Int64, limit: Int = 500
+    ) async throws -> SpaceChanges {
+        try await get("v1/library/changes?since=\(since)&limit=\(limit)")
+    }
+
+    // MARK: - Either
+
+    /// A timeline's outline, wherever it comes from.
+    public func timeline(
+        source: TimelineSource, zoom: TimelineZoom = .day
+    ) async throws -> TimelineManifest {
+        switch source {
+        case .library(let id): try await timeline(spaceID: id, zoom: zoom)
+        case .allLibraries: try await allLibrariesTimeline(zoom: zoom)
+        }
+    }
+
+    public func bucket(
+        source: TimelineSource, key: String, zoom: TimelineZoom = .day
+    ) async throws -> TimelineBucketPage {
+        switch source {
+        case .library(let id): try await bucket(spaceID: id, key: key, zoom: zoom)
+        case .allLibraries: try await allLibrariesBucket(key: key, zoom: zoom)
+        }
+    }
+
+    public func changes(
+        source: TimelineSource, since: Int64, limit: Int = 500
+    ) async throws -> SpaceChanges {
+        switch source {
+        case .library(let id): try await changes(spaceID: id, since: since, limit: limit)
+        case .allLibraries: try await allLibrariesChanges(since: since, limit: limit)
+        }
+    }
+
     public func detail(spaceID: UUID, assetID: UUID) async throws -> AssetDetail {
         try await get("v1/spaces/\(spaceID)/assets/\(assetID)/detail")
     }

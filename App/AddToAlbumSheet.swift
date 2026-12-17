@@ -33,6 +33,11 @@ struct AddToAlbumSheet: View {
     /// The library the photos are in: not offered as somewhere to put them,
     /// and what a share into another library is from.
     var source: SpaceDTO?
+    /// The library each photo is in, for a grid holding more than one: All
+    /// Photos. A share into a library then goes from each photo's own, and a
+    /// photo already in the destination is already there. Nil everywhere
+    /// else, where `source` holds them all.
+    var sourceOf: ((TimelineItem) -> SpaceDTO)?
     /// Whether shared libraries are offered. Only a library's own grid can
     /// share out of it.
     var offersLibraries = false
@@ -64,6 +69,7 @@ struct AddToAlbumSheet: View {
 
     init(
         session: AppSession, items: [TimelineItem], source: SpaceDTO?,
+        sourceOf: ((TimelineItem) -> SpaceDTO)? = nil,
         offersLibraries: Bool = false, sharedOnly: Bool = false,
         preselected: Set<UUID> = [],
         onFinished: @escaping (AlbumAddOutcome?) -> Void
@@ -71,6 +77,7 @@ struct AddToAlbumSheet: View {
         self.session = session
         self.items = items
         self.source = source
+        self.sourceOf = sourceOf
         self.offersLibraries = offersLibraries
         self.sharedOnly = sharedOnly
         self.onFinished = onFinished
@@ -745,9 +752,7 @@ struct AddToAlbumSheet: View {
                 return .done(note: "Created")
             case .library(let space):
                 guard let source else { return .failed("These can't be shared from here.") }
-                let result = try await client.share(
-                    spaceID: source.id, assetIDs: sent.map(\.assetID), to: space.id
-                )
+                let result = try await share(sent, to: space, from: source, client: client)
                 // A server that predates `alreadySharedAssetIDs` says only how
                 // many arrived; anything sent that didn't was there already.
                 let already = result.alreadySharedAssetIDs?.count
@@ -758,7 +763,7 @@ struct AddToAlbumSheet: View {
                         : "Those items are no longer in \(source.name).")
                 }
                 shares.append(LibraryShare(
-                    destination: space, result: result, alreadyCount: already
+                    destination: space, result: result, alreadyCount: already, source: source
                 ))
                 if result.shared == 0 { return .done(note: "Already there") }
                 return .done(note: already > 0
@@ -767,6 +772,51 @@ struct AddToAlbumSheet: View {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// Shares into a library: from `source`, or from each photo's own library
+    /// when they're in more than one (`sourceOf`), as one answer.
+    ///
+    /// Only the originals in `source` come back as the share's originals,
+    /// which is what the walk-through afterward offers to remove: a family
+    /// photo shared on from All Photos isn't yours to tidy away.
+    private func share(
+        _ items: [TimelineItem], to destination: SpaceDTO, from source: SpaceDTO,
+        client: FrameStationClient
+    ) async throws -> ShareAssetsResponse {
+        guard let sourceOf else {
+            return try await client.share(
+                spaceID: source.id, assetIDs: items.map(\.assetID), to: destination.id
+            )
+        }
+        var shared = 0
+        var arrived: [UUID] = []
+        var originals: [UUID] = []
+        var already: [UUID] = []
+        var knowsAlready = true
+        for (library, group) in GridSelection.grouped(items, by: sourceOf) {
+            if library.id == destination.id {
+                // The copy on screen is the destination's own.
+                already += group.map(\.assetID)
+                continue
+            }
+            let result = try await client.share(
+                spaceID: library.id, assetIDs: group.map(\.assetID), to: destination.id
+            )
+            shared += result.shared
+            arrived += result.assetIDs
+            if library.id == source.id { originals += result.sourceAssetIDs }
+            if let known = result.alreadySharedAssetIDs {
+                already += known
+            } else {
+                knowsAlready = false
+            }
+        }
+        return ShareAssetsResponse(
+            shared: shared, assetIDs: arrived, sourceAssetIDs: originals,
+            destinationSpaceID: destination.id,
+            alreadySharedAssetIDs: knowsAlready ? already : nil
+        )
     }
 
     private func report() {
@@ -878,6 +928,8 @@ struct LibraryShare {
     let result: ShareAssetsResponse
     /// How many were in the library before. See `MoveReview.alreadyCount`.
     let alreadyCount: Int
+    /// The library `result.sourceAssetIDs` are in.
+    var source: SpaceDTO?
 }
 
 /// The grid's selection mark, for a row: a red check in a filled circle when
@@ -1035,6 +1087,8 @@ struct AddToAlbumPresentation: ViewModifier {
     let selection: GridSelection
     /// The library the selection is in. See `AddToAlbumSheet.source`.
     var source: SpaceDTO?
+    /// See `AddToAlbumSheet.sourceOf`.
+    var sourceOf: ((TimelineItem) -> SpaceDTO)?
     /// See `AddToAlbumSheet.offersLibraries`.
     var offersLibraries = false
     @Binding var request: AddToAlbumRequest?
@@ -1061,6 +1115,7 @@ struct AddToAlbumPresentation: ViewModifier {
                     session: session,
                     items: selection.picked,
                     source: source,
+                    sourceOf: sourceOf,
                     offersLibraries: offersLibraries,
                     sharedOnly: request.sharedOnly
                 ) { done in

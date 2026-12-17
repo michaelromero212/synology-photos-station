@@ -180,6 +180,11 @@ public struct TimelineItem: Codable, Sendable, Hashable, Identifiable {
     /// everywhere else. A variable so a client can keep it when a change
     /// arrives without it.
     public var area: Int?
+    /// The caller's other libraries that hold the same file, when this copy
+    /// is the one All Photos shows for it (see ALL-PHOTOS.md). Set only by
+    /// the `/v1/library/` routes, so it's absent everywhere else and an old
+    /// payload decodes the same. Nil and empty mean no other library has it.
+    public var otherLibraries: [UUID]?
 
     public var isLive: Bool { liveVideoAssetID != nil }
     /// The thumbnail generation, with a missing value read as the baseline.
@@ -214,7 +219,7 @@ public struct TimelineItem: Codable, Sendable, Hashable, Identifiable {
         isFavorite: Bool, uploadedBy: UUID, isDerived: Bool,
         isBurst: Bool = false, liveVideoAssetID: UUID? = nil, purgeAt: Date? = nil,
         thumbVersion: Int? = nil, sourceLocalID: String? = nil, capturedAtMs: Int64? = nil,
-        area: Int? = nil
+        area: Int? = nil, otherLibraries: [UUID]? = nil
     ) {
         self.id = id
         self.spaceID = spaceID
@@ -234,6 +239,7 @@ public struct TimelineItem: Codable, Sendable, Hashable, Identifiable {
         self.thumbVersion = thumbVersion
         self.sourceLocalID = sourceLocalID
         self.area = area
+        self.otherLibraries = otherLibraries
     }
 
     public var thumbHashBytes: [UInt8]? {

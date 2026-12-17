@@ -34,7 +34,13 @@ struct TimelineController: RouteCollection {
     /// with each other. A file stacked under another, such as a JPEG exported
     /// from an imported Live Photo (`ImportGrouping`), is part of that one the
     /// same way.
-    static let visible = "(NOT (a.media_type = 'video' AND a.live_group_id IS NOT NULL) AND a.stacked_under IS NULL)"
+    static let visible = visible(asset: "a")
+
+    /// `visible` for an asset under another alias, for a query that reads two
+    /// copies of a file side by side (`LibraryTimelineController`).
+    static func visible(asset alias: String) -> String {
+        "(NOT (\(alias).media_type = 'video' AND \(alias).live_group_id IS NOT NULL) AND \(alias).stacked_under IS NULL)"
+    }
 
     /// The name a photo's place goes by: Walt Disney World where it was taken
     /// there, and its town everywhere else. Every query that shows a place, or
@@ -91,7 +97,7 @@ struct TimelineController: RouteCollection {
                   AND v.media_type = 'video' LIMIT 1) AS "liveVideoAssetID"
         """
 
-    private static func format(for zoom: TimelineZoom) -> String {
+    static func format(for zoom: TimelineZoom) -> String {
         switch zoom {
         case .year: return "YYYY"
         case .month: return "YYYY-MM"
@@ -103,7 +109,7 @@ struct TimelineController: RouteCollection {
 
     /// One place within one bucket. A bucket's photos with no place come
     /// through as a row of their own, with a nil `place`.
-    private struct BucketPlaceRow: Decodable {
+    struct BucketPlaceRow: Decodable {
         let key: String
         let place: String?
         let count: Int
@@ -144,6 +150,34 @@ struct TimelineController: RouteCollection {
             ORDER BY 1 DESC
             """).all(decoding: BucketPlaceRow.self)
 
+        var (buckets, spread) = Self.buckets(from: rows, zoom: zoom)
+
+        // Grouped photo by photo, because where a photo with no place goes
+        // depends on who took it and when. Few days need it, so they're
+        // fetched together rather than each.
+        if !spread.isEmpty {
+            let photos = try await Self.dayPhotos(
+                spaceID: spaceID, days: spread, for: device.userID, on: req.sql
+            )
+            buckets = Self.grouped(buckets, by: photos)
+        }
+
+        return TimelineManifest(
+            spaceID: spaceID,
+            zoom: zoom,
+            total: buckets.reduce(0) { $0 + $1.count },
+            cursor: try await currentCursor(spaceID: spaceID, on: req.sql),
+            buckets: buckets
+        )
+    }
+
+    /// The manifest's buckets from its rows, one per place per bucket and
+    /// newest bucket first, with the days whose photos came from more than
+    /// one area. Shared with All Photos (`LibraryTimelineController`), so a
+    /// bucket there is labeled exactly as it is in a library of its own.
+    static func buckets(
+        from rows: [BucketPlaceRow], zoom: TimelineZoom
+    ) -> (buckets: [TimelineBucket], spread: [String]) {
         // A day reads in the order it happened; a month or a year leads with
         // where most of it was spent.
         let order: HeaderPlaces.Order = zoom == .day ? .time : .count
@@ -178,32 +212,25 @@ struct TimelineController: RouteCollection {
                     : HeaderPlaces.label(places, order: order)
             ))
         }
+        return (buckets, spread)
+    }
 
-        // Grouped photo by photo, because where a photo with no place goes
-        // depends on who took it and when. Few days need it, so they're
-        // fetched together rather than each.
-        if !spread.isEmpty {
-            let photos = try await Self.dayPhotos(
-                spaceID: spaceID, days: spread, for: device.userID, on: req.sql
+    /// Days spent in more than one area, labeled and split by area from their
+    /// photos, which `photos` holds by day.
+    static func grouped(
+        _ buckets: [TimelineBucket], by photos: [String: [HeaderPlaces.DayPhoto]]
+    ) -> [TimelineBucket] {
+        var buckets = buckets
+        for (position, bucket) in buckets.enumerated() {
+            guard let dayPhotos = photos[bucket.key] else { continue }
+            let groups = HeaderPlaces.group(dayPhotos)
+            guard groups.areas.count > 1 else { continue }
+            buckets[position] = TimelineBucket(
+                key: bucket.key, count: bucket.count, place: groups.label ?? bucket.place,
+                areas: groups.areas.map { TimelineArea(name: $0.name, count: $0.count) }
             )
-            for (position, bucket) in buckets.enumerated() {
-                guard let dayPhotos = photos[bucket.key] else { continue }
-                let groups = HeaderPlaces.group(dayPhotos)
-                guard groups.areas.count > 1 else { continue }
-                buckets[position] = TimelineBucket(
-                    key: bucket.key, count: bucket.count, place: groups.label ?? bucket.place,
-                    areas: groups.areas.map { TimelineArea(name: $0.name, count: $0.count) }
-                )
-            }
         }
-
-        return TimelineManifest(
-            spaceID: spaceID,
-            zoom: zoom,
-            total: buckets.reduce(0) { $0 + $1.count },
-            cursor: try await currentCursor(spaceID: spaceID, on: req.sql),
-            buckets: buckets
-        )
+        return buckets
     }
 
     // MARK: - Bucket items
@@ -330,15 +357,21 @@ struct TimelineController: RouteCollection {
             let photos = try await Self.dayPhotos(
                 spaceID: spaceID, span: span, for: device.userID, on: req.sql
             )
-            let groups = HeaderPlaces.group(photos)
-            if groups.areas.count > 1 {
-                for position in items.indices {
-                    items[position].area = groups.areaOf[items[position].id]
-                }
-            }
+            Self.group(&items, by: photos)
         }
 
         return TimelineBucketPage(key: key, zoom: zoom, items: items)
+    }
+
+    /// Says which area of its day each item is grouped under, when the day
+    /// was spent in more than one; leaves them alone otherwise.
+    static func group(_ items: inout [TimelineItem], by photos: [HeaderPlaces.DayPhoto]) {
+        let groups = HeaderPlaces.group(photos)
+        if groups.areas.count > 1 {
+            for position in items.indices {
+                items[position].area = groups.areaOf[items[position].id]
+            }
+        }
     }
 
     // MARK: - Areas

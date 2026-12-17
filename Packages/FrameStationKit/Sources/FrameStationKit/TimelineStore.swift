@@ -2,7 +2,8 @@ import FrameStationAPI
 import Foundation
 import Observation
 
-/// Holds the timeline for one space.
+/// Holds the timeline for one space, or for every library at once (All Photos,
+/// see `TimelineSource`).
 ///
 /// The manifest arrives first and is tiny — bucket keys and counts only — which
 /// is enough to lay out every section and drive a correct fast-scrubber before
@@ -24,7 +25,10 @@ public final class TimelineStore {
     public private(set) var cursor: Int64 = 0
 
     private let client: FrameStationClient
-    public let spaceID: UUID
+    /// Where the timeline comes from: one library, or all of them.
+    public let source: TimelineSource
+    /// The library it's named for: the one library, or your own for All.
+    public var spaceID: UUID { source.spaceID }
     public private(set) var zoom: TimelineZoom
     private var loadingBuckets: Set<String> = []
     private var snapshotTask: Task<Void, Never>?
@@ -55,10 +59,18 @@ public final class TimelineStore {
     /// `load` and `refresh` calls running. The catch-up ends only once none
     /// is, since any of them can still be bringing old news.
     @ObservationIgnored private var syncsInFlight = 0
+    /// Set by `showSaved`: the outline on screen came off the disk without a
+    /// first load asking for the NAS's, so the next sync asks, as that load
+    /// would have.
+    @ObservationIgnored private var manifestPending = false
 
-    public init(client: FrameStationClient, spaceID: UUID, zoom: TimelineZoom = .day) {
+    public convenience init(client: FrameStationClient, spaceID: UUID, zoom: TimelineZoom = .day) {
+        self.init(client: client, source: .library(spaceID), zoom: zoom)
+    }
+
+    public init(client: FrameStationClient, source: TimelineSource, zoom: TimelineZoom = .day) {
         self.client = client
-        self.spaceID = spaceID
+        self.source = source
         self.zoom = zoom
     }
 
@@ -137,11 +149,12 @@ public final class TimelineStore {
             if !restoreSnapshot() { state = .loading }
         }
         do {
-            let manifest = try await client.timeline(spaceID: spaceID, zoom: zoom)
+            let manifest = try await client.timeline(source: source, zoom: zoom)
             self.manifest = manifest
             adoptCursor(from: manifest)
             self.state = .loaded
             self.isFromSnapshot = false
+            manifestPending = false
             scheduleSnapshot()
             revalidateStaleBuckets()
             return true
@@ -192,10 +205,26 @@ public final class TimelineStore {
         isCaughtUp = true
     }
 
+    /// Puts the last timeline this device saw on screen, if nothing is there
+    /// yet, without waiting for the NAS. For a grid switching over to this
+    /// timeline, which keeps showing what it had until there's something here
+    /// to show: last time's days at once, rather than the old grid for as long
+    /// as the NAS takes to answer, or for a timeout when it can't.
+    ///
+    /// The next `refresh` still asks for the outline, as a first load does.
+    /// Returns whether there's anything to show.
+    @discardableResult
+    public func showSaved() -> Bool {
+        guard manifest == nil else { return true }
+        guard restoreSnapshot() else { return false }
+        manifestPending = true
+        return true
+    }
+
     /// Returns false when there is nothing stored to fall back to.
     @discardableResult
     private func restoreSnapshot() -> Bool {
-        guard let snapshot = TimelineSnapshotStore.load(spaceID: spaceID, zoom: zoom)
+        guard let snapshot = TimelineSnapshotStore.load(source: source, zoom: zoom)
         else { return false }
         manifest = snapshot.manifest
         items = snapshot.items
@@ -271,7 +300,7 @@ public final class TimelineStore {
         defer { loadingBuckets.remove(key) }
         let zoom = self.zoom
         do {
-            let page = try await client.bucket(spaceID: spaceID, key: key, zoom: zoom)
+            let page = try await client.bucket(source: source, key: key, zoom: zoom)
             // A density change while this was in flight replaced every day.
             guard zoom == self.zoom else { return }
             items[key] = Self.grouped(Array(page.items.reversed()))
@@ -291,14 +320,14 @@ public final class TimelineStore {
         snapshotTask?.cancel()
         let items = items
         let cursor = cursor
-        let spaceID = spaceID
+        let source = source
         let zoom = zoom
         snapshotTask = Task.detached(priority: .utility) {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard !Task.isCancelled else { return }
             TimelineSnapshotStore.save(
                 manifest: manifest, items: items, cursor: cursor,
-                spaceID: spaceID, zoom: zoom
+                source: source, zoom: zoom
             )
         }
     }
@@ -317,12 +346,13 @@ public final class TimelineStore {
     public func setZoom(_ newZoom: TimelineZoom) async {
         guard newZoom != zoom else { return }
         do {
-            let fresh = try await client.timeline(spaceID: spaceID, zoom: newZoom)
+            let fresh = try await client.timeline(source: source, zoom: newZoom)
             items.removeAll()
             manifest = fresh
             cursor = fresh.cursor
             state = .loaded
             isFromSnapshot = false
+            manifestPending = false
             // Last, deliberately. `zoom` is what observers watch to know the
             // density changed, and anything reacting to it — restoring the
             // scroll anchor, most of all — needs the new buckets already in
@@ -342,7 +372,7 @@ public final class TimelineStore {
         defer { loadingBuckets.remove(key) }
 
         do {
-            let page = try await client.bucket(spaceID: spaceID, key: key, zoom: zoom)
+            let page = try await client.bucket(source: source, key: key, zoom: zoom)
             // Reversed to oldest-first, to match `buckets` and the way the grid
             // now reads a day forward. The server still sends within-day
             // newest-first; the flip is the client's, in one direction, here.
@@ -386,7 +416,8 @@ public final class TimelineStore {
     /// `refresh`, untracked. Returns whether it heard everything the NAS had
     /// to say: every page of changes, and the manifest when it asked for one.
     private func replay() async -> Bool {
-        if manifest == nil {
+        if manifest == nil || manifestPending {
+            manifestPending = false
             let fetched = await fetchManifest()
             // A first load that put last night's days back on screen resumes
             // from last night's cursor — see `adoptCursor`. Replay what changed
@@ -404,7 +435,7 @@ public final class TimelineStore {
         var reachedEnd = false
         do {
             while true {
-                let delta = try await client.changes(spaceID: spaceID, since: cursor)
+                let delta = try await client.changes(source: source, since: cursor)
                 // A density change while this was in flight replaced every day
                 // these would be filed under, and reloaded them from scratch.
                 guard zoom == self.zoom else { return false }

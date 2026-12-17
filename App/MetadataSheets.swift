@@ -195,8 +195,12 @@ struct TagEditorSheet: View {
 /// gives up pointing at an unrelated line.
 struct MetadataPresentation: ViewModifier {
     let session: AppSession
+    /// The grid's library, whose tags the editor offers.
     let space: SpaceDTO
     let selection: GridSelection
+    /// The library each photo is in, where its tags are changed. See
+    /// `GridSelection`.
+    let libraryOf: (TimelineItem) -> SpaceDTO
     @Binding var showTags: Bool
     @Binding var result: String?
 
@@ -209,7 +213,7 @@ struct MetadataPresentation: ViewModifier {
                     session: session, space: space, title: countTitle, current: []
                 ) { add, remove in
                     await selection.editTags(
-                        add: add, remove: remove, in: space, client: session.client
+                        add: add, remove: remove, libraryOf: libraryOf, client: session.client
                     )
                 } onFinished: { done in
                     showTags = false

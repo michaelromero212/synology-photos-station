@@ -81,6 +81,7 @@ func configure(_ app: Application) async throws {
     try app.grouped("v1").register(collection: BackgroundUploadController())
     try app.grouped("v1").register(collection: AssetController())
     try app.grouped("v1").register(collection: TimelineController())
+    try app.grouped("v1").register(collection: LibraryTimelineController())
     try app.grouped("v1").register(collection: SearchController())
     try app.grouped("v1").register(collection: FavoriteController())
     try app.grouped("v1").register(collection: MetadataController())

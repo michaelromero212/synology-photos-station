@@ -106,6 +106,29 @@ final class GridChrome {
 
     /// Whether the bar should be out of the way.
     var hidesTabBar: Bool { !bottomBars.isEmpty || !openViewers.isEmpty }
+
+    /// Whether the bar has been opened out of its folded state.
+    ///
+    /// On the Photos tab the bar rests folded — the tab's own circle, Personal
+    /// | All, search — so the switch is in reach while you browse. A tap on the
+    /// circle opens it (`openTabBar`); scrolling the library folds it again,
+    /// reported by the grid's `ScrollProgress`, and so does changing tabs, so
+    /// coming back to Photos finds it folded. Elsewhere the bar never folds,
+    /// whatever this says. See `FloatingTabBar.foldable`.
+    ///
+    /// Here, beside `hidesTabBar`, for the same reason that is: the grid that
+    /// scrolls and the bar that folds are far apart. Written only on a change,
+    /// from a tap or a scroll — never from a view's body — and read only by
+    /// the bar.
+    private(set) var tabBarOpen = false
+
+    func openTabBar() {
+        if !tabBarOpen { tabBarOpen = true }
+    }
+
+    func foldTabBar() {
+        if tabBarOpen { tabBarOpen = false }
+    }
 }
 
 /// The bar moved out of the way while `GridChrome` says it should be, and back.
@@ -163,6 +186,9 @@ struct TabBarStepsAside: ViewModifier {
 /// anyway, and the minimize behavior is one this app already turns off — it
 /// resizes the scroll view's safe area on every toggle and feeds a layout storm.
 /// See `ScrollProgress`.
+///
+/// On the Photos tab it folds, as Photos' own bar does on iOS 26: the tab's
+/// circle, Personal | All between, and search. See `foldable`.
 struct FloatingTabBar<Tab: Hashable>: View {
     struct Item: Identifiable {
         let tab: Tab
@@ -177,20 +203,50 @@ struct FloatingTabBar<Tab: Hashable>: View {
     /// A tap on the tab already showing — the Photos tab's "take me back to
     /// the newest".
     var onReselect: (Tab) -> Void = { _ in }
+    /// Whether the bar rests folded here: the current tab's circle, Personal |
+    /// All, search. The Photos tab's library, on a NAS that serves All; false
+    /// everywhere else, where the bar is what it always was. Open or folded,
+    /// it's the same height in the same place, so nothing under it moves —
+    /// `FloatingTabBarMetrics.contentInset` is one number for both.
+    var foldable = false
+
+    @Namespace private var morph
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private typealias Metrics = FloatingTabBarMetrics
 
     var body: some View {
-        // Sized by the stack rather than by a `Spacer`, so the arithmetic is
-        // decided rather than discovered. The circle is rigid and the pill is
-        // not, so the circle is served first and the pill is handed whatever is
-        // left up to its full width: on a 402-point screen that is exactly its
-        // full width, and on a 375-point one the three items quietly give up
-        // nine points each rather than shouldering the search button off the end
-        // of the screen.
-        HStack(spacing: Metrics.gap) {
-            pill.frame(maxWidth: fullPillWidth)
-            search
+        // Read here, in the bar's own body, so that only the bar redraws when
+        // it opens or folds. See `TabBarStepsAside` for what reading it higher
+        // up cost.
+        let folded = foldable && !GridChrome.shared.tabBarOpen
+        // One container, so the pill and the circle are one piece of glass
+        // changing shape rather than two swapping places. The spacing is less
+        // than the gap, so the pieces don't run together at rest.
+        GlassGroup(spacing: Metrics.gap / 2) {
+            // Sized by the stack rather than by a `Spacer`, so the arithmetic
+            // is decided rather than discovered. The circle is rigid and the
+            // pill is not, so the circle is served first and the pill is
+            // handed whatever is left up to its full width: on a 402-point
+            // screen that is exactly its full width, and on a 375-point one the
+            // three items quietly give up nine points each rather than
+            // shouldering the search button off the end of the screen.
+            //
+            // Folded takes the same width, the switch giving up what the tab's
+            // circle and a gap take, so search stays exactly where it was.
+            HStack(spacing: Metrics.gap) {
+                if folded, let current = items.first(where: { $0.tab == selection }) {
+                    foldedTab(current)
+                        .transition(pieceTransition)
+                    LibraryScopeSwitch(morph: morphSpace)
+                        .frame(maxWidth: fullPillWidth - Metrics.height - Metrics.gap)
+                        .transition(pieceTransition)
+                } else {
+                    pill.frame(maxWidth: fullPillWidth)
+                        .transition(pieceTransition)
+                }
+                search
+            }
         }
         .padding(.horizontal, Metrics.sideInset)
         // Measured from the bottom of the display, where Photos measures from,
@@ -204,10 +260,37 @@ struct FloatingTabBar<Tab: Hashable>: View {
         // This moves the *bar*. What keeps photographs from coming to rest
         // underneath it is `Metrics.contentInset`, applied once per screen.
         .padding(.bottom, Metrics.bottomInset - WindowMetrics.bottomInset)
+        // On the bar alone, as `TabBarStepsAside` keeps its own: whatever
+        // folds it — a tap, a scroll, a change of tab — it folds the same way.
+        .animation(foldAnimation, value: folded)
     }
+
+    /// The pill's glass and the folded circle's are one piece under one
+    /// name, which is what lets the one become the other.
+    private static var tabsGlass: String { "tabs" }
 
     private var fullPillWidth: CGFloat {
         CGFloat(items.count) * Metrics.itemWidth + Metrics.pillPadding * 2
+    }
+
+    /// The glass morph's names, or none with Reduce Motion, which gets a plain
+    /// cross-fade instead of shapes stretching into each other.
+    private var morphSpace: Namespace.ID? {
+        reduceMotion ? nil : morph
+    }
+
+    /// A short spring, as Photos' own bar moves; with Reduce Motion, a fade.
+    private var foldAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0.15)
+    }
+
+    /// How a piece comes and goes. On 26 the glass itself morphs, so what's
+    /// on it only has to fade. Before 26 there's no morph, so the piece grows
+    /// out of the bar's leading end as it fades in, and shrinks back into it.
+    private var pieceTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        if #available(iOS 26.0, *) { return .opacity }
+        return .opacity.combined(with: .scale(scale: 0.85, anchor: .leading))
     }
 
     private var pill: some View {
@@ -232,6 +315,34 @@ struct FloatingTabBar<Tab: Hashable>: View {
         }
         .padding(Metrics.pillPadding)
         .glassCapsule(interactive: false, fallback: .regularMaterial)
+        .glassMorphID(Self.tabsGlass, in: morphSpace)
+    }
+
+    /// The folded bar's first piece: the tab you're on, as a circle of its
+    /// own, which opens the bar. Its glass is the pill's, so on 26 the pill
+    /// draws itself in to become it and back out again.
+    ///
+    /// For VoiceOver it says what it does, and carries the other tabs as
+    /// actions, so they're one swipe away without opening anything.
+    private func foldedTab(_ item: Item) -> some View {
+        Button {
+            GridChrome.shared.openTabBar()
+        } label: {
+            Image(systemName: item.symbol)
+                .font(.system(size: Metrics.glyph, weight: .regular))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: Metrics.height, height: Metrics.height)
+                .glassCircle(interactive: false, fallback: .regularMaterial)
+                .glassMorphID(Self.tabsGlass, in: morphSpace)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.title), show tabs")
+        .accessibilityActions {
+            ForEach(items.filter { $0.tab != item.tab }) { other in
+                Button(other.title) { selection = other.tab }
+            }
+        }
     }
 
     private func label(for item: Item) -> some View {
@@ -269,10 +380,74 @@ struct FloatingTabBar<Tab: Hashable>: View {
                 .foregroundStyle(Color.primary)
                 .frame(width: Metrics.height, height: Metrics.height)
                 .glassCircle(interactive: false, fallback: .regularMaterial)
+                .glassMorphID("search", in: morphSpace)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Search")
+    }
+}
+
+/// Personal | All, in the folded bar: your own library, or every library
+/// you're in. Writes the same remembered choice the Mac's toolbar control
+/// does. See `LibraryScope`.
+///
+/// Drawn like the bar's own pill — a selected lozenge on glass, the tint for
+/// the choice — rather than as a system segmented control, which at the
+/// bar's height reads as a form field dropped onto the glass. VoiceOver gets
+/// a real segmented picker in its place, which reads the choice out.
+private struct LibraryScopeSwitch: View {
+    /// The bar's morph names, or nil. See `FloatingTabBar.morphSpace`.
+    let morph: Namespace.ID?
+
+    @AppStorage(LibraryScope.storageKey) private var scope: LibraryScope = .personal
+    @Namespace private var lozenge
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private typealias Metrics = FloatingTabBarMetrics
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(LibraryScope.allCases) { option in
+                Button {
+                    // Not in `withAnimation`: everything that reads the choice
+                    // would change inside that animation, the grid under the
+                    // bar included. The grid keeps its own place, as
+                    // `TimelineView.switchTimeline` says; only the lozenge
+                    // slides, below.
+                    scope = option
+                } label: {
+                    Text(option.label)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(scope == option ? Color.accentColor : Color.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Metrics.height - Metrics.pillPadding * 2)
+                        .background {
+                            if scope == option {
+                                Capsule().fill(.primary.opacity(0.12))
+                                    .matchedGeometryEffect(id: "selected", in: lozenge)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        // The lozenge slides to the new choice, here and nowhere else.
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: scope)
+        .padding(Metrics.pillPadding)
+        .glassCapsule(interactive: false, fallback: .regularMaterial)
+        .glassMorphID("scope", in: morph)
+        .accessibilityRepresentation {
+            Picker("Show", selection: $scope) {
+                ForEach(LibraryScope.allCases) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
     }
 }
 #endif

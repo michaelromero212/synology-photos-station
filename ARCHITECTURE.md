@@ -843,6 +843,9 @@ GET    /v1/spaces                                    → spaces + membership
 GET    /v1/spaces/:id/timeline?zoom=year|month|day   → bucket list + counts + places
 GET    /v1/spaces/:id/timeline/:bucket               → packed item array
 GET    /v1/spaces/:id/changes?since=<seq>            → delta + newCursor
+GET    /v1/library/timeline?zoom=year|month|day      → the same, every library you're in (All Photos)
+GET    /v1/library/timeline/:bucket
+GET    /v1/library/changes?since=<seq>
 
 GET    /v1/assets/:id                                → full metadata + uploader
 GET    /v1/assets/:id/thumb?size=256|512
@@ -900,6 +903,35 @@ stays wrong. Three rules close that:
 
 Writers keep their half: anything that changes a photo's day or membership
 appends to `change_log` in the same transaction as the change.
+
+### All Photos
+
+`/v1/library/…` answers the same three questions over every library the caller
+is in (`FamilyAlbums.libraries(of:)`, read on each request: membership is the
+whole access check), with capability `all-libraries`. See ALL-PHOTOS.md.
+
+- **Each file once.** Copies are asset rows of their own with the same
+  SHA-256. The one shown is in the first library (your own, then shared
+  libraries by name, then shared albums), then the oldest placement, then the
+  lowest id, counting only copies the caller could see, so a reported or
+  blocked copy hands the file to the next. A parallel hash anti-join on
+  `assets_sha256`; nothing is stored, and no migration was needed. Two copies
+  in one library (a `--keep-copies` import) show once here, twice in the
+  library.
+- **`otherLibraries`** on each item names the caller's other libraries
+  holding the file. Only these routes set it, so old payloads are unchanged.
+- **Changes are told as All shows them.** Each changed placement becomes a
+  `delete` for every copy of its file that isn't shown, then an `insert` of the
+  one that is, so deleting your copy brings the family's in and the family
+  adding a file you have brings no tile. The cursor is still `change_log.seq`.
+- **One cursor, many locks.** `ChangeLog.append` orders commits within a
+  library, not across them, so the feed and manifest read only up to a
+  horizon no open writer can land behind (`ChangeHorizon`: try each
+  library's lock, shared and without waiting, and give writers up to 157 ms).
+- At 70,000 photos of your own and 30,000 of the family's, in a release build
+  on the Mac: the manifest takes 1.7–2× your library's at every zoom (day
+  340–360 ms against 190–200), a day's page 3–7 ms, 500 changes 27–32 ms
+  against 10. `SCALE=1 Scripts/smoke-all-photos.sh` measures it again.
 
 ### Upload protocol
 

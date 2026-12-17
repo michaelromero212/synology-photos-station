@@ -838,6 +838,16 @@ struct TimelineCollection: UIViewRepresentable {
     let libraryHeader: () -> AnyView
     /// Fetches a day and warms its thumbnails.
     let load: (String) async -> Void
+    /// Which timeline `load` fetches from: one library, or All Photos.
+    ///
+    /// Personal and All share this grid, so the switch between them doesn't
+    /// rebuild it, and the days the grid has already asked for are remembered
+    /// across the change. Left alone, a day asked of All was never asked of
+    /// Personal: switching back drew the days on screen as empty tiles, because
+    /// as far as the grid knew they were loaded. A new source forgets them.
+    /// (A zoom needs nothing: its months and years have keys of their own, so
+    /// the days drop out of what's asked for the moment it changes.)
+    var loadSource: AnyHashable?
     /// Whether the library has caught up with the NAS since the grid opened
     /// (`TimelineStore.isCaughtUp`). Only a change that arrives after that
     /// slides in; the catch-up itself is drawn in place, as if it had always
@@ -1018,6 +1028,10 @@ struct TimelineCollection: UIViewRepresentable {
         /// pending tile starting to send — redraws only the days whose tiles
         /// changed, in place, with nothing moving.
         func update(from next: TimelineCollection) {
+            if next.loadSource != parent.loadSource {
+                for task in loads.values { task.cancel() }
+                loads.removeAll()
+            }
             parent = next
             next.controller.coordinator = self
             guard let view, let layout else { return }
@@ -1544,12 +1558,16 @@ struct TimelineCollection: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            report()
-            updateLoads()
             // Somebody's scroll, and its fling — not a scrub, a jump or the
             // grid keeping its place, which move it with neither. One that
             // stops without saying so, cut short by a jump, ends here.
+            //
+            // Before the report, so the report knows whose move it is: only
+            // somebody's scroll folds the tab bar. See
+            // `ScrollProgress.foldsTabBar`.
             parent.progress.noteUserScrolling(scrollView.isDragging || scrollView.isDecelerating)
+            report()
+            updateLoads()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

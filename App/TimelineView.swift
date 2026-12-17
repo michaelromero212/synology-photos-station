@@ -154,7 +154,63 @@ struct TimelineView: View {
         return false
         #endif
     }
+
+    /// Whether this is your library's own grid: the Photos tab, the Mac's
+    /// Personal Space. Only it can show All Photos. A shared library or a
+    /// shared album opened on its own shows itself and nothing else, and has
+    /// no switch.
+    private var isLibraryHome: Bool {
+        space.kind == .personal && albumID == nil && !isPushed
+    }
+
+    /// What this grid shows: your library, or every library you're in. See
+    /// `LibraryScope.effective`. A television shows your library, as before.
+    private var scope: LibraryScope {
+        #if os(tvOS)
+        return .personal
+        #else
+        guard isLibraryHome else { return .personal }
+        return LibraryScope.effective(chosenScope, session: session)
+        #endif
+    }
+
+    /// Whether Personal | All is offered: your library's grid, on a NAS that
+    /// has said it serves All.
+    private var offersScopeSwitch: Bool {
+        isLibraryHome && session.supports(ServerCapability.allLibraries)
+    }
+
+    /// Where the grid's timeline comes from. The task that loads it is keyed
+    /// on this, so flipping the switch is a change of timeline.
+    private var source: TimelineSource {
+        scope == .all ? .allLibraries(personal: space.id) : .library(space.id)
+    }
+
+    /// The grid's name: the library's own ("Personal Space", "Romero Family"),
+    /// or All Photos.
+    private var gridTitle: String {
+        scope == .all ? "All Photos" : space.name
+    }
+
+    /// Which tiles carry the family's badge: in All Photos, every photo not
+    /// in your own library. Your own carry none, even ones the family has
+    /// too. Read once where a grid is built, not by each tile.
+    private var familyBadges: FamilyBadges {
+        scope == .all ? FamilyBadges(own: space.id) : .none
+    }
+
+    /// The library a photo here is in, which everything done to it is done
+    /// in: `space`, except in All Photos, where the family's photos are in
+    /// their own. See `AppSession.library(of:known:)`.
+    private func library(of item: TimelineItem) -> SpaceDTO {
+        item.spaceID == space.id ? space : session.library(of: item, known: space)
+    }
     @State private var store: TimelineStore?
+    #if !os(tvOS)
+    /// Personal or All, as this device was last left. Read through `scope`,
+    /// which knows when All can't be had. See `LibraryScope`.
+    @AppStorage(LibraryScope.storageKey) private var chosenScope: LibraryScope = .personal
+    #endif
     /// What the date editor is about to act on. Held here rather than read off
     /// the selection because macOS has no multi-select — there it's whichever
     /// one photo was right-clicked — and one sheet serving both is better than
@@ -449,7 +505,10 @@ struct TimelineView: View {
                 items: editingItems,
                 wallClock: session.supports(ServerCapability.wallClockDates)
             ) { plan in
-                try? await session.client?.setCaptureTimes(spaceID: space.id, items: plan)
+                // Each photo's own library: All Photos can hold the family's.
+                await GridSelection.setCaptureTimes(
+                    plan, of: editingItems, libraryOf: library(of:), client: session.client
+                )
             } onFinished: { done in
                 showDateEditor = false
                 editingItems = []
@@ -489,7 +548,8 @@ struct TimelineView: View {
                 Button("Remove", role: .destructive) {
                     Task {
                         _ = await selection.remove(
-                            from: space, client: session.client, user: session.user?.id
+                            libraryOf: library(of:), client: session.client,
+                            user: session.user?.id
                         )
                         await store?.refresh()
                     }
@@ -545,12 +605,17 @@ struct TimelineView: View {
         #if !os(tvOS)
         .modifier(AddToAlbumPresentation(
             session: session, selection: selection,
-            source: space, offersLibraries: true,
+            source: space,
+            // Shared on from each photo's own library when the grid holds
+            // more than one. See `AddToAlbumSheet.sourceOf`.
+            sourceOf: scope == .all ? { library(of: $0) } : nil,
+            offersLibraries: true,
             request: $addRequest, result: $albumResult,
             onDone: albumAddFinished
         ))
         .modifier(MetadataPresentation(
             session: session, space: space, selection: selection,
+            libraryOf: { library(of: $0) },
             showTags: $showTagEditor,
             result: $albumResult
         ))
@@ -630,37 +695,11 @@ struct TimelineView: View {
             }
         }
         #endif
-        .task(id: space.id) {
-            let newStore = session.timelineStore(for: space)
-            #if os(iOS)
-            // Says how much library survived. This task runs on every
-            // appearance, so in a tab bar it runs on every tab switch, and it
-            // used to hand back a brand new store each time — the whole grid
-            // discarded and refetched, caught here eight times in three
-            // minutes. Stores are kept per space now, so a healthy line reports
-            // items already in hand; a zero after the first visit means
-            // something is dropping them again.
-            LayoutWatch.shared.note(
-                "timeline task for space \(space.id.uuidString.prefix(8)) — "
-                    + "\(newStore.map(loadedCount) ?? 0) items already in hand"
-            )
-            #endif
-            store = newStore
-            // Loaded once, then kept current. This task also runs every time
-            // the grid comes back into view — from a photo, from another tab —
-            // and each time it fetched the library's whole outline from the NAS
-            // again and rebuilt the grid from it, which on the way back from a
-            // photo landed in the middle of the zoom out. What changed while it
-            // was out of view is all a return needs, and that is usually
-            // nothing: an unchanged library answers with an empty list.
-            // (`refresh` loads a library that isn't yet, and then replays what
-            // changed since a snapshot it put on screen.)
-            //
-            // And what it brings is old news, drawn in place rather than slid
-            // in: a photo someone added to a shared space yesterday is simply
-            // there when you open it. See `TimelineStore.isCaughtUp`.
-            newStore?.beginCatchUp()
-            await newStore?.refresh()
+        // Keyed on where the timeline comes from rather than on the space
+        // alone, so flipping Personal | All is a change of timeline. See
+        // `openTimeline`.
+        .task(id: source) {
+            await openTimeline(source)
         }
         // Coming back to the app should not mean coming back to a stale
         // library. Photos this device didn't upload — from a phone, from
@@ -724,6 +763,112 @@ struct TimelineView: View {
         #endif
     }
 
+    /// Puts the timeline `source` names on screen and brings it up to date.
+    ///
+    /// Runs as the grid appears, and again whenever what it shows changes:
+    /// another library handed to the same screen, or Personal | All.
+    private func openTimeline(_ source: TimelineSource) async {
+        let outgoing = store
+        // Personal | All on the same grid, as opposed to the grid opening or
+        // being handed another library, which start where they always have.
+        let switching = outgoing.map {
+            $0.source != source && $0.source.spaceID == source.spaceID
+        } ?? false
+        let newStore = session.timelineStore(
+            for: source, zoom: switching ? outgoing?.zoom ?? .day : .day
+        )
+        #if os(iOS)
+        // Says how much library survived. This task runs on every
+        // appearance, so in a tab bar it runs on every tab switch, and it
+        // used to hand back a brand new store each time — the whole grid
+        // discarded and refetched, caught here eight times in three
+        // minutes. Stores are kept per space now, so a healthy line reports
+        // items already in hand; a zero after the first visit means
+        // something is dropping them again.
+        LayoutWatch.shared.note(
+            "timeline task for space \(space.id.uuidString.prefix(8)) — "
+                + "\(newStore.map(loadedCount) ?? 0) items already in hand"
+        )
+        #endif
+        // Whether All can be offered, if a launch that couldn't reach the NAS
+        // never found out. Asks nothing once it's known.
+        if isLibraryHome { Task { await session.loadCapabilities() } }
+        #if os(iOS)
+        // Your library's grid is the one the tab bar folds over, so its
+        // scrolling is what folds the bar back down. See `GridChrome.tabBarOpen`.
+        scrollProgress.foldsTabBar = isLibraryHome
+        #endif
+        if switching, let outgoing, let newStore {
+            await switchTimeline(from: outgoing, to: newStore)
+            return
+        }
+        store = newStore
+        // Loaded once, then kept current. This task also runs every time
+        // the grid comes back into view — from a photo, from another tab —
+        // and each time it fetched the library's whole outline from the NAS
+        // again and rebuilt the grid from it, which on the way back from a
+        // photo landed in the middle of the zoom out. What changed while it
+        // was out of view is all a return needs, and that is usually
+        // nothing: an unchanged library answers with an empty list.
+        // (`refresh` loads a library that isn't yet, and then replays what
+        // changed since a snapshot it put on screen.)
+        //
+        // And what it brings is old news, drawn in place rather than slid
+        // in: a photo someone added to a shared space yesterday is simply
+        // there when you open it. See `TimelineStore.isCaughtUp`.
+        newStore?.beginCatchUp()
+        await newStore?.refresh()
+    }
+
+    /// Personal to All, or back, keeping your place.
+    ///
+    /// The day at the top stays at the top, as it does through a change of
+    /// zoom (`apply`), and a grid resting on the newest stays on the newest.
+    /// Both grids do most of that themselves: handed new days in place, each
+    /// holds whatever was at the top of the screen (`TimelineCollection`'s
+    /// update, `MacTimelineGrid`'s relayout). Only a day the other timeline
+    /// doesn't have — one with nothing but the family's photos in it — needs
+    /// a jump, to the next day it does have.
+    ///
+    /// The grid being left stays up until the one coming has something to
+    /// show: last time's days at once if this device kept them, otherwise the
+    /// NAS's answer. Swapped for a spinner instead, the grid would be built
+    /// again from nothing, open on the newest, and the place would be lost.
+    ///
+    /// The zoom comes along too. It's how close you're standing, not which
+    /// photos are in front of you.
+    private func switchTimeline(from outgoing: TimelineStore, to incoming: TimelineStore) async {
+        // Read before anything moves, as `apply` reads it.
+        let anchor = outgoing.buckets.bucket(atFraction: scrollProgress.fraction)?.key
+        let atNewest = scrollProgress.fraction >= 0.995
+        if incoming.zoom != outgoing.zoom {
+            await incoming.setZoom(outgoing.zoom)
+            guard !Task.isCancelled else { return }
+        }
+        if !incoming.showSaved() {
+            await incoming.refresh()
+            // Flipped back while it was being asked for: the other task has
+            // the screen now.
+            guard !Task.isCancelled else { return }
+        }
+        // Not caught up as it goes on screen, so neither grid takes the other
+        // timeline's photos for changes to slide in and out: the swap is drawn
+        // in place. The refresh below ends the catch-up.
+        incoming.beginCatchUp()
+        store = incoming
+        if !atNewest, let anchor, !incoming.buckets.contains(where: { $0.key == anchor }),
+           let next = Self.day(after: anchor, in: incoming.buckets) {
+            pendingJump = next
+        }
+        await incoming.refresh()
+    }
+
+    /// The first day after `key` among `buckets`, or the newest when none
+    /// comes after it. Keys sort the way their dates do.
+    static func day(after key: String, in buckets: [TimelineBucket]) -> String? {
+        buckets.first(where: { $0.key > key })?.key ?? buckets.last?.key
+    }
+
     /// Restarts the poll when either the space or the foreground state changes.
     private struct PollKey: Equatable {
         let space: UUID
@@ -779,11 +924,15 @@ struct TimelineView: View {
             #if os(iOS)
             collectionGrid(store)
             #elseif os(macOS)
-            if #available(macOS 15.0, *) {
-                macGrid(store)
-            } else {
-                grid(store)
+            Group {
+                if #available(macOS 15.0, *) {
+                    macGrid(store)
+                } else {
+                    grid(store)
+                }
             }
+            // Zoom In / Zoom Out are in the toolbar's View Options menu
+            // (`zoomMenu`), where Photos keeps them.
             #else
             grid(store)
             #endif
@@ -799,9 +948,13 @@ struct TimelineView: View {
     ///
     /// Drag to select is the collection view's own on iPhone and iPad — see
     /// `TimelineCollection.Coordinator.handleSweep`.
+    ///
+    /// `badges` is `familyBadges`, read where the grid is built and handed
+    /// down as a value.
     @ViewBuilder
     private func gridCell(
-        _ item: TimelineItem, size: CGSize, dayItems: [TimelineItem] = []
+        _ item: TimelineItem, size: CGSize, dayItems: [TimelineItem] = [],
+        badges: FamilyBadges = .none
     ) -> some View {
         #if os(macOS)
         // One branch, always. There used to be two — a selecting cell and a
@@ -811,7 +964,10 @@ struct TimelineView: View {
         // nothing but select more.
         //
         // A Mac tile answers all three gestures at once and always has.
-        PhotoCell(item: item, loader: session.loader, size: size)
+        PhotoCell(
+            item: item, loader: session.loader, size: size,
+            familyBadge: badges.marks(item)
+        )
             .overlay(alignment: .topLeading) {
                 if selection.contains(item) {
                     SelectionMark(isPicked: true).padding(5)
@@ -846,7 +1002,10 @@ struct TimelineView: View {
         if selection.isActive {
             // Identical on every platform: once you're selecting, a click and a
             // tap mean the same thing.
-            PhotoCell(item: item, loader: session.loader, size: size)
+            PhotoCell(
+                item: item, loader: session.loader, size: size,
+                familyBadge: badges.marks(item)
+            )
                 .overlay(alignment: .topLeading) {
                     SelectionMark(isPicked: selection.contains(item)).padding(5)
                 }
@@ -862,7 +1021,10 @@ struct TimelineView: View {
             // Not a NavigationLink: the link consumes the press and pushes the
             // photo, so a long press could never start selection. Tap opens the
             // photo over the grid, long press selects.
-            PhotoCell(item: item, loader: session.loader, size: size)
+            PhotoCell(
+                item: item, loader: session.loader, size: size,
+                familyBadge: badges.marks(item)
+            )
                 .overlay(alignment: .bottomTrailing) {
                     if engine?.recentlyUploaded.contains(item.assetID) == true {
                         UploadStateBadge(state: .uploaded).padding(5)
@@ -933,6 +1095,7 @@ struct TimelineView: View {
             albumID: albumID,
             session: session,
             uploads: macUploads,
+            libraryOf: { library(of: $0) },
             onReturn: { macReturn(to: $0) }
         )
     }
@@ -994,11 +1157,16 @@ struct TimelineView: View {
 
     /// A library tile on the Mac: the picture and its selection, and nothing
     /// that listens. Clicks and the menu belong to the grid as a whole.
-    private func macGridTile(_ entry: GridEntry, size: CGSize) -> some View {
+    private func macGridTile(
+        _ entry: GridEntry, size: CGSize, badges: FamilyBadges
+    ) -> some View {
         Group {
             switch entry {
             case .item(let item):
-                PhotoCell(item: item, loader: session.loader, size: size)
+                PhotoCell(
+                    item: item, loader: session.loader, size: size,
+                    familyBadge: badges.marks(item)
+                )
                     .overlay(alignment: .topLeading) {
                         if selection.contains(item) {
                             SelectionMark(isPicked: true).padding(5)
@@ -1104,7 +1272,7 @@ struct TimelineView: View {
         // added stays (see `SpacePermissions.mayRemove`), and with nothing to
         // remove there is no Delete at all.
         let removable = targets.filter {
-            space.allowsRemoving(addedBy: $0.uploadedBy, by: session.user?.id)
+            library(of: $0).allowsRemoving(addedBy: $0.uploadedBy, by: session.user?.id)
         }.count
         if removable > 0 {
             Button(role: .destructive) {
@@ -1149,7 +1317,7 @@ struct TimelineView: View {
     private func rotateOne(_ item: TimelineItem, _ rotation: MediaRotation) {
         Task {
             _ = try? await session.client?.rotate(
-                spaceID: space.id, assetIDs: [item.assetID], rotation
+                spaceID: library(of: item).id, assetIDs: [item.assetID], rotation
             )
         }
     }
@@ -1158,24 +1326,39 @@ struct TimelineView: View {
     #if !os(tvOS)
     // MARK: - Removing
 
-    /// How many of the selection this person may remove from this space. In a
-    /// shared one that is what they added, or everything if they made it; see
-    /// `SpacePermissions.mayRemove`.
-    private var removableCount: Int {
-        selection.removable(from: space, by: session.user?.id).count
+    /// What of the selection this person may remove, each from the library
+    /// it's in. In a shared one that is what they added, or everything if
+    /// they made it; see `SpacePermissions.mayRemove`.
+    private var removableTargets: [TimelineItem] {
+        selection.removable(by: session.user?.id, libraryOf: library(of:))
     }
 
+    private var removableCount: Int { removableTargets.count }
+
     private var removalTitle: String {
-        switch removableCount {
+        let targets = removableTargets
+        let from = removalPlace(targets)
+        switch targets.count {
         case 0:
             return selection.count == 1 ? "Someone else added this" : "Someone else added these"
         case 1:
             return selection.count == 1
-                ? "Remove this photo from \(space.name)?"
-                : "Remove 1 photo from \(space.name)?"
+                ? "Remove this photo\(from)?"
+                : "Remove 1 photo\(from)?"
         default:
-            return "Remove \(removableCount) photos from \(space.name)?"
+            return "Remove \(targets.count) photos\(from)?"
         }
+    }
+
+    /// " from Romero Family": the library everything removed is in, which
+    /// outside All Photos is always this grid's. Nothing when All Photos has
+    /// picked from more than one; the message says which.
+    private func removalPlace(_ targets: [TimelineItem]) -> String {
+        guard let first = targets.first,
+              targets.allSatisfy({ $0.spaceID == first.spaceID })
+        else { return "" }
+        let name = library(of: first).name
+        return name.isEmpty ? "" : " from \(name)"
     }
 
     /// What removing does, and what of the selection it leaves alone.
@@ -1185,7 +1368,8 @@ struct TimelineView: View {
     /// In a shared album, photos somebody else added stay, and this says so
     /// before anything happens rather than after.
     private var removalMessage: String {
-        let count = removableCount
+        let targets = removableTargets
+        let count = targets.count
         guard count > 0 else { return SpacePermissions.removalRefusal }
         #if os(iOS)
         var text = count == 1
@@ -1195,6 +1379,9 @@ struct TimelineView: View {
         var text = "They go to Recently Deleted on your NAS for \(Retention.days) days. "
             + "Nothing is removed from anyone's phone."
         #endif
+        for note in session.removalNotes(for: targets, libraryOf: library(of:)) {
+            text += "\n\n" + note
+        }
         let kept = selection.count - count
         if kept == 1 {
             text += "\n\nOne other was added by someone else, so it stays. Only they or the shared library's owner can remove it."
@@ -1214,7 +1401,7 @@ struct TimelineView: View {
     private func rotate(_ rotation: MediaRotation) {
         Task {
             let result = await selection.rotate(
-                rotation, in: space, client: session.client
+                rotation, libraryOf: library(of:), client: session.client
             )
             guard let result else { return }
             albumResult = "\(result.updated) item\(result.updated == 1 ? "" : "s") rotated"
@@ -1618,11 +1805,12 @@ struct TimelineView: View {
     /// Draws one entry at the size the layout worked out for it.
     @ViewBuilder
     private func cell(
-        _ entry: GridEntry, size: CGSize, dayItems: [TimelineItem]
+        _ entry: GridEntry, size: CGSize, dayItems: [TimelineItem],
+        badges: FamilyBadges = .none
     ) -> some View {
         switch entry {
         case .item(let item):
-            gridCell(item, size: size, dayItems: dayItems)
+            gridCell(item, size: size, dayItems: dayItems, badges: badges)
         case .placeholder:
             Rectangle().fill(.quaternary)
                 .frame(width: size.width, height: size.height)
@@ -1633,14 +1821,22 @@ struct TimelineView: View {
         }
     }
 
-    /// The density control. Hidden while selecting, where the contextual
-    /// actions take its place.
+    #if os(tvOS)
+    /// The TV's density control, a pill the remote can reach.
     private func zoomBar(_ store: TimelineStore) -> some View {
         ZoomBar(zoom: store.zoom) { newZoom in
             apply(newZoom)
         }
         .padding(.bottom, 6)
     }
+    #else
+    /// Zoom In / Zoom Out, behind one button at the top of the grid.
+    private func zoomMenu<Content: View>(
+        _ store: TimelineStore, @ViewBuilder label: @escaping () -> Content
+    ) -> some View {
+        ZoomMenu(zoom: store.zoom, onChange: { apply($0) }, label: label)
+    }
+    #endif
 
     #if os(iOS)
     /// Opens a photo over the grid, growing it out of its tile.
@@ -1667,10 +1863,13 @@ struct TimelineView: View {
     /// The viewer in the stage over the grid.
     private func stagedViewer(for opened: OpenedPhoto) -> some View {
         AssetDetailView(
-            item: opened.item, space: space, session: session,
+            item: opened.item, space: library(of: opened.item), session: session,
             dayItems: opened.dayItems, pageItems: opened.pageItems,
             onClose: followViewer, onFocus: followFocus
         )
+        // Each photo in its own library as the viewer pages through, which in
+        // All Photos isn't always this grid's.
+        .spaces(library(of:))
         .staged(on: viewerStage)
     }
 
@@ -1843,7 +2042,7 @@ struct TimelineView: View {
             destinationName: first.destination.name,
             newCount: result.shared,
             alreadyCount: first.alreadyCount,
-            source: MoveReview.Source(space: space, assetIDs: result.sourceAssetIDs)
+            source: MoveReview.Source(space: first.source ?? space, assetIDs: result.sourceAssetIDs)
         ))
         #endif
     }
@@ -1851,8 +2050,8 @@ struct TimelineView: View {
 
     /// Takes one step along the zoom ladder, if there is one to take.
     ///
-    /// Shared by the pill, the pinch, and the Mac's toolbar and keyboard
-    /// shortcuts, so they can't drift into disagreeing about what a step does.
+    /// Shared by the View Options menu, the TV's pill and the pinch, so they
+    /// can't drift into disagreeing about what a step does.
     ///
     /// Keeps your place across a density change.
     ///
@@ -1864,17 +2063,6 @@ struct TimelineView: View {
     /// Without this, zooming out to find 2012 and back in to look at it landed
     /// you in 2026, which made the whole control useless for the one thing
     /// people zoom out to do.
-    #if os(macOS)
-    /// Reads the store's zoom, writes through `apply` so the scroll anchor is
-    /// carried across — assigning `store.zoom` directly would change the grid
-    /// under you and drop you at the top of the library.
-    private var zoomBinding: Binding<TimelineZoom> {
-        Binding(
-            get: { store?.zoom ?? .day },
-            set: { apply($0) }
-        )
-    }
-    #endif
 
     private func apply(_ newZoom: TimelineZoom?) {
         guard let newZoom, let store else { return }
@@ -2254,6 +2442,7 @@ struct TimelineView: View {
         let headingHeight = headerHeight
         let areaHeight = areaHeaderHeight
         let libraryHeight = headerLine + 60
+        let badges = familyBadges
         // Grouped once per render, not once per day. See `entries(for:items:queued:)`.
         let queued = queuedByDay
         // Not a day that has loaded and come back empty. That is a day whose
@@ -2312,8 +2501,11 @@ struct TimelineView: View {
                 controller: gridController,
                 selection: selection,
                 // The review is observed by the tiles; *which* review it is
-                // arrives by value, so a new one has to redraw them.
-                cellContext: review.map { AnyHashable(ObjectIdentifier($0)) },
+                // arrives by value, so a new one has to redraw them. So does
+                // the family's badge, which comes and goes with All Photos.
+                cellContext: CellContext(
+                    review: review.map(ObjectIdentifier.init), badges: badges
+                ),
                 entries: { bucket in
                     entries(
                         for: bucket,
@@ -2323,7 +2515,7 @@ struct TimelineView: View {
                 },
                 dayItems: { store.items[$0.key] ?? [] },
                 cell: { entry, size, items in
-                    AnyView(cell(entry, size: size, dayItems: items))
+                    AnyView(cell(entry, size: size, dayItems: items, badges: badges))
                 },
                 header: { AnyView(header($0, height: headingHeight)) },
                 areaHeader: { AnyView(areaHeader($0, height: areaHeight)) },
@@ -2332,6 +2524,7 @@ struct TimelineView: View {
                     await store.loadBucket(key)
                     await prefetchThumbnails(for: key, in: store)
                 },
+                loadSource: store.source,
                 animatesChanges: store.isCaughtUp
             )
             // Edge to edge, under the clock and the tab bar, the way the
@@ -2443,8 +2636,11 @@ struct TimelineView: View {
     /// `MacTimelineGrid` for why it replaced `grid` there.
     @available(macOS 15.0, *)
     private func macGrid(_ store: TimelineStore) -> some View {
-        MacTimelineGrid(
-            space: space.id, buckets: store.buckets, items: store.items,
+        let badges = familyBadges
+        return MacTimelineGrid(
+            // All Photos is a grid of its own: where it was left, and its
+            // layout, kept apart from the library's. See `TimelineSource.gridID`.
+            space: source.gridID, buckets: store.buckets, items: store.items,
             targetHeight: PhotoGridMetrics.targetRowHeight(for: store.zoom),
             spacing: spacing, headerHeight: headerHeight, areaHeaderHeight: areaHeaderHeight,
             total: store.total, progress: scrollProgress, controller: macGridController,
@@ -2460,7 +2656,7 @@ struct TimelineView: View {
             },
             menu: { item in macCellMenu(for: item) }
         ) { entry, size, _ in
-            macGridTile(entry, size: size)
+            macGridTile(entry, size: size, badges: badges)
         } dayHeader: { bucket in
             header(bucket)
         } areaHeader: { name in
@@ -2567,7 +2763,7 @@ struct TimelineView: View {
                                         spacing: spacing,
                                         columns: columns
                                     ) { entry, size in
-                                        cell(entry, size: size, dayItems: items)
+                                        cell(entry, size: size, dayItems: items, badges: familyBadges)
                                     }
                                 }
                             }
@@ -3175,7 +3371,8 @@ struct TimelineView: View {
                     if let spaceSwitcher {
                         spaceSwitcher
                     } else {
-                        Text(space.name)
+                        // "All Photos" while the grid shows every library.
+                        Text(gridTitle)
                             .font(.headline)
                             .lineLimit(1)
                             .accessibilityAddTraits(.isHeader)
@@ -3190,18 +3387,33 @@ struct TimelineView: View {
                 // the corner of the tab bar, the way Photos has it, and it
                 // searches whichever library is on screen — see
                 // `RootTabView.spaceOnScreen`.
-                if space.kind == .shared {
-                    sharedLibraryActions
-                } else {
-                    Button { showPicker = true } label: {
-                        Image(systemName: "plus")
-                            .font(.body.weight(.medium))
-                            .frame(width: 38, height: 38)
-                            .glassCircle(fallback: .regularMaterial)
-                            .contentShape(Circle())
+                HStack(spacing: 8) {
+                    // Zoom In / Zoom Out, behind the button beside Add, where
+                    // Photos keeps them (View Options, beside Select).
+                    if let store {
+                        zoomMenu(store) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.body.weight(.medium))
+                                .frame(width: 38, height: 38)
+                                .glassCircle(fallback: .regularMaterial)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("View Options")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Add Photos")
+                    if space.kind == .shared {
+                        sharedLibraryActions
+                    } else {
+                        Button { showPicker = true } label: {
+                            Image(systemName: "plus")
+                                .font(.body.weight(.medium))
+                                .frame(width: 38, height: 38)
+                                .glassCircle(fallback: .regularMaterial)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add Photos")
+                    }
                 }
             }
             .padding(.horizontal, 14)
@@ -3313,6 +3525,17 @@ struct TimelineView: View {
         }
         #endif
         #if os(macOS)
+        // Zoom In / Zoom Out, behind one button, as Photos keeps them in View
+        // Options. Every grid, and up while a photo is picked: a click picks
+        // one on a Mac, so hiding it then would make the bar jump.
+        if let store {
+            ToolbarItem(placement: .primaryAction) {
+                zoomMenu(store) {
+                    Label("View Options", systemImage: "line.3.horizontal.decrease.circle")
+                }
+                .help("Zoom in or out")
+            }
+        }
         // Edit beside Add, for a shared library or a shared album, the way the
         // phone pairs them in its bar and an album's grid pairs them here: its
         // name, its people, leaving it. Up while a photo is picked too — it is
@@ -3352,33 +3575,26 @@ struct TimelineView: View {
         // the phone uses. A button that only put you *into* a mode, leaving you
         // to then go and pick something, was the longer road to the same place.
         //
-        // The three zoom levels as one control, the way Photos does it.
+        // Your library or every library, where Years / Months / All Photos
+        // used to be, as Photos puts its Personal / Shared / Both. Those three
+        // went unused; zooming moved to the View Options menu beside them.
+        // Only on your own library's grid, and only once the NAS has said it
+        // serves All.
         //
-        // These were a pair of ⌘+ / ⌘− buttons, which is a *relative*
-        // control for what is really a choice between three named things:
-        // going from years to days meant pressing the same button twice
-        // and watching to see where you ended up. A segmented control
-        // shows all three, says which one you are on, and reaches any of
-        // them in one click.
-        //
-        // The labels are Apple's — "All Photos" rather than "Days" —
-        // because that is the wording anyone who has used Photos already
-        // has, and our `.day` zoom is the same thing it names.
-        //
-        // Up while selecting too, as in Photos. It used to go with the rest of
-        // the browsing controls, and the bar jumped every time a selection
-        // began; but how close you are to the library has nothing to do with
-        // what's picked, which a change of zoom keeps.
-        ToolbarItem(placement: .principal) {
-            Picker("Zoom", selection: zoomBinding) {
-                Text("Years").tag(TimelineZoom.year)
-                Text("Months").tag(TimelineZoom.month)
-                Text("All Photos").tag(TimelineZoom.day)
+        // Up while selecting too, as the zoom control was: the bar jumped every
+        // time a selection began, and the choice keeps what's picked anyway.
+        if offersScopeSwitch {
+            ToolbarItem(placement: .principal) {
+                Picker("Show", selection: $chosenScope) {
+                    ForEach(LibraryScope.allCases) { scope in
+                        Text(scope.label).tag(scope)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 180)
+                .help("Show your own library, or every library you're in")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 260)
-            .disabled(store == nil)
         }
         #endif
 
@@ -3445,9 +3661,9 @@ struct TimelineView: View {
     /// Where you are, or what you've picked — never both at once.
     private var selectionTitle: String {
         #if os(tvOS) || os(macOS)
-        return space.name
+        return gridTitle
         #else
-        guard selection.isActive else { return space.name }
+        guard selection.isActive else { return gridTitle }
         return selection.count == 1 ? "1 item selected" : "\(selection.count) items selected"
         #endif
     }
@@ -3827,6 +4043,8 @@ private struct MacTimelineChrome: ViewModifier {
     let albumID: UUID?
     @Bindable var session: AppSession
     let uploads: MacUploads
+    /// The library each photo is in. See `TimelineView.library(of:)`.
+    let libraryOf: (TimelineItem) -> SpaceDTO
     /// The viewer closed on this photo. See `TimelineView.macReturn`.
     let onReturn: (TimelineItem) -> Void
     /// The photo the open viewer is showing.
@@ -3836,11 +4054,13 @@ private struct MacTimelineChrome: ViewModifier {
         content
             .navigationDestination(item: $openItem) { opened in
                 AssetDetailView(
-                    item: opened.item, space: space, session: session,
+                    item: opened.item, space: libraryOf(opened.item), session: session,
                     dayItems: opened.dayItems, pageItems: opened.pageItems,
                     showsInfoInitially: opened.showsInfo,
                     onFocus: { showing = $0 }
                 )
+                // Each photo in its own library as the viewer pages through.
+                .spaces(libraryOf)
             }
             .onChange(of: openItem) { old, new in
                 if let new {
@@ -4002,5 +4222,29 @@ private struct SharedSettingsPresentation: ViewModifier {
             await session.albumStore().refresh()
         }
     }
+}
+#endif
+
+/// Which tiles in a grid carry the family's two-people badge. See
+/// `PhotoCell.familyBadge`.
+struct FamilyBadges: Hashable {
+    /// Your library, whose photos carry none. Nil: no tile does.
+    var own: UUID?
+
+    static let none = FamilyBadges(own: nil)
+
+    func marks(_ item: TimelineItem) -> Bool {
+        guard let own else { return false }
+        return item.spaceID != own
+    }
+}
+
+#if os(iOS)
+/// What the iPhone grid's tiles are drawn from that isn't in their own
+/// entries: a change to either redraws them. See
+/// `TimelineCollection.cellContext`.
+private struct CellContext: Hashable {
+    var review: ObjectIdentifier?
+    var badges: FamilyBadges
 }
 #endif

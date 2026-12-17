@@ -1249,21 +1249,10 @@ struct CollectionDetailView: View {
 
     /// The library one photo is in, which everything the viewer does to it
     /// (delete, favorite, share, add to an album) is done in. An album from
-    /// the family's photos holds photos from several libraries.
-    ///
-    /// A shared album's photos sit in a library of the album's own, which
-    /// isn't among the session's libraries: it's found through the album. One
-    /// the app doesn't know at all opens in its own library as a viewer, so
-    /// nothing done to it lands in the wrong library and nothing it can't do
-    /// is offered.
+    /// the family's photos holds photos from several libraries. See
+    /// `AppSession.library(of:known:)`, which All Photos shares.
     private func space(of item: TimelineItem) -> SpaceDTO {
-        if item.spaceID == source.id { return source }
-        if let known = session.spaces.first(where: { $0.id == item.spaceID }) { return known }
-        if let album = session.albumStore().albums.first(where: { $0.spaceID == item.spaceID }),
-           let albumSpace = album.ownSpace {
-            return albumSpace
-        }
-        return SpaceDTO(id: item.spaceID, kind: .shared, name: "", role: .viewer, memberCount: 0)
+        session.library(of: item, known: source)
     }
 
     /// Things that happened, as opposed to filters. Favorites are already a

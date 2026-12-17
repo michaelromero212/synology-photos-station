@@ -11,6 +11,12 @@ import SwiftUI
 /// Kept out of the view so the grid doesn't have to own the work — the actions
 /// outlive the sheet that starts them, and a delete that is halfway through a
 /// list must not stop because a row scrolled away.
+///
+/// Every action is done in each photo's own library, which the grid says
+/// (`libraryOf`): All Photos holds your own photos and the family's side by
+/// side, and turning or tagging one of the family's is done in the library
+/// it's in, by that library's rules. One request per library, not per photo,
+/// where the NAS takes a batch.
 @Observable
 @MainActor
 final class GridSelection {
@@ -62,49 +68,87 @@ final class GridSelection {
         if !contains(item) { picked.append(item) }
     }
 
-    /// Re-times everything picked, in one call.
+    /// Re-times photos, in one call per library they're in: what the date
+    /// editor sends, `items` being the photos it was opened on.
     ///
-    /// One request rather than one per photo: each of these moves a file on the
-    /// NAS, and a batch half-applied across fifty requests is a much worse thing
-    /// to be left holding than one that either largely worked or largely didn't.
-    func setCaptureTimes(
-        _ plan: [EditCaptureTimeRequest.Item], in space: SpaceDTO,
-        client: FrameStationClient?
+    /// One request per library rather than one per photo: each of these moves
+    /// a file on the NAS, and a batch half-applied across fifty requests is a
+    /// much worse thing to be left holding than one that either largely worked
+    /// or largely didn't. Nil when nothing took.
+    static func setCaptureTimes(
+        _ plan: [EditCaptureTimeRequest.Item], of items: [TimelineItem],
+        libraryOf: (TimelineItem) -> SpaceDTO, client: FrameStationClient?
     ) async -> MediaEditResponse? {
         guard let client, !plan.isEmpty else { return nil }
-        isWorking = true
-        defer { isWorking = false; progress = "" }
-        progress = "Re-dating \(plan.count) item\(plan.count == 1 ? "" : "s")…"
-        do {
-            return try await client.setCaptureTimes(spaceID: space.id, items: plan)
-        } catch {
-            lastError = error.localizedDescription
-            return nil
+        var libraryOfAsset: [UUID: UUID] = [:]
+        for item in items { libraryOfAsset[item.assetID] = libraryOf(item).id }
+        var order: [UUID] = []
+        var batches: [UUID: [EditCaptureTimeRequest.Item]] = [:]
+        for entry in plan {
+            guard let library = libraryOfAsset[entry.assetID] else { continue }
+            if batches[library] == nil { order.append(library) }
+            batches[library, default: []].append(entry)
         }
+        var updated = 0, relocated = 0, tookAny = false
+        for library in order {
+            guard let batch = batches[library],
+                  let result = try? await client.setCaptureTimes(spaceID: library, items: batch)
+            else { continue }
+            updated += result.updated
+            relocated += result.relocated
+            tookAny = true
+        }
+        return tookAny ? MediaEditResponse(updated: updated, relocated: relocated) : nil
     }
 
-    /// Turns everything picked. Returns as soon as the record is written —
-    /// thumbnails are regenerated on the NAS and arrive over delta sync.
+    /// Turns everything picked, one request per library. Returns as soon as
+    /// the records are written — thumbnails are regenerated on the NAS and
+    /// arrive over delta sync. Nil when nothing took.
     func rotate(
-        _ rotation: MediaRotation, in space: SpaceDTO, client: FrameStationClient?
+        _ rotation: MediaRotation, libraryOf: (TimelineItem) -> SpaceDTO,
+        client: FrameStationClient?
     ) async -> MediaEditResponse? {
         guard let client, !picked.isEmpty else { return nil }
         isWorking = true
         defer { isWorking = false; progress = "" }
         progress = "Rotating \(picked.count) item\(picked.count == 1 ? "" : "s")…"
-        do {
-            return try await client.rotate(
-                spaceID: space.id, assetIDs: picked.map(\.assetID), rotation
-            )
-        } catch {
-            lastError = error.localizedDescription
-            return nil
+        var updated = 0, relocated = 0, tookAny = false
+        for (library, items) in Self.grouped(picked, by: libraryOf) {
+            do {
+                let result = try await client.rotate(
+                    spaceID: library.id, assetIDs: items.map(\.assetID), rotation
+                )
+                updated += result.updated
+                relocated += result.relocated
+                tookAny = true
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
+        return tookAny ? MediaEditResponse(updated: updated, relocated: relocated) : nil
+    }
+
+    /// Photos in the order given, grouped by the library each is in, the
+    /// libraries in the order their first photo came.
+    static func grouped(
+        _ items: [TimelineItem], by libraryOf: (TimelineItem) -> SpaceDTO
+    ) -> [(library: SpaceDTO, items: [TimelineItem])] {
+        var order: [UUID] = []
+        var groups: [UUID: (library: SpaceDTO, items: [TimelineItem])] = [:]
+        for item in items {
+            let library = libraryOf(item)
+            if groups[library.id] == nil {
+                order.append(library.id)
+                groups[library.id] = (library, [])
+            }
+            groups[library.id]?.items.append(item)
+        }
+        return order.compactMap { groups[$0] }
     }
 
     func editTags(
         add: [String], remove: [String],
-        in space: SpaceDTO, client: FrameStationClient?
+        libraryOf: (TimelineItem) -> SpaceDTO, client: FrameStationClient?
     ) async -> Int {
         guard let client, !picked.isEmpty, !(add.isEmpty && remove.isEmpty) else { return 0 }
         isWorking = true
@@ -115,7 +159,7 @@ final class GridSelection {
             progress = "Tagging \(index + 1) of \(picked.count)…"
             do {
                 try await client.editTags(
-                    spaceID: space.id, assetID: item.assetID, add: add, remove: remove
+                    spaceID: libraryOf(item).id, assetID: item.assetID, add: add, remove: remove
                 )
                 changed += 1
             } catch {
@@ -133,17 +177,20 @@ final class GridSelection {
 
     // MARK: - Actions
 
-    /// The selected photos this person may remove from `space`: in a shared
-    /// one, what they added, or everything if they made it. See
-    /// `SpacePermissions.mayRemove`.
-    func removable(from space: SpaceDTO, by user: UUID?) -> [TimelineItem] {
-        picked.filter { space.allowsRemoving(addedBy: $0.uploadedBy, by: user) }
+    /// The selected photos this person may remove from the library each is
+    /// in: in a shared one, what they added, or everything if they made it.
+    /// See `SpacePermissions.mayRemove`.
+    func removable(by user: UUID?, libraryOf: (TimelineItem) -> SpaceDTO) -> [TimelineItem] {
+        picked.filter { libraryOf($0).allowsRemoving(addedBy: $0.uploadedBy, by: user) }
     }
 
-    /// Removes the selected photos this person may remove from this library.
-    /// The rest stay; the confirmation has already said so.
-    func remove(from space: SpaceDTO, client: FrameStationClient?, user: UUID?) async -> Bool {
-        let targets = removable(from: space, by: user)
+    /// Removes the selected photos this person may remove, each from the
+    /// library it's in, and only that copy: the same file in another library
+    /// stays there. The rest stay; the confirmation has already said so.
+    func remove(
+        libraryOf: (TimelineItem) -> SpaceDTO, client: FrameStationClient?, user: UUID?
+    ) async -> Bool {
+        let targets = removable(by: user, libraryOf: libraryOf)
         guard let client, !targets.isEmpty else { return false }
         isWorking = true
         defer { isWorking = false; progress = "" }
@@ -152,7 +199,7 @@ final class GridSelection {
         for (index, item) in targets.enumerated() {
             progress = "Removing \(index + 1) of \(targets.count)…"
             do {
-                try await client.removeAsset(spaceID: space.id, assetID: item.assetID)
+                try await client.removeAsset(spaceID: libraryOf(item).id, assetID: item.assetID)
             } catch {
                 failed += 1
                 lastError = error.localizedDescription

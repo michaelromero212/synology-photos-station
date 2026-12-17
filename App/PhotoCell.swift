@@ -14,6 +14,11 @@ struct PhotoCell: View {
     /// The frame this tile fills. Square on iPhone; on every other platform the
     /// justified grid hands it a width that follows the photo's own shape.
     var size: CGSize
+    /// Marks one of the family's photos in All Photos, as Photos marks the
+    /// Shared Library's: a small two-people glyph. Decided by the grid, which
+    /// knows what it's showing, and handed in as a plain value so a tile reads
+    /// nothing observable to draw itself.
+    var familyBadge = false
 
     @State private var image: PlatformImage?
     @State private var placeholder: PlatformImage?
@@ -31,10 +36,11 @@ struct PhotoCell: View {
     /// hops. That is what a tab switch costs otherwise: the grid is rebuilt, so
     /// every visible cell starts from nothing at the same moment and the whole
     /// screen grays before it fills.
-    init(item: TimelineItem, loader: ThumbnailLoader?, size: CGSize) {
+    init(item: TimelineItem, loader: ThumbnailLoader?, size: CGSize, familyBadge: Bool = false) {
         self.item = item
         self.loader = loader
         self.size = size
+        self.familyBadge = familyBadge
         let cached = loader?.cachedThumbnail(
             assetID: item.assetID, size: PhotoGridMetrics.thumbnailPixels,
             version: item.thumbnailVersion
@@ -156,13 +162,13 @@ struct PhotoCell: View {
         if hasBadge {
             ZStack {
                 durationBadge.frame(maxHeight: .infinity, alignment: .top)
-                favoriteBadge.frame(maxHeight: .infinity, alignment: .bottom)
+                bottomBadges.frame(maxHeight: .infinity, alignment: .bottom)
             }
         }
     }
 
     private var hasBadge: Bool {
-        (item.mediaType == .video && item.durationMs != nil) || item.isFavorite
+        (item.mediaType == .video && item.durationMs != nil) || item.isFavorite || familyBadge
     }
 
     /// Top-right, which is where Synology puts it and — more to the point —
@@ -198,22 +204,36 @@ struct PhotoCell: View {
         }
     }
 
-    /// Bottom-left, where Photos keeps it, and the last free corner.
+    /// The favorite bottom-left, where Photos keeps it, and the family's
+    /// two-people glyph bottom-right, over one darkened band as the duration
+    /// has. Bottom-right is the upload badge's corner too, but that is only
+    /// ever on a photo of your own still on its way, never on one of the
+    /// family's.
     @ViewBuilder
-    private var favoriteBadge: some View {
-        if item.isFavorite {
-            ZStack(alignment: .bottomLeading) {
+    private var bottomBadges: some View {
+        if item.isFavorite || familyBadge {
+            ZStack(alignment: .bottom) {
                 LinearGradient(
                     colors: [.black.opacity(0.45), .clear],
                     startPoint: .bottom, endPoint: .top
                 )
                 .allowsHitTesting(false)
 
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 5)
+                HStack(spacing: 0) {
+                    if item.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 11))
+                    }
+                    Spacer(minLength: 0)
+                    if familyBadge {
+                        Image(systemName: "person.2.fill")
+                            .font(.system(size: 10))
+                            .accessibilityLabel("From a shared library")
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 5)
             }
             .frame(height: 28)
         }

@@ -34,6 +34,10 @@ public enum ServerCapability {
     /// People can be taken off People and put back (`HidePeopleRequest`),
     /// and those taken off are listed (`GET people/hidden`).
     public static let hidePeople = "hide-people"
+    /// Every library the person is in as one timeline, the same file once:
+    /// `GET library/timeline`, `library/timeline/:bucket` and
+    /// `library/changes`. See ALL-PHOTOS.md.
+    public static let allLibraries = "all-libraries"
 }
 
 // MARK: - Reports

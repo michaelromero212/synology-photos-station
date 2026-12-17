@@ -50,15 +50,34 @@ public enum TimelineSnapshotStore {
         return directory
     }
 
-    private static func file(spaceID: UUID, zoom: TimelineZoom) -> URL? {
-        root?.appendingPathComponent("\(spaceID)-\(zoom.rawValue).json")
+    /// Where a timeline's snapshot lives. Internal so tests can tidy up the
+    /// ones they write.
+    static func file(source: TimelineSource, zoom: TimelineZoom) -> URL? {
+        root?.appendingPathComponent("\(source.snapshotName(zoom: zoom)).json")
     }
 
     public static func load(spaceID: UUID, zoom: TimelineZoom) -> TimelineSnapshot? {
-        guard let file = file(spaceID: spaceID, zoom: zoom),
+        load(source: .library(spaceID), zoom: zoom)
+    }
+
+    /// The last timeline this device saw for one library, or for All Photos.
+    /// Each is kept under its own name — see `TimelineSource.snapshotName`.
+    public static func load(source: TimelineSource, zoom: TimelineZoom) -> TimelineSnapshot? {
+        guard let file = file(source: source, zoom: zoom),
               let data = try? Data(contentsOf: file)
         else { return nil }
         return try? FrameStationCoding.decoder.decode(TimelineSnapshot.self, from: data)
+    }
+
+    /// One library's, as `save(manifest:items:cursor:source:zoom:)`.
+    public static func save(
+        manifest: TimelineManifest,
+        items: [String: [TimelineItem]],
+        cursor: Int64,
+        spaceID: UUID,
+        zoom: TimelineZoom
+    ) {
+        save(manifest: manifest, items: items, cursor: cursor, source: .library(spaceID), zoom: zoom)
     }
 
     /// Trims to `maxItems` in manifest order, then writes.
@@ -70,10 +89,10 @@ public enum TimelineSnapshotStore {
         manifest: TimelineManifest,
         items: [String: [TimelineItem]],
         cursor: Int64,
-        spaceID: UUID,
+        source: TimelineSource,
         zoom: TimelineZoom
     ) {
-        guard let file = file(spaceID: spaceID, zoom: zoom) else { return }
+        guard let file = file(source: source, zoom: zoom) else { return }
 
         var kept: [String: [TimelineItem]] = [:]
         var budget = maxItems

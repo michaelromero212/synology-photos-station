@@ -623,7 +623,14 @@ struct AssetDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("It stays on this iPhone. On your NAS it goes to Recently Deleted for \(Retention.days) days, and backup won't add it again.")
+            // And, for a photo the family has too or one in a shared library,
+            // where it stays and who else loses it. See
+            // `AppSession.removalNotes`.
+            Text(
+                (["It stays on this iPhone. On your NAS it goes to Recently Deleted for \(Retention.days) days, and backup won't add it again."]
+                    + session.removalNotes(for: [currentItem]) { space(of: $0) })
+                    .joined(separator: "\n\n")
+            )
         }
         .modifier(ViewerSafetyDialogs(
             reporting: $reporting, blocking: $blocking,
