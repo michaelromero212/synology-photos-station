@@ -348,7 +348,8 @@ struct FloatingTabBar<Tab: Hashable>: View {
         } label: {
             Image(systemName: item.symbol)
                 .font(.system(size: Metrics.glyph, weight: .regular))
-                .foregroundStyle(Color.accentColor)
+                // The bar's one color, as `label(for:)` says.
+                .foregroundStyle(Color.primary)
                 .frame(width: Metrics.height, height: Metrics.height)
                 .glassCircle(interactive: false, fallback: .regularMaterial)
                 .glassMorphID(Self.tabsGlass, in: morphSpace)
@@ -370,19 +371,23 @@ struct FloatingTabBar<Tab: Hashable>: View {
                 // A fixed box, so the three labels share a baseline. Without it
                 // the stack centers each item on its own glyph and "More" — an
                 // ellipsis a third the height of a photograph icon — rides up
-                // level with its neighbours' pictures.
+                // level with its neighbors' pictures.
                 .frame(height: Metrics.glyphBox)
             Text(item.title)
                 .font(.system(size: Metrics.label, weight: .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
-        .foregroundStyle(selection == item.tab ? Color.accentColor : Color.primary)
+        // One color for every item, selected or not: white in the app's dark
+        // appearance, which reads over any photograph. The accent's red was
+        // the hardest thing on the bar to see over a photo (his call,
+        // 2026-12-17), so the bars carry no tint at all.
+        .foregroundStyle(Color.primary)
         .frame(maxWidth: Metrics.itemWidth)
         .frame(height: Metrics.height - Metrics.pillPadding * 2)
-        // The selected item gets a lozenge rather than only a color, which is
+        // The selected item is marked by a lozenge, not a color, which is
         // what makes the current tab findable at a glance over a bright photo
-        // — color alone disappears against a red sunset.
+        // — a color alone disappears against a red sunset.
         .background {
             if selection == item.tab {
                 Capsule().fill(.primary.opacity(0.12))
@@ -410,8 +415,8 @@ struct FloatingTabBar<Tab: Hashable>: View {
 /// you're in. Writes the same remembered choice the Mac's toolbar control
 /// does. See `LibraryScope`.
 ///
-/// Drawn like the bar's own pill — a selected lozenge on glass, the tint for
-/// the choice — rather than as a system segmented control, which at the
+/// Drawn like the bar's own pill — a selected lozenge on glass, in the bar's
+/// one color — rather than as a system segmented control, which at the
 /// bar's height reads as a form field dropped onto the glass. VoiceOver gets
 /// a real segmented picker in its place, which reads the choice out.
 private struct LibraryScopeSwitch: View {
@@ -439,7 +444,7 @@ private struct LibraryScopeSwitch: View {
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .foregroundStyle(scope == option ? Color.accentColor : Color.primary)
+                        .foregroundStyle(Color.primary)
                         .frame(maxWidth: .infinity)
                         .frame(height: Metrics.height - Metrics.pillPadding * 2)
                         .background {

@@ -268,6 +268,10 @@ struct SelectionBar<MoreContent: View>: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
+                // A menu's label takes the accent, which would make More the
+                // one red thing on the bar. The bar has one color, as the tab
+                // bar it stands in for does. See `FloatingTabBar.label(for:)`.
+                .tint(Color.primary)
             }
         }
         .padding(.horizontal, 8)
