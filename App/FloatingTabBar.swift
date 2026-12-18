@@ -390,7 +390,7 @@ struct FloatingTabBar<Tab: Hashable>: View {
         // — a color alone disappears against a red sunset.
         .background {
             if selection == item.tab {
-                Capsule().fill(.primary.opacity(0.12))
+                SelectedLozenge()
             }
         }
         .contentShape(Capsule())
@@ -408,6 +408,22 @@ struct FloatingTabBar<Tab: Hashable>: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Search")
+    }
+}
+
+/// The capsule behind the bar's selected item: the tab you're on, and the
+/// chosen Personal or All.
+///
+/// Darker than the glass around it, as Photos marks its own choice. It was a
+/// white wash at 12%, too faint to say at a glance which item was chosen
+/// (his call, 2026-12-17), and the white labels read better on a darker
+/// lozenge, not worse. In Light appearance the labels are black on light
+/// glass, so there it stays a light gray: a dark one would swallow the label.
+private struct SelectedLozenge: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Capsule().fill(.black.opacity(colorScheme == .dark ? 0.35 : 0.14))
     }
 }
 
@@ -449,7 +465,7 @@ private struct LibraryScopeSwitch: View {
                         .frame(height: Metrics.height - Metrics.pillPadding * 2)
                         .background {
                             if scope == option {
-                                Capsule().fill(.primary.opacity(0.12))
+                                SelectedLozenge()
                                     .matchedGeometryEffect(id: "selected", in: lozenge)
                             }
                         }
