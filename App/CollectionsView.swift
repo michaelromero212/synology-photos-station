@@ -632,7 +632,7 @@ extension CollectionsResponse {
     /// its counts, titles and whatever came or went, with `shown`'s top row
     /// exactly as it is and every card still here under the cover it has.
     func keepingCovers(of shown: CollectionsResponse) -> CollectionsResponse {
-        // Matched on the card, kind and key. The top row isn't in here: it's
+        // Matched on space, kind and key. The top row isn't in here: it's
         // kept whole. The drawn card itself is kept, so each cover keeps the
         // version it was drawn at: the answer's may be a newer picture of the
         // same photo, which waits with the rest of the answer.
@@ -641,12 +641,9 @@ extension CollectionsResponse {
             + shown.trips + (shown.wideTrips ?? []) + shown.days + (shown.wideDays ?? [])
             + (shown.allTrips ?? []) + (shown.allOccasions ?? []) + shown.mediaTypes + shown.revisits
             + (shown.shared ?? []).flatMap(\.cards)
-        // By library too: a day in the family's photos can share its date,
-        // and so its id, with one in yours.
-        func tag(_ card: CollectionSummary) -> String { "\(card.spaceID?.uuidString ?? ""):\(card.id)" }
-        for card in drawnCards where drawn[tag(card)] == nil { drawn[tag(card)] = card }
+        for card in drawnCards where drawn[card.id] == nil { drawn[card.id] = card }
         func keep(_ card: CollectionSummary) -> CollectionSummary {
-            drawn[tag(card)].map(card.withCovers(of:)) ?? card
+            drawn[card.id].map(card.withCovers(of:)) ?? card
         }
 
         // The server leaves each card in the top row out of the sections
@@ -662,11 +659,11 @@ extension CollectionsResponse {
         let freshCards = (featured ?? []) + [hero].compactMap { $0 } + trips + (wideTrips ?? [])
             + days + (wideDays ?? []) + (allTrips ?? []) + (allOccasions ?? [])
             + (shared ?? []).flatMap(\.cards)
-        for card in freshCards where latest[tag(card)] == nil { latest[tag(card)] = card }
+        for card in freshCards where latest[card.id] == nil { latest[card.id] = card }
         func section(_ fresh: [CollectionSummary], shown before: [CollectionSummary]) -> [CollectionSummary] {
             guard showing != coming else { return fresh.map(keep) }
             // As they're drawn, brought up to date, less any that are gone.
-            return before.compactMap { latest[tag($0)].map(keep) }
+            return before.compactMap { latest[$0.id].map(keep) }
         }
         // The From rows are held as Trips is: the row as drawn, brought up to
         // date, while the top row is the one showing. A row the page wasn't
@@ -1207,9 +1204,14 @@ struct CollectionDetailView: View {
     /// Where the next page starts, for a collection that comes a page at a
     /// time: a person's photos. Nil once everything is here.
     @State private var nextOffset: Int?
-    @State private var isLoadingMore = false
+    /// A reload supersedes both the previous load and any page it was adding.
+    @State private var generation = 0
     @State private var isLoading = true
-    @State private var failure: String?
+    private enum Failure {
+        case unavailable
+        case other(String)
+    }
+    @State private var failure: Failure?
     /// Everything, rather than the highlights. Off whenever a collection
     /// opens: a week away is 400 photos, and the best 30 are the way in.
     @State private var showAll = false
@@ -1230,14 +1232,26 @@ struct CollectionDetailView: View {
     private let spacing: CGFloat = PhotoGridMetrics.spacing
     private static let highlightCount = 30
 
-    /// The library the collection's contents are asked of: the shared library
-    /// a card from the family's photos was found in, otherwise the page's own.
-    /// A library you've since left isn't in the session, and the page's is
-    /// asked instead, as an older NAS would have.
-    private var source: SpaceDTO {
-        guard let id = collection.spaceID,
-              let found = session.spaces.first(where: { $0.id == id }) else { return space }
-        return found
+    /// Even an older card with no space of its own belongs to just one page.
+    private var cardID: String { "\(space.id)/\(collection.id)" }
+
+    private var source: CollectionSource {
+        collection.source(libraries: session.spaces, albums: session.albumStore().albums)
+    }
+
+    /// The page can get here ahead of the album list. Give it one chance
+    /// to catch up before saying the album is gone.
+    private func resolveSource() async throws -> SpaceDTO? {
+        var result = source
+        if result == .missing {
+            try await session.albumStore().refreshForLookup()
+            result = source
+        }
+        switch result {
+        case .page: return space
+        case .known(let library): return library
+        case .missing: return nil
+        }
     }
 
     /// Whether the album takes in the family's photos: one on your own page,
@@ -1252,7 +1266,7 @@ struct CollectionDetailView: View {
     /// the family's photos holds photos from several libraries. See
     /// `AppSession.library(of:known:)`, which All Photos shares.
     private func space(of item: TimelineItem) -> SpaceDTO {
-        session.library(of: item, known: source)
+        session.library(of: item, known: collection.spaceID == nil ? space : nil)
     }
 
     /// Things that happened, as opposed to filters. Favorites are already a
@@ -1268,9 +1282,14 @@ struct CollectionDetailView: View {
 
     var body: some View {
         Group {
-            if isLoading, items.isEmpty {
+            if loadedKey != cardID || (isLoading && items.isEmpty) {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let failure, items.isEmpty {
+            } else if case .unavailable = failure {
+                ContentUnavailableView(
+                    "Album Not Available", systemImage: "photo.on.rectangle",
+                    description: Text("It may have been deleted, or you're no longer in it.")
+                )
+            } else if case .other(let failure) = failure, items.isEmpty {
                 ContentUnavailableView(
                     "Can't Open This", systemImage: "wifi.slash", description: Text(failure)
                 )
@@ -1293,11 +1312,12 @@ struct CollectionDetailView: View {
         // rebuilt the view. Keying the load to the collection restarts it the
         // moment the row changes. The highlights switch is part of the key, so
         // flipping it loads the other set.
-        .task(id: "\(collection.spaceID?.uuidString ?? "")\(collection.key)#\(showAll)#\(revision)") { await load() }
+        .task(id: "\(cardID)#\(showAll)#\(revision)") { await load() }
         // A photo deleted from the viewer drops out of the trip it was in, and
         // one restored comes back to it. See `FollowsOwnChanges`.
         .modifier(FollowsOwnChanges(session: session) { await load() })
-        .onChange(of: collection.key) {
+        .id(cardID)
+        .onChange(of: cardID) {
             showAll = false
             highlightsAvailable = false
         }
@@ -1360,11 +1380,11 @@ struct CollectionDetailView: View {
             .padding(.horizontal, spacing)
 
             // The next page, asked for as the end comes into view.
-            if nextOffset != nil {
+            if nextOffset != nil, !isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
-                    .onAppear { Task { await loadMore() } }
+                    .task(id: nextOffset) { await loadMore() }
             }
         }
     }
@@ -1418,59 +1438,92 @@ struct CollectionDetailView: View {
     #endif
 
     private func load() async {
-        guard let client = session.client else { return }
+        guard !Task.isCancelled, let client = session.client else { return }
+        generation += 1
+        let request = generation
         isLoading = true
         // Drop the outgoing collection's photos before fetching, so switching
         // sidebar rows shows *this* collection loading rather than the last
         // one's grid sitting under the new title for a beat. On first appearance
         // `items` is already empty, so this is a no-op there. Switching between
         // highlights and everything keeps the grid up until the other arrives.
-        if loadedKey != collection.key {
+        if loadedKey != cardID {
+            loadedKey = cardID
             items = []
             nextOffset = nil
         }
         failure = nil
-        defer { isLoading = false }
+        defer { if request == generation { isLoading = false } }
         let wantHighlights = offersHighlights && !showAll
         // Coming back to the same collection — a photo taken out of it, say —
         // brings back as many pages as were showing, so the grid doesn't
         // shrink to its first page under someone halfway down it.
-        let showing = loadedKey == collection.key ? items.count : 0
+        let showing = items.count
         do {
+            let resolved = try await resolveSource()
+            guard !Task.isCancelled, request == generation else { return }
+            guard let source = resolved else { return unavailable() }
             var page = try await client.collectionItems(
                 spaceID: source.id, kind: collection.kind, key: collection.key,
                 highlights: wantHighlights ? Self.highlightCount : nil, family: withFamily
             )
+            guard !Task.isCancelled, request == generation else { return }
             var fetched = page.items
             while fetched.count < showing, let offset = page.nextOffset {
                 page = try await client.collectionItems(
                     spaceID: source.id, kind: collection.kind, key: collection.key, offset: offset,
                     family: withFamily
                 )
+                guard !Task.isCancelled, request == generation else { return }
                 fetched += page.items
             }
             items = fetched
             total = page.total
             nextOffset = page.nextOffset
-            loadedKey = collection.key
             if wantHighlights { highlightsAvailable = page.items.count < page.total }
         } catch {
-            failure = ConnectionMonitor.mediaMessage(for: error, state: nil)
+            guard !Task.isCancelled, request == generation else { return }
+            failed(error)
         }
     }
 
     private func loadMore() async {
-        guard let client = session.client, let offset = nextOffset, !isLoadingMore else { return }
-        isLoadingMore = true
-        defer { isLoadingMore = false }
-        let key = collection.key
-        guard let page = try? await client.collectionItems(
-            spaceID: source.id, kind: collection.kind, key: key, offset: offset, family: withFamily
-        ), key == collection.key, offset == nextOffset else { return }
-        // A photo can move between pages while they're read; never twice.
-        let seen = Set(items.map(\.id))
-        items += page.items.filter { !seen.contains($0.id) }
-        nextOffset = page.nextOffset
+        guard !Task.isCancelled, loadedKey == cardID, !isLoading,
+              let client = session.client, let offset = nextOffset else { return }
+        let request = generation
+        do {
+            let resolved = try await resolveSource()
+            guard !Task.isCancelled, request == generation else { return }
+            guard let source = resolved else { return unavailable() }
+            let page = try await client.collectionItems(
+                spaceID: source.id, kind: collection.kind, key: collection.key, offset: offset,
+                family: withFamily
+            )
+            guard !Task.isCancelled, request == generation, offset == nextOffset else { return }
+            // A photo can move between pages while they're read; never twice.
+            let seen = Set(items.map(\.id))
+            items += page.items.filter { !seen.contains($0.id) }
+            nextOffset = page.nextOffset
+        } catch {
+            guard !Task.isCancelled, request == generation, offset == nextOffset else { return }
+            failed(error)
+        }
+    }
+
+    private func failed(_ error: Error) {
+        if collection.sourceUnavailable(for: error) {
+            unavailable()
+        } else {
+            failure = .other(ConnectionMonitor.mediaMessage(for: error, state: nil))
+        }
+    }
+
+    private func unavailable() {
+        items = []
+        nextOffset = nil
+        highlightsAvailable = false
+        total = 0
+        failure = .unavailable
     }
 }
 

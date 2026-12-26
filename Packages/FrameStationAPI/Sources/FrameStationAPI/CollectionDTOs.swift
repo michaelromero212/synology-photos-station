@@ -123,7 +123,10 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
     /// never opens a card in the wrong library.
     public let spaceID: UUID?
 
-    public var id: String { "\(kind.rawValue):\(key)" }
+    public var id: String {
+        let local = "\(kind.rawValue):\(key)"
+        return spaceID.map { "\($0):\(local)" } ?? local
+    }
 
     /// The line the server puts over a single photo it picked for the top
     /// row, and the only mark such a card carries: the smoke tests find

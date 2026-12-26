@@ -2270,6 +2270,13 @@ private struct InformationSheet: View {
         return space.role != .viewer
     }
 
+    /// An album shared with people has its own contributor list. The NAS
+    /// requires a contributor to change a photo's location.
+    private func mayEditLocation(_ detail: AssetDetail) -> Bool {
+        if session.spaces.contains(where: { $0.id == detail.spaceID }) { return true }
+        return session.library(id: detail.spaceID).role != .viewer
+    }
+
     /// In a shared space, for its owner or for whoever the photo counts as
     /// added by. See `SpacePermissions.mayChangeCredit`.
     private func mayEditCredit(_ detail: AssetDetail) -> Bool {
@@ -2321,7 +2328,7 @@ private struct InformationSheet: View {
             InformationPanel(
                 detail: detail,
                 onEditCredit: mayEditCredit(detail) ? { showCreditEditor = true } : nil,
-                onEditLocation: { showLocationEditor = true },
+                onEditLocation: mayEditLocation(detail) ? { showLocationEditor = true } : nil,
                 onEditDate: mayEditDate(detail) ? { showDateEditor = true } : nil,
                 peopleSection: model.photoPeople.flatMap { found in
                     found.faces.isEmpty ? nil : AnyView(

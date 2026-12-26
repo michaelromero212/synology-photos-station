@@ -189,9 +189,9 @@ struct MacRootView: View {
             // a Slo-mo row.
             if !mediaTypes.isEmpty {
                 Section("Media Types") {
-                    ForEach(mediaTypes, id: \.key) { type in
+                    ForEach(mediaTypes) { type in
                         Label(type.title, systemImage: Self.icon(for: type.key))
-                            .tag(MacDestination.mediaType(type.key))
+                            .tag(MacDestination.mediaType(type.id))
                     }
                 }
             }
@@ -336,9 +336,9 @@ struct MacRootView: View {
                 unavailable
             }
 
-        case .mediaType(let key):
+        case .mediaType(let id):
             if let personal = session.personalSpace,
-               let type = mediaTypes.first(where: { $0.key == key }) {
+               let type = mediaTypes.first(where: { $0.id == id }) {
                 CollectionDetailView(session: session, space: personal, collection: type)
             } else {
                 ProgressView()

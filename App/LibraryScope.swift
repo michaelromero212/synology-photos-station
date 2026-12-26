@@ -79,12 +79,8 @@ extension AppSession {
 
     func library(id: UUID, known: SpaceDTO? = nil) -> SpaceDTO {
         if let known, known.id == id { return known }
-        if let space = spaces.first(where: { $0.id == id }) { return space }
-        if let album = albumStore().albums.first(where: { $0.spaceID == id }),
-           let albumSpace = album.ownSpace {
-            return albumSpace
-        }
-        return SpaceDTO(id: id, kind: .shared, name: "", role: .viewer, memberCount: 0)
+        return SpaceDTO.known(id: id, libraries: spaces, albums: albumStore().albums)
+            ?? SpaceDTO(id: id, kind: .shared, name: "", role: .viewer, memberCount: 0)
     }
 
     /// A library's name for a sentence — "It stays in Romero Family" — or nil

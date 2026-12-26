@@ -128,13 +128,18 @@ final class AlbumStore {
     /// Asks the NAS now, whatever else is out. `explicit` for a pull to
     /// refresh. See `CollectionsStore.refresh`.
     func refresh(explicit: Bool = false) async {
-        let request = Task { await ask(explicit: explicit) }
+        let request = Task { _ = try? await ask(explicit: explicit) }
         inFlight = request
         await request.value
         if inFlight == request { inFlight = nil }
     }
 
-    private func ask(explicit: Bool) async {
+    /// A missing album only means it's gone after a successful answer.
+    func refreshForLookup() async throws {
+        try await ask(explicit: false)
+    }
+
+    private func ask(explicit: Bool) async throws {
         guard let client = session?.client else { return }
         // Only the first time. A refresh behind a list that is already on
         // screen must not announce itself — this drives the empty state, and
@@ -172,6 +177,7 @@ final class AlbumStore {
             take(response, edits: edits, explicit: explicit, hadList: hadList)
         } catch {
             lastError = error.localizedDescription
+            throw error
         }
     }
 
@@ -450,27 +456,6 @@ enum SharedAlbumTarget {
         case .library(let space), .peopleAlbum(_, let space): space
         case .album, .unavailable: nil
         }
-    }
-}
-
-extension AlbumDTO {
-    /// The space an album shared with people keeps its photos in, as a library
-    /// its grid can show. Nil for any other album.
-    ///
-    /// Only its people are members, and a photo is in it exactly while it is
-    /// in the album — taking one out of the album takes it out of the space —
-    /// so the space's timeline is the album, by date.
-    ///
-    /// Shared, so what somebody else added is theirs to remove, and the
-    /// album's maker may remove anything (`SpacePermissions.mayRemove`), the
-    /// rule the NAS applies to the album's own photos.
-    var ownSpace: SpaceDTO? {
-        guard isSharedWithPeople, let spaceID else { return nil }
-        return SpaceDTO(
-            id: spaceID, kind: .shared, name: name,
-            role: mayManage ? .owner : mayAdd ? .contributor : .viewer,
-            memberCount: (people?.count ?? 0) + 1
-        )
     }
 }
 
@@ -827,7 +812,7 @@ struct AlbumsView: View {
                 layout: layout
             ) {
                 CollectionsShelf(layout: layout) {
-                    ForEach(cards, id: \.featuredID) { card in
+                    ForEach(cards) { card in
                         MemoryCard(session: session, space: space, card: card, look: .hero(size)) {
                             naming = $0
                         }
@@ -1420,12 +1405,6 @@ struct LiveCounts: ViewModifier {
     }
 }
 
-extension CollectionSummary {
-    /// Unique within the top row: the server never puts one set of photos in
-    /// it twice, and the kind keeps two cards apart even if it did.
-    fileprivate var featuredID: String { "\(kind.rawValue)/\(key)" }
-}
-
 /// One card on the Albums page: an album, or a shared library drawn as one,
 /// with its name on the picture like every other card on the page.
 private struct AlbumCard: View {
@@ -1628,7 +1607,7 @@ struct PinnedCards: View {
     /// Videos and screenshots, the kinds Photos pins.
     private var kinds: [CollectionSummary] {
         ["video", "screenshot"].compactMap { key in
-            found.mediaTypes.first { $0.key == key }
+            found.mediaTypes.first { $0.spaceID == nil && $0.key == key }
         }
     }
 
@@ -1845,7 +1824,7 @@ struct MemoriesView: View {
     var body: some View {
         let cards = store.page.map { page in page.featured ?? page.hero.map { [$0] } ?? [] } ?? []
         CollectionsSectionScreen(title: "Memories") { side in
-            ForEach(cards, id: \.featuredID) { card in
+            ForEach(cards) { card in
                 MemoryCard(
                     session: session, space: space, card: card, look: .tile(side: side)
                 ) { naming = $0 }

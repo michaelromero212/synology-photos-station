@@ -83,7 +83,7 @@ struct TraditionView: View {
             #endif
             #if !os(tvOS)
             .toolbar {
-                if let card = tradition.naming {
+                if let card = tradition.naming, card.spaceID == nil {
                     ToolbarItem(placement: .primaryAction) {
                         // A word rather than a symbol: "Aa" alone in the bar
                         // didn't say what it was for.
