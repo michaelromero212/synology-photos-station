@@ -17,10 +17,8 @@ import Vapor
 /// SHA-256, so the same photo can sit in three libraries. All shows it once:
 /// the copy in the library that comes first in `libraries(of:)`'s order (your
 /// own, then shared libraries, then shared albums), the oldest placement
-/// there, then the lowest id. Only a copy the person could see counts, in
-/// being shown and in hiding another: a copy that's deleted, reported, from
-/// someone they blocked, or a part of another photo (a Live Photo's motion, a
-/// stacked file) leaves the next one in line to stand for the file.
+/// there, then the lowest id. Deleted placements, Live Photo motion files
+/// and stacked files leave the next eligible copy in line.
 ///
 /// Every item names the other libraries holding the same file
 /// (`TimelineItem.otherLibraries`), which is how an app says where a photo
@@ -41,7 +39,7 @@ struct LibraryTimelineController: RouteCollection {
     // MARK: - Which copy is shown
 
     /// The placements All shows, as `sa` joined to its asset `a`: in one of
-    /// `libraries`, visible to `userID`, and the first copy of its file.
+    /// `libraries`, visible and the first copy of its file.
     ///
     /// Measured on 70,000 photos of your own and 30,000 of the family's (8,000
     /// of them copies of yours): the anti-join below became a parallel hash
@@ -54,24 +52,21 @@ struct LibraryTimelineController: RouteCollection {
     /// parallel: a CTE is never read by a worker. A bucket of a few hundred
     /// rows answers the same test one copy at a time off `assets_sha256` and
     /// `space_assets_asset_id`.
-    static func shown(in libraries: [UUID], for userID: UUID) -> SQLQueryString {
+    static func shown(in libraries: [UUID]) -> SQLQueryString {
         """
         sa.space_id = ANY(\(bind: libraries)::uuid[])
         AND sa.deleted_at IS NULL
         AND \(unsafeRaw: TimelineController.visible)
-        AND \(Hidden.excluded(for: userID))
         AND NOT EXISTS (
-            SELECT 1 \(copies(in: libraries, for: userID))
+            SELECT 1 \(copies(in: libraries))
               AND (array_position(\(bind: libraries)::uuid[], s2.space_id), s2.uploaded_at, s2.id)
                 < (array_position(\(bind: libraries)::uuid[], sa.space_id), sa.uploaded_at, sa.id)
         )
         """
     }
 
-    /// Every placement in `libraries` of the file `a` holds that `userID`
-    /// could see, as `s2` and its asset `a2`, `sa`'s own included: a `FROM`
-    /// and `WHERE` to finish.
-    private static func copies(in libraries: [UUID], for userID: UUID) -> SQLQueryString {
+    /// All visible copies of the file in these libraries, including this one.
+    private static func copies(in libraries: [UUID]) -> SQLQueryString {
         """
         FROM assets a2
         JOIN space_assets s2 ON s2.asset_id = a2.id
@@ -79,16 +74,15 @@ struct LibraryTimelineController: RouteCollection {
           AND s2.space_id = ANY(\(bind: libraries)::uuid[])
           AND s2.deleted_at IS NULL
           AND \(unsafeRaw: TimelineController.visible(asset: "a2"))
-          AND \(Hidden.excluded(for: userID, placement: "s2"))
         """
     }
 
     /// The other libraries holding `sa`'s file, in `libraries`' order, as a
     /// `uuid[]` column: empty when there are none.
-    private static func otherLibraries(in libraries: [UUID], for userID: UUID) -> SQLQueryString {
+    private static func otherLibraries(in libraries: [UUID]) -> SQLQueryString {
         """
         ARRAY(
-            SELECT s2.space_id \(copies(in: libraries, for: userID))
+            SELECT s2.space_id \(copies(in: libraries))
               AND s2.space_id <> sa.space_id
             GROUP BY s2.space_id
             ORDER BY min(array_position(\(bind: libraries)::uuid[], s2.space_id))
@@ -113,7 +107,7 @@ struct LibraryTimelineController: RouteCollection {
             SELECT 1 FROM space_asset_favorites f
             WHERE f.space_asset_id = sa.id AND f.user_id = \(bind: userID)
         ) AS "isFavorite",
-        \(otherLibraries(in: libraries, for: userID)) AS "otherLibraries"
+        \(otherLibraries(in: libraries)) AS "otherLibraries"
         """
     }
 
@@ -144,7 +138,7 @@ struct LibraryTimelineController: RouteCollection {
             // days in more than one place (you at home, your sister at hers),
             // and counting and reading apart took the copies out twice: 420 ms
             // against 335 for this, with 190 for your library alone.
-            let photos = try await Self.dayPhotos(in: ids, for: device.userID, on: req.sql)
+            let photos = try await Self.dayPhotos(in: ids, on: req.sql)
             let spread: [String]
             (buckets, spread) = TimelineController.buckets(from: Self.placeRows(photos), zoom: zoom)
             if !spread.isEmpty {
@@ -154,7 +148,7 @@ struct LibraryTimelineController: RouteCollection {
             }
         } else {
             buckets = TimelineController.buckets(
-                from: try await Self.placeRows(zoom: zoom, in: ids, for: device.userID, on: req.sql),
+                from: try await Self.placeRows(zoom: zoom, in: ids, on: req.sql),
                 zoom: zoom
             ).buckets
         }
@@ -193,7 +187,7 @@ struct LibraryTimelineController: RouteCollection {
                    a.lat AS latitude, a.lon AS longitude
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
-            WHERE \(Self.shown(in: ids, for: device.userID))
+            WHERE \(Self.shown(in: ids))
               AND (
                   (a.local_captured_at >= \(unsafeRaw: span.start)
                    AND a.local_captured_at < \(unsafeRaw: span.end))
@@ -285,7 +279,7 @@ struct LibraryTimelineController: RouteCollection {
     /// arrays: 7,000 places by month took longer to decode a row each than
     /// to count (see `dayPhotos`).
     private static func placeRows(
-        zoom: TimelineZoom, in libraries: [UUID], for userID: UUID, on sql: any SQLDatabase
+        zoom: TimelineZoom, in libraries: [UUID], on sql: any SQLDatabase
     ) async throws -> [TimelineController.BucketPlaceRow] {
         struct Row: Decodable {
             let key: String
@@ -319,7 +313,7 @@ struct LibraryTimelineController: RouteCollection {
                        min(\(unsafeRaw: TimelineController.localTime)) AS first
                 FROM space_assets sa
                 JOIN assets a ON a.id = sa.asset_id
-                WHERE \(Self.shown(in: libraries, for: userID))
+                WHERE \(Self.shown(in: libraries))
                 GROUP BY 1, 2
             ) g
             GROUP BY key
@@ -353,7 +347,7 @@ struct LibraryTimelineController: RouteCollection {
     /// because the driver decodes those natively and an array of optionals
     /// the slow way, which cost another 25 ms.
     private static func dayPhotos(
-        in libraries: [UUID], for userID: UUID, on sql: any SQLDatabase
+        in libraries: [UUID], on sql: any SQLDatabase
     ) async throws -> [String: [HeaderPlaces.DayPhoto]] {
         struct Row: Decodable {
             let key: String
@@ -380,7 +374,7 @@ struct LibraryTimelineController: RouteCollection {
                    array_agg(extract(epoch FROM \(unsafeRaw: TimelineController.localTime))::float8) AS times
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
-            WHERE \(Self.shown(in: libraries, for: userID))
+            WHERE \(Self.shown(in: libraries))
             GROUP BY 1
             """).all(decoding: Row.self)
 
@@ -422,7 +416,7 @@ struct LibraryTimelineController: RouteCollection {
     ///
     /// A library's own feed says what happened to each placement. Here a
     /// file can be shown by any one of its copies, and which one can change
-    /// when another copy is added, removed or hidden, so each change is told
+    /// when another copy is added or removed, so each change is told
     /// as where its file now stands: a delete for every copy of it that isn't
     /// the one shown (an app holds at most one, and can't say which), then the
     /// shown copy itself with its item, if any copy is left to show. A
@@ -480,7 +474,7 @@ struct LibraryTimelineController: RouteCollection {
         let changed = Array(Set(page.map(\.entityID)))
         let copies = try await req.sql.raw("""
             SELECT sa.id, a.sha256,
-                   (\(Self.shown(in: ids, for: device.userID))) AS shown
+                   (\(Self.shown(in: ids))) AS shown
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
             WHERE sa.space_id = ANY(\(bind: ids)::uuid[])

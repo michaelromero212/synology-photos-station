@@ -7,7 +7,7 @@
 #  - a file in several of your libraries shows once, as the copy in the first
 #    of them (your own, then shared libraries by name, then shared albums),
 #    then the oldest placement, then the lowest id; a copy you can't see
-#    (deleted, reported, from someone you blocked, a Live Photo's motion, a
+#    (deleted, a Live Photo's motion, a
 #    stacked RAW) neither shows nor hides another;
 #  - the manifest's counts add up to its total, and each bucket's page holds
 #    exactly its count, at day, month and year;
@@ -470,40 +470,16 @@ check "paged one at a time, it ends where one page does" "$CURSOR3" "$since"
 check "over three rows" "3" "$pages"
 check "telling the same" " delete:p_f1 delete:alb_f1 insert:fs_f1 delete:fs_f8 insert:p_f8 insert:fs_f9" "$told"
 
-echo "Reported and blocked"
-# report <library> <placement> <reason>, as Pat. The body is built first:
-# macOS's bash 3.2 brace-expands a quoted JSON body inside "$(…)".
-report(){ local body="{\"placementID\":\"$2\",\"reason\":\"$3\"}"
-  code -X POST "$API/v1/spaces/$1/reports" -H "$AP" -H 'Content-Type: application/json' -d "$body"; }
-check "Pat reports Family Shared's f2" "204" "$(report "$FS" "$S_fs_f2" other)"
-check "and Morgan's m10" "204" "$(report "$FS" "$S_fs_m10" spam)"
-walk "$TP" day
-check "f2 shows from Hale Cousins now, m10 not at all" "26 26" "$(W total)"
-check "f2 from Hale Cousins" "HC" "$(W field hc_f2 spaceID)"
-check "and the copy he reported isn't somewhere else it is" "ALB" "$(W others hc_f2)"
-check "m10 is gone" "NOT SHOWN" "$(W field fs_m10 spaceID)"
-check "Pat blocks Lorie" "204" "$(code -X PUT "$API/v1/blocks/$UL" -H "$AP")"
-walk "$TP" day
-check "her photos go: f2 and f3 from the album, her own ones not at all" \
-  "alb_f2 alb_f3 alb_f4 fs_d3 fs_d4 fs_d5 fs_dn fs_e1 fs_e2 fs_f1 fs_f5b fs_f6a fs_f9 p_d1 p_d2 p_f8 p_jpg p_live p_own1 p_own2" "$(W shown)"
-check "adding up" "20 20" "$(W total)"
-check "every page holds its count" "none" "$(W short)"
-manifest "$TP" day
-check "her afternoon is gone from the two-place day" "-" "$(M areas 2026-05-04)"
-check "Pat unblocks her" "204" "$(code -X DELETE "$API/v1/blocks/$UL" -H "$AP")"
-walk "$TP" day
-check "and they're back" "26 26" "$(W total)"
-
 echo "Leaving a library"
 check "Pat leaves the album" "204" "$(code -X DELETE "$API/v1/albums/$ALBUM/people/me" -H "$AP")"
 walk "$TP" day
 check "f4 is gone with it" "NOT SHOWN" "$(W field alb_f4 spaceID)"
 check "and f1 isn't in it any more" "-" "$(W others fs_f1)"
-check "25, adding up" "25 25" "$(W total)"
+check "26, adding up" "26 26" "$(W total)"
 check "only the libraries he's in" "FS HC Pat's" "$(W libraries)"
 q "INSERT INTO space_members (space_id, user_id, role) VALUES ('$ALB', '$UP', 'contributor') ON CONFLICT DO NOTHING" >/dev/null
 walk "$TP" day
-check "back in, back again" "26 26" "$(W total)"
+check "back in, back again" "27 27" "$(W total)"
 
 # ---------------------------------------------------------------------------
 # The old routes, against the server as it was before All Photos.
@@ -554,9 +530,9 @@ else
   check "all of them answers, but the one that's refused" "1" "$refused"
   check "no item on an old route names other libraries" "0" \
     "$(curl -s "$API/v1/spaces/$FS/timeline/2025-06-01?zoom=day" -H "$AP" | grep -c otherLibraries)"
-  old_health=$(curl -s "$OLD_API/health" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['status'],d['database'],d['migrationsApplied'],d['capabilities'])")
+  old_health=$(curl -s "$OLD_API/health" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['status'],d['database'],d['migrationsApplied'],[c for c in d['capabilities'] if c not in ('account-deletion','report-and-block')])")
   new_health=$(curl -s "$API/health" | python3 -c "import sys,json;d=json.load(sys.stdin);c=d['capabilities'];c.remove('all-libraries');print(d['status'],d['database'],d['migrationsApplied'],c)")
-  check "/health the same but for all-libraries" "$old_health" "$new_health"
+  check "/health agrees after accounting for added and retired capabilities" "$old_health" "$new_health"
   kill $OLD 2>/dev/null; wait $OLD 2>/dev/null; OLD=
 fi
 
@@ -707,11 +683,6 @@ SELECT space_id, 'space_asset', id, op, at FROM (
   UNION ALL
   SELECT sa.space_id, sa.id, 'update', sa.uploaded_at + interval '1 minute' FROM space_assets sa
 ) x ORDER BY at;
-INSERT INTO content_reports (space_asset_id, reporter_id, reason)
-SELECT sa.id, '00000000-0000-0000-0000-00000000000a', 'other'
-FROM space_assets sa JOIN assets a ON a.id = sa.asset_id
-WHERE sa.space_id = '20000000-0000-0000-0000-000000000001' AND a.media_type = 'photo'
-ORDER BY sa.id LIMIT 40;
 INSERT INTO space_asset_favorites (space_asset_id, user_id)
 SELECT sa.id, '00000000-0000-0000-0000-00000000000a' FROM space_assets sa
 WHERE sa.space_id = '10000000-0000-0000-0000-00000000000a' ORDER BY sa.id LIMIT 2000;

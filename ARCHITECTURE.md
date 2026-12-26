@@ -913,8 +913,8 @@ whole access check), with capability `all-libraries`. See ALL-PHOTOS.md.
 - **Each file once.** Copies are asset rows of their own with the same
   SHA-256. The one shown is in the first library (your own, then shared
   libraries by name, then shared albums), then the oldest placement, then the
-  lowest id, counting only copies the caller could see, so a reported or
-  blocked copy hands the file to the next. A parallel hash anti-join on
+  lowest id. Deleted placements, Live Photo motion files and stacked files
+  leave the next eligible copy in line. A parallel hash anti-join on
   `assets_sha256`; nothing is stored, and no migration was needed. Two copies
   in one library (a `--keep-copies` import) show once here, twice in the
   library.
@@ -1962,6 +1962,13 @@ Adopted from Synology, with the gaps filled:
 | **Auto Play Next Video** ✅ | When a clip ends, continue to the next video from the same day. Replaced a "Play All Videos" slideshow mode — watching a day's clips isn't a mode you pick up front, it's what you want after tapping the first one |
 | Cache management ✅ | Size readout, cap (250 MB / 500 MB / 1 GB / 2 GB, default 500), clear. Backs the bounded LRU disk cache. No "unlimited" option: that is the bug it exists to close, not a preference |
 | Deletion settings | See below — **two axes, not one** |
+
+**Removed on December 26, 2026: what was only there for the App Store.** The app
+is for the family through TestFlight, so Blocked People, Report, Block, Delete
+Account and the Terms of Use line are gone, along with their server routes and
+capabilities. Migration 0046 tells every device about photos an old report or
+block had hidden. The tables stay, unused, and a "Former member" keeps their
+photos in the shared libraries.
 
 **Not adopting: "Play Content Over HTTP."** Synology offers it as a workaround
 for self-signed certificates, but it is a security downgrade dressed as a

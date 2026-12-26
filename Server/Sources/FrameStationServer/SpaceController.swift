@@ -46,7 +46,7 @@ struct SpaceController: RouteCollection {
         _ = try req.auth.require(AuthenticatedDevice.self)
         let rows = try await req.sql.raw("""
             SELECT id, display_name AS "displayName" FROM users
-            -- Not a deleted account's leftover row. See `AccountController`.
+            -- Former members still have a row for their shared photos.
             WHERE deleted_at IS NULL
             ORDER BY display_name
             """).all(decoding: UserRow.self)

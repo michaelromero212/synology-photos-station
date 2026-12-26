@@ -728,22 +728,6 @@ final class AppSession {
         return store
     }
 
-    /// Something was put out of this person's sight or brought back: a photo
-    /// reported, someone blocked or unblocked.
-    ///
-    /// None of it is in a library's change log, because the library didn't
-    /// change; one person's view of it did. So the stores that follow that log
-    /// would never hear of it. Each grid asks for its days' counts again,
-    /// which refetches exactly the days that differ, and the Albums page asks
-    /// again on its next visit.
-    func hiddenContentChanged() {
-        for store in timelineStores.values {
-            Task { await store.load() }
-        }
-        albumStoreCache?.expire()
-        for store in collectionsStores.values { store.expire() }
-    }
-
     /// Whose analysis the Albums page and search are built from changed:
     /// the NAS preview went on or off. The library didn't change, so nothing
     /// in its change log says so; the Albums page asks again on its next
@@ -755,17 +739,17 @@ final class AppSession {
     /// A shared library, or an album shared with you, that a tapped
     /// notification asked to open. `RootTabView` opens it, in Albums where
     /// both live, and clears this.
-    var pendingLibrary: PendingLibrary?
+    var pendingLibrary: UUID?
 
     /// Where a tapped notification or inbox row points: a shared library, or
     /// an album shared with you, opened in Albums. Your own library is the
     /// Photos tab already, so it's only chosen.
-    func openShared(_ spaceID: UUID, reviewingReports: Bool = false) async {
+    func openShared(_ spaceID: UUID) async {
         await refreshSpaces()
         if let match = spaces.first(where: { $0.id == spaceID }) {
             selectedSpace = match
             if match.kind == .shared {
-                pendingLibrary = .init(spaceID: spaceID, reviewingReports: reviewingReports)
+                pendingLibrary = spaceID
             }
             return
         }
@@ -774,27 +758,9 @@ final class AppSession {
         let albums = albumStore()
         await albums.refresh()
         if albums.sharedWithPeople.contains(where: { $0.spaceID == spaceID }) {
-            pendingLibrary = .init(spaceID: spaceID, reviewingReports: reviewingReports)
+            pendingLibrary = spaceID
         }
     }
-
-    struct PendingLibrary: Equatable {
-        let spaceID: UUID
-        /// "Someone reported a photo here": open its Edit too, which is where
-        /// reported photos are reviewed.
-        let reviewingReports: Bool
-    }
-
-    /// A library, or an album shared with people, whose reported photos should
-    /// be on screen. Its grid opens its Edit and clears this.
-    var pendingReportReview: UUID?
-
-    #if os(iOS)
-    /// A line of confirmation that outlives the screen it came from: a photo
-    /// reported or a person blocked from the viewer, which closes as it's
-    /// done. Drawn over every tab by `RootTabView`.
-    var toast: ToastMessage?
-    #endif
 
     // MARK: - Device identity
 

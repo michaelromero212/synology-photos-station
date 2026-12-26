@@ -122,7 +122,7 @@ final class AlbumStore {
         await refresh()
     }
 
-    /// Asks again on the next visit. See `AppSession.hiddenContentChanged`.
+    /// Forces a refresh on the next visit.
     func expire() { fetchedAt = nil }
 
     /// Asks the NAS now, whatever else is out. `explicit` for a pull to
@@ -2306,17 +2306,11 @@ struct AlbumSettingsSheet: View {
     /// Who's in it and what each added. Nil until the NAS answers.
     @State private var roster: [SpaceMemberDTO]?
     @State private var rosterFailed = false
-    /// Who you've blocked, for the ⋯ beside each person. Nil where blocking
-    /// isn't offered.
-    @State private var blocked: Set<UUID>?
     @State private var isSaving = false
     @State private var confirmDelete = false
     @State private var confirmLeave = false
     @State private var confirmingAdd: UserDTO?
     @State private var confirmingRemoval: SpaceMemberDTO?
-    @State private var confirmingBlock: SpaceMemberDTO?
-    /// Photos reported in an album you shared, waiting on you.
-    @State private var reports: [ContentReportDTO] = []
     @State private var failure: String?
 
     init(
@@ -2355,7 +2349,6 @@ struct AlbumSettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if current.mayManage && !reports.isEmpty { reportsSection }
                 if current.mayManage { nameSection }
                 if !current.isLibraryAlbum { membersSection }
                 if choosesPeople { addSection }
@@ -2443,23 +2436,6 @@ struct AlbumSettingsSheet: View {
             } message: {
                 Text(removalMessage)
             }
-            .confirmationDialog(
-                "Block \(confirmingBlock?.user.displayName ?? "")?",
-                isPresented: .init(
-                    get: { confirmingBlock != nil },
-                    set: { if !$0 { confirmingBlock = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("Block", role: .destructive) {
-                    guard let target = confirmingBlock else { return }
-                    confirmingBlock = nil
-                    Task { await setBlocked(true, target.user.id) }
-                }
-                Button("Cancel", role: .cancel) { confirmingBlock = nil }
-            } message: {
-                Text(BlockWording.consequences)
-            }
         }
         .macSheetSize()
         .onDisappear(perform: keepTypedName)
@@ -2491,9 +2467,7 @@ struct AlbumSettingsSheet: View {
         }
     }
 
-    /// Everyone in it, you included, with what each added — the rows a
-    /// library's Edit draws, and the same ⋯ beside each: Remove for the
-    /// album's maker, Block for anyone. Yours alone, it's just you.
+    /// The album owner can remove members from the same menu used in libraries.
     private var membersSection: some View {
         Section {
             if let roster {
@@ -2503,16 +2477,8 @@ struct AlbumSettingsSheet: View {
                         member: member,
                         isYou: isYou,
                         canManage: current.mayManage && member.role != .owner,
-                        isBlocked: isYou ? nil : blocked.map { $0.contains(member.user.id) },
                         onRole: nil,
-                        onRemove: { confirmingRemoval = member },
-                        onBlock: { block in
-                            if block {
-                                confirmingBlock = member
-                            } else {
-                                Task { await setBlocked(false, member.user.id) }
-                            }
-                        }
+                        onRemove: { confirmingRemoval = member }
                     )
                 }
             } else if rosterFailed {
@@ -2609,25 +2575,6 @@ struct AlbumSettingsSheet: View {
         }
     }
 
-    /// Photos reported in an album you shared. The same review a library's
-    /// owner gets, in the album's own settings.
-    private var reportsSection: some View {
-        Section {
-            ForEach(reports) { report in
-                ReportedPhotoRow(
-                    report: report, loader: session.loader,
-                    onRemove: { resolve(report, removing: true) },
-                    onKeep: { resolve(report, removing: false) }
-                )
-            }
-        } header: {
-            Text("Reported")
-        } footer: {
-            Text("Remove takes it out of this album for everyone. Keep leaves it here, "
-                + "still hidden from whoever reported it. Who reported it isn't shown.")
-        }
-    }
-
     // MARK: - Wording
 
     private var addTitle: String {
@@ -2670,15 +2617,6 @@ struct AlbumSettingsSheet: View {
             } else {
                 householdFailed = true
             }
-        }
-        guard session.supports(ServerCapability.reportAndBlock),
-              let client = session.client else { return }
-        if current.mayManage, current.isSharedWithPeople, let spaceID = current.spaceID,
-           let open = try? await client.openReports(spaceID: spaceID) {
-            reports = open
-        }
-        if let list = try? await client.blockedUsers() {
-            blocked = Set(list.map(\.id))
         }
     }
 
@@ -2731,22 +2669,6 @@ struct AlbumSettingsSheet: View {
         Task { await store.setPeople(album, to: []) }
     }
 
-    private func setBlocked(_ isBlocked: Bool, _ userID: UUID) async {
-        guard let client = session.client else { return }
-        do {
-            if isBlocked {
-                try await client.block(userID: userID)
-                blocked?.insert(userID)
-            } else {
-                try await client.unblock(userID: userID)
-                blocked?.remove(userID)
-            }
-            session.hiddenContentChanged()
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
     /// Whether the name took. A blank one puts the old one back.
     private func rename() async -> Bool {
         guard nameChanged else {
@@ -2769,25 +2691,6 @@ struct AlbumSettingsSheet: View {
         Task {
             defer { isSaving = false }
             if await rename() { onDone() }
-        }
-    }
-
-    private func resolve(_ report: ContentReportDTO, removing: Bool) {
-        guard let client = session.client, let spaceID = current.spaceID else { return }
-        Task {
-            do {
-                if removing {
-                    try await client.removeAsset(spaceID: spaceID, assetID: report.assetID)
-                }
-                try await client.resolveReports(
-                    spaceID: spaceID, placementID: report.id,
-                    outcome: removing ? .removed : .kept
-                )
-                reports.removeAll { $0.id == report.id }
-                if removing { await store.refresh() }
-            } catch {
-                failure = error.localizedDescription
-            }
         }
     }
 }

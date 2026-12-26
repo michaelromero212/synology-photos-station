@@ -79,7 +79,7 @@ New routes, behind the device token, with the caller's libraries from
   libraries, translated so the client never sees a duplicate: for each changed
   placement, a `delete` unless it is now the shown copy of its file, then an
   `insert` of the file's shown copy if there is one.
-- Every query keeps `TimelineController.visible`, `Hidden.excluded` and
+- Every query keeps `TimelineController.visible` and
   `deleted_at IS NULL`, and picks the shown copy with an anti-join or
   `DISTINCT ON (sha256)`, whichever measures faster.
 - `TimelineItem` gains an optional `otherLibraries: [UUID]?`: the other
@@ -123,7 +123,7 @@ New routes, behind the device token, with the caller's libraries from
 
 - `Scripts/smoke-all-photos.sh` (own port and DB): dedupe, shown-copy order,
   counts that match pages, change translation (a family copy appearing when
-  yours is deleted), hidden/blocked/reported photos left out, non-members
+  yours is deleted), Live Photo motion and stacked files left out, non-members
   refused, old routes unchanged, timings at scale.
 - Kit tests for the source, endpoints and snapshot key.
 - iOS, macOS and tvOS builds; the shrinking bar checked in the simulator.

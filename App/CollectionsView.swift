@@ -129,7 +129,7 @@ final class CollectionsStore {
         await refresh()
     }
 
-    /// Asks again on the next visit. See `AppSession.hiddenContentChanged`.
+    /// Forces a refresh on the next visit.
     func expire() { fetchedAt = nil }
 
     /// Whether the NAS has answered since launch, rather than the page being

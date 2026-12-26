@@ -19,7 +19,7 @@ import Photos
 /// things about them that the app's own backup does. See
 /// `BackgroundUploadExtension` and `BackgroundUploads`.
 enum BackgroundUploadShared {
-    /// The app group, from the bundle's `FSAppGroup`: one for the App Store
+    /// The app group, from the bundle's `FSAppGroup`: one for the TestFlight
     /// build and one for the debug build, so the two never read each other's.
     static var appGroup: String? {
         (Bundle.main.object(forInfoDictionaryKey: "FSAppGroup") as? String)

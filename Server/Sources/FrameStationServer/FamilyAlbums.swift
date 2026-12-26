@@ -135,8 +135,7 @@ enum FamilyAlbums {
         /// Whoever took it, or was credited with it.
         let photographer: UUID
         /// A photo in its own right (not a Live Photo's video half or a
-        /// stacked file), and not hidden from the viewer by a report or a
-        /// block.
+        /// stacked file).
         let usable: Bool
         /// Left out of its library's event album by `EventScope`.
         let outside: Bool
@@ -213,8 +212,7 @@ enum FamilyAlbums {
                    array_agg(COALESCE(a.lat, 'NaN'::float8)) AS lats,
                    array_agg(COALESCE(a.lon, 'NaN'::float8)) AS lons,
                    array_agg(COALESCE(sa.credited_to_user_id, sa.uploaded_by_user_id)) AS photographers,
-                   array_agg(\(unsafeRaw: TimelineController.visible)
-                             AND \(Hidden.excluded(for: viewer))) AS usable,
+                   array_agg(\(unsafeRaw: TimelineController.visible)) AS usable,
                    array_agg(sa.id = ANY(\(bind: Array(outside))::uuid[])) AS outside
                    \(ids)\(more)
             FROM unnest(\(bind: days.sorted())::text[]) AS w(day)
@@ -414,8 +412,7 @@ enum FamilyAlbums {
     /// visit to the page. Kept until the library changes (every upload, edit
     /// and deletion is in its change log, and its count of files catches
     /// anything written around that), the person's analysis has something
-    /// new, they report a photo or block someone or take either back, or
-    /// `foundLifetime` has passed.
+    /// new, or `foundLifetime` has passed.
     ///
     /// Which libraries someone is in is never kept: it's read on every visit,
     /// so one they've left adds nothing from the moment they leave.
@@ -430,18 +427,12 @@ enum FamilyAlbums {
             let holidays: Bool
         }
 
-        /// Where the library, the person's analysis, and what they've hidden
-        /// stood.
+        /// Where the library and the person's analysis stood.
         struct Stamp: Equatable, Sendable {
             let changes: Int64
             let files: Int
             let observed: Int
             let scored: Double
-            /// Their reports and blocks, by how many and the latest: a trip
-            /// of the library's on their page leaves out what they've hidden
-            /// (`Photo.usable`), so one more or one fewer is another page.
-            let hidden: Int
-            let hiddenAt: Double
         }
 
         private var kept: [Key: (found: CollectionsController.FamilyFound, stamp: Stamp, at: Date)] = [:]
@@ -473,37 +464,25 @@ enum FamilyAlbums {
             let files: Int
             let observed: Int
             let scored: Double
-            let hidden: Int
-            let hiddenAt: Double
         }
         // The analysis by when it was scored, not analyzed: the tags a day's
         // evidence reads are scored again whenever the vocabulary changes.
-        // What's hidden is what `Hidden.excluded` reads: a family's few rows.
         let rows = try await sql.raw("""
             WITH seen AS (
                 SELECT count(*)::int AS observed,
                        COALESCE(extract(epoch FROM max(scored_at)), 0)::float8 AS scored
                 FROM nas_observations WHERE user_id = \(bind: viewer)
-            ), reports AS (
-                SELECT count(*)::int AS n, max(created_at) AS at
-                FROM content_reports WHERE reporter_id = \(bind: viewer)
-            ), blocks AS (
-                SELECT count(*)::int AS n, max(created_at) AS at
-                FROM user_blocks WHERE blocker_id = \(bind: viewer)
             )
             SELECT l.id AS library,
                    COALESCE((SELECT max(c.seq) FROM change_log c WHERE c.space_id = l.id), 0)::int8 AS changes,
                    (SELECT count(*) FROM space_assets sa WHERE sa.space_id = l.id AND sa.deleted_at IS NULL)::int AS files,
-                   seen.observed, seen.scored,
-                   reports.n + blocks.n AS hidden,
-                   COALESCE(extract(epoch FROM GREATEST(reports.at, blocks.at)), 0)::float8 AS "hiddenAt"
-            FROM unnest(\(bind: libraries)::uuid[]) AS l(id), seen, reports, blocks
+                   seen.observed, seen.scored
+            FROM unnest(\(bind: libraries)::uuid[]) AS l(id), seen
             """).all(decoding: Row.self)
         var stamps: [UUID: FoundBook.Stamp] = [:]
         for row in rows {
             stamps[row.library] = FoundBook.Stamp(
-                changes: row.changes, files: row.files, observed: row.observed, scored: row.scored,
-                hidden: row.hidden, hiddenAt: row.hiddenAt
+                changes: row.changes, files: row.files, observed: row.observed, scored: row.scored
             )
         }
         return stamps
@@ -1494,7 +1473,6 @@ extension CollectionsController {
         let ids = matcher.fill(album).compactMap(\.id)
         guard !ids.isEmpty else { return taken }
 
-        // A report or block may have landed since fill checked Photo.usable.
         let rows = try await sql.raw("""
             SELECT \(unsafeRaw: TimelineController.itemColumns),
                    EXISTS (
@@ -1505,7 +1483,6 @@ extension CollectionsController {
             JOIN assets a ON a.id = sa.asset_id
             WHERE sa.id = ANY(\(bind: ids)::uuid[])
               AND sa.deleted_at IS NULL
-              AND \(Hidden.excluded(for: viewer))
             ORDER BY \(unsafeRaw: TimelineController.localTime) ASC, sa.id
             LIMIT 500
             """).all(decoding: TimelineController.ItemRow.self)

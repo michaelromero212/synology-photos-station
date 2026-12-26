@@ -170,28 +170,19 @@ struct RootTabView: View {
         .overlay { OverlayViewerLayer(viewer: overlayViewer) }
         .environment(\.overlayViewer, overlayViewer)
         // Whether the NAS can be reached, over every tab. See `ConnectionPill`.
-        // Raised while a toast has the same spot, rather than drawn through it.
         .overlay(alignment: .bottom) {
             if let connection {
                 ConnectionPill(monitor: connection)
-                    .padding(
-                        .bottom,
-                        FloatingTabBarMetrics.contentInset + (session.toast == nil ? 0 : 52)
-                    )
-                    .animation(.spring(duration: 0.35), value: session.toast == nil)
+                    .padding(.bottom, FloatingTabBarMetrics.contentInset)
             }
         }
-        // Over every tab, for what finished as its screen closed. See
-        // `AppSession.toast`.
-        .modifier(GridToast(message: $session.toast))
         // A tapped notification's library, opened the way following a share
         // opens one: the tab first, the library a turn later. See
         // `followShare` for why not both at once.
         .onChange(of: session.pendingLibrary, initial: true) { _, pending in
             guard let pending else { return }
             session.pendingLibrary = nil
-            if pending.reviewingReports { session.pendingReportReview = pending.spaceID }
-            let route = SharedAlbumRoute(spaceID: pending.spaceID)
+            let route = SharedAlbumRoute(spaceID: pending)
             tab = .albums
             DispatchQueue.main.async { albumsPath = [.shared(route)] }
         }
@@ -603,19 +594,12 @@ struct MoreView: View {
     let curation: CurationRunner?
     @State private var showBackup = false
     #endif
-    @State private var showDeleteAccount = false
 
     var body: some View {
         container
         .navigationTitle("More")
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
-        // Blocked People and Delete Account wait on the NAS saying it can do
-        // them. Asked again here in case launch couldn't reach it.
-        .task { await session.loadCapabilities() }
-        .sheet(isPresented: $showDeleteAccount) {
-            DeleteAccountSheet(session: session) { showDeleteAccount = false }
-        }
         #if os(iOS)
         .sheet(isPresented: $showBackup) {
             if let engine {
@@ -658,7 +642,7 @@ struct MoreView: View {
             }
             .padding(.vertical, 6)
         }
-        Section {
+        Section("Library") {
             #if os(iOS)
             Button {
                 showBackup = true
@@ -666,6 +650,11 @@ struct MoreView: View {
                 Label(backupStatus, systemImage: backupIcon)
             }
             .tint(.primary)
+            NavigationLink {
+                CurationSettingsView(session: session, runner: curation)
+            } label: {
+                Label("Curated Albums", systemImage: "sparkles.rectangle.stack")
+            }
             #endif
             NavigationLink {
                 // Pushed, so it needs the bar's room; the same screen opened as
@@ -674,20 +663,6 @@ struct MoreView: View {
                 SpacesView(session: session)
             } label: {
                 Label("Manage Shared Libraries", systemImage: "person.2.badge.gearshape")
-            }
-            #if os(iOS)
-            NavigationLink {
-                CurationSettingsView(session: session, runner: curation)
-            } label: {
-                Label("Curated Albums", systemImage: "sparkles.rectangle.stack")
-            }
-            #endif
-            if session.supports(ServerCapability.reportAndBlock) {
-                NavigationLink {
-                    BlockedPeopleView(session: session)
-                } label: {
-                    Label("Blocked People", systemImage: "hand.raised")
-                }
             }
         }
 
@@ -707,10 +682,19 @@ struct MoreView: View {
             Text("Playback")
         }
 
-        // A tool for chasing a stall, not a setting, so only the build run
-        // from Xcode has it. TestFlight and the App Store get Release builds,
-        // which never show it. The log behind it runs in every build — see
-        // `Diagnostics`.
+        Section("App") {
+            AppearancePicker()
+            Text("Dark keeps the interface out of the way of your photos.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            NavigationLink {
+                CacheManagementView(session: session)
+            } label: {
+                Label("Cache Management", systemImage: "internaldrive")
+            }
+        }
+
+        // Only development builds offer log export. Diagnostics still runs in every build.
         //
         // iOS only: the point of exporting is to read a log from a phone that
         // was on cellular, where the console cannot reach. A Mac can just be
@@ -721,36 +705,15 @@ struct MoreView: View {
         } header: {
             Text("Diagnostics")
         } footer: {
-            Text("Development builds only. Not in TestFlight or App Store builds.")
+            Text("Development builds only. Not in TestFlight builds.")
         }
         #endif
-
-        Section("Offline") {
-            NavigationLink {
-                CacheManagementView(session: session)
-            } label: {
-                Label("Cache Management", systemImage: "internaldrive")
-            }
-        }
-
-        Section {
-            AppearancePicker()
-        } footer: {
-            Text("Dark keeps the interface out of the way of your photos.")
-        }
 
         Section {
             Button(role: .destructive) {
                 session.signOut()
             } label: {
                 Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
-            }
-            if session.supports(ServerCapability.accountDeletion) {
-                Button(role: .destructive) {
-                    showDeleteAccount = true
-                } label: {
-                    Label("Delete Account…", systemImage: "person.crop.circle.badge.xmark")
-                }
             }
         } footer: {
             Text("FrameStation \(Bundle.appVersion)")

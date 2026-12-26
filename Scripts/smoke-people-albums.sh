@@ -59,8 +59,6 @@ libalbum(){ json "$1" POST /v1/albums "{\"name\":\"$2\",\"spaceAssetIDs\":[],\"s
 setpeople(){ json "$1" PUT "/v1/albums/$2/people" "{\"memberIDs\":[$3]}"; }
 addto(){ json "$1" POST "/v1/albums/$2/assets" "{\"spaceAssetIDs\":[$3]}"; }
 rename(){ json "$1" PATCH "/v1/albums/$2" "{\"name\":\"$3\"}"; }
-report(){ json "$1" POST "/v1/spaces/$2/reports" "{\"placementID\":\"$3\",\"reason\":\"spam\"}"; }
-resolve(){ json "$1" POST "/v1/spaces/$2/reports/$3/resolve" "{\"outcome\":\"$4\"}"; }
 newlibrary(){ curl -s -X POST "$API/v1/spaces" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
   -d "{\"name\":\"$2\",\"memberIDs\":[$3]}" | jq '["id"]'; }
 
@@ -172,23 +170,11 @@ check "renaming it renames what its notifications say" "Big Trip" \
 check "a name nobody has is passed over" "None" \
   "$(newalbum "$AT" Solo "" "$(ids 00000000-0000-0000-0000-000000000001)" >/dev/null; reply | py 'd.get("spaceID")')"
 
-echo "Reporting and blocking in one"
 TP=$(curl -s "$API/v1/albums/$TRIP/items" -H "Authorization: Bearer $DT" | py 'd["items"][0]["id"]')
-check "Dee can report a photo in it" "204" "$(report "$DT" "$TRIPSPACE" "$TP")"
-check "and it's hidden from her" "1" "$(count "$DT" "$TRIP")"
-check "not from Ann" "2" "$(count "$AT" "$TRIP")"
-check "Dee blocks Ann" "204" "$(call "$DT" -X PUT "$API/v1/blocks/$ANN")"
-check "and sees none of Ann's" "0" "$(count "$DT" "$TRIP")"
-check "unblocking" "204" "$(call "$DT" -X DELETE "$API/v1/blocks/$ANN")"
-check "Ann has it to review, in the album's Edit" "1" \
-  "$(call "$AT" "$API/v1/spaces/$TRIPSPACE/reports" >/dev/null; reply | py 'len(d["reports"])')"
-check "Dee can't read what's reported" "403" "$(call "$DT" "$API/v1/spaces/$TRIPSPACE/reports")"
+check "Ann sees both photos too" "2" "$(count "$AT" "$TRIP")"
 TPASSET=$(q "SELECT asset_id FROM space_assets WHERE id = '$TP'")
 check "Ann takes it out" "204" "$(call "$AT" -X DELETE "$API/v1/spaces/$TRIPSPACE/assets/$TPASSET")"
-check "and closes its report" "204" "$(resolve "$AT" "$TRIPSPACE" "$TP" removed)"
 check "it's out of the album" "1" "$(count "$AT" "$TRIP")"
-check "nothing left to review" "0" \
-  "$(call "$AT" "$API/v1/spaces/$TRIPSPACE/reports" >/dev/null; reply | py 'len(d["reports"])')"
 
 echo "Taking photos out, and deleting"
 TRIP2=$(curl -s "$API/v1/albums/$TRIP/items" -H "Authorization: Bearer $AT" | py 'd["items"][0]["id"]')
@@ -248,14 +234,10 @@ check "a live copy stays out of it" "0" "$(deletes "$S" "$NEWICE" "$LIVE")"
 check "so does a library" "0" "$(deletes "$S" "$LIB" "$OTHER")"
 check "and an album space with nobody left" "0" "$(deletes "$S" "$TRIPSPACE" "$TRIP2")"
 
-echo "When the owner deletes their account"
 check "Ann shares Beach with Ben" "200" \
   "$(newalbum "$AT" Beach "$(ids "$(pid "$AP" "$P1")")" "$(ids "$BEN")")"
 BEACH=$(reply | jq '["id"]')
-check "Ann deletes her account" "204" "$(call "$AT" -X DELETE "$API/v1/me")"
-check "Beach passes to Ben" "True" "$(album "$BT" "$BEACH" | py 'd["canManage"]')"
-check "with its photo" "1" "$(count "$BT" "$BEACH")"
-check "Iceland, hers alone, goes with her" "0" "$(q "SELECT count(*) FROM albums WHERE id = '$ICE'")"
+check "Ben sees the beach photo" "1" "$(count "$BT" "$BEACH")"
 
 echo
 echo "$PASS passed, $FAIL failed"

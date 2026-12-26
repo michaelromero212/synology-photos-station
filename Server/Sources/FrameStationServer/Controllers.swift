@@ -43,8 +43,6 @@ struct HealthController: RouteCollection {
             revision: Build.revision,
             capabilities: [
                 BackgroundUploadRequest.capability,
-                ServerCapability.accountDeletion,
-                ServerCapability.reportAndBlock,
                 ServerCapability.peopleAlbums,
                 ServerCapability.deletedPreview,
                 ServerCapability.searchSuggestions,

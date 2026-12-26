@@ -1,5 +1,4 @@
 #if os(macOS)
-import FrameStationAPI
 import SwiftUI
 
 /// Preferences, behind ⌘,.
@@ -13,8 +12,6 @@ import SwiftUI
 struct MacSettingsView: View {
     @Bindable var session: AppSession
     @State private var showCache = false
-    @State private var showBlocked = false
-    @State private var showDeleteAccount = false
 
     var body: some View {
         TabView {
@@ -24,7 +21,7 @@ struct MacSettingsView: View {
         // Stated rather than inferred: a Settings scene has no parent to size
         // against and will otherwise shrink to its tightest content, which for
         // two short forms is a panel too small to read.
-        .frame(width: 480, height: 300)
+        .frame(width: 480, height: 400)
     }
 
     private var general: some View {
@@ -49,19 +46,6 @@ struct MacSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        }
-        .formStyle(.grouped)
-    }
-
-    private var account: some View {
-        Form {
-            Section {
-                LabeledContent("Signed in as", value: session.displayName)
-                if let host = session.serverHost {
-                    LabeledContent("Server", value: host)
-                }
-                LabeledContent("Version", value: Bundle.appVersion)
-            }
 
             Section {
                 // A sheet, not a NavigationLink. A Settings scene has no
@@ -72,50 +56,9 @@ struct MacSettingsView: View {
                 } label: {
                     Label("Cache Management", systemImage: "internaldrive")
                 }
-            } header: {
-                Text("Offline")
-            }
-
-            if session.supports(ServerCapability.reportAndBlock) {
-                Section {
-                    Button {
-                        showBlocked = true
-                    } label: {
-                        Label("Blocked People", systemImage: "hand.raised")
-                    }
-                }
-            }
-
-            Section {
-                Button("Sign Out", role: .destructive) { session.signOut() }
-                if session.supports(ServerCapability.accountDeletion) {
-                    Button("Delete Account…", role: .destructive) {
-                        showDeleteAccount = true
-                    }
-                }
             }
         }
         .formStyle(.grouped)
-        .task { await session.loadCapabilities() }
-        .sheet(isPresented: $showDeleteAccount) {
-            DeleteAccountSheet(session: session) { showDeleteAccount = false }
-        }
-        .sheet(isPresented: $showBlocked) {
-            VStack(spacing: 0) {
-                NavigationStack {
-                    BlockedPeopleView(session: session, underTabBar: false)
-                }
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("Done") { showBlocked = false }
-                        .keyboardShortcut(.defaultAction)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-            }
-            .frame(width: 420, height: 380)
-        }
         .sheet(isPresented: $showCache) {
             VStack(spacing: 0) {
                 CacheManagementView(session: session)
@@ -130,6 +73,23 @@ struct MacSettingsView: View {
             }
             .frame(width: 460, height: 420)
         }
+    }
+
+    private var account: some View {
+        Form {
+            Section {
+                LabeledContent("Signed in as", value: session.displayName)
+                if let host = session.serverHost {
+                    LabeledContent("Server", value: host)
+                }
+                LabeledContent("Version", value: Bundle.appVersion)
+            }
+
+            Section {
+                Button("Sign Out", role: .destructive) { session.signOut() }
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 #endif

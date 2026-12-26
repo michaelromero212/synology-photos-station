@@ -10,7 +10,7 @@
 #  - faces are sealed, and nothing reaches any endpoint;
 #  - the same file gives the same answer twice;
 #  - turning curation off, deleting AI data, removing a person, deleting a
-#    photo for good, leaving a family library and deleting an account all
+#    photo for good, and leaving a family library all
 #    take it away;
 #  - an analyzer that's gone, or one that lies, never breaks the server.
 #
@@ -380,7 +380,7 @@ check "and leaves nothing behind" "off:0:0" \
 cli analysis enroll Neighbor >/dev/null
 until_true 90 '[ "$(q "SELECT count(*) FROM nas_analysis WHERE user_id = '"'$U2'"'")" = "2" ]'
 check "the neighbor, once enrolled, is analyzed" "2" "$(q "SELECT count(*) FROM nas_analysis WHERE user_id = '$U2'")"
-check "deleting an account answers" "204" "$(code -X DELETE "$API/v1/me" -H "$A2")"
+has "the neighbor can stop analysis too" "Neighbor: no longer analyzed by the NAS" "$(cli analysis remove Neighbor)"
 check "and takes their analysis with it" "0:off" \
   "$(q "SELECT (SELECT count(*) FROM nas_analysis WHERE user_id = '$U2') || ':' || nas_analysis FROM users WHERE id = '$U2'")"
 

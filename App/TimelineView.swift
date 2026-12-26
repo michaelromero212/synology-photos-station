@@ -260,9 +260,6 @@ struct TimelineView: View {
     #if !os(tvOS)
     /// A shared library's settings, or a shared album's, from Edit.
     @State private var showLibrarySettings = false
-    /// Photos members have reported here, for the owner's Edit. See
-    /// `SpaceMembersView.reportsSection`.
-    @State private var openReports = 0
     /// Back out of a shared library or album once it is no longer yours to
     /// look at. See `DismissHandle` for why the Mac can't read `\.dismiss`
     /// here.
@@ -621,7 +618,7 @@ struct TimelineView: View {
         ))
         .modifier(SharedSettingsPresentation(
             session: session, space: space, albumID: albumID,
-            isPresented: $showLibrarySettings, openReports: $openReports,
+            isPresented: $showLibrarySettings,
             leave: leave, reload: { await store?.refresh() }
         ))
         #endif
@@ -3453,21 +3450,9 @@ struct TimelineView: View {
                     .padding(.leading, 16)
                     .padding(.trailing, 8)
                     .frame(height: 38)
-                    // Something reported, waiting on this owner. A dot, as the
-                    // bell's unread mark is, rather than a number in the bar.
-                    .overlay(alignment: .topTrailing) {
-                        if openReports > 0 {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 8, height: 8)
-                                .offset(x: -2, y: 7)
-                                .accessibilityHidden(true)
-                        }
-                    }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(openReports > 0 ? "Reported photos to review" : "")
 
             Button { showPicker = true } label: {
                 Image(systemName: "plus")
@@ -3480,8 +3465,6 @@ struct TimelineView: View {
         }
         .padding(.trailing, 2)
         .glassCapsule(fallback: .regularMaterial)
-        // Its sheet, its reports and the notification that opens it are
-        // `SharedSettingsPresentation`'s, which the Mac's Edit shares.
     }
 
     /// Adds what the picker sent to the album this grid is, once it's on the
@@ -4116,17 +4099,13 @@ private struct MacTimelineChrome: ViewModifier {
 #endif
 
 #if !os(tvOS)
-/// Edit for a shared library or an album shared with people: its settings
-/// sheet, the reported photos waiting on its owner, and the notification that
-/// opens it. Shared by the iPhone's floating bar and the Mac's toolbar, so the
-/// two can't drift — Family Shared had Edit on the phone and none on the Mac.
+/// Settings for a shared library or album, opened from the iPhone bar or Mac toolbar.
 private struct SharedSettingsPresentation: ViewModifier {
     @Bindable var session: AppSession
     let space: SpaceDTO
     /// The album the grid is, if it's one. See `TimelineView.albumID`.
     let albumID: UUID?
     @Binding var isPresented: Bool
-    @Binding var openReports: Int
     let leave: DismissHandle
     /// Asks for the grid's photos again.
     let reload: () async -> Void
@@ -4138,14 +4117,6 @@ private struct SharedSettingsPresentation: ViewModifier {
             content
                 .background { DismissCatcher(handle: leave) }
                 .sheet(isPresented: $isPresented, onDismiss: closed) { settings }
-                .task(id: space.id) { await countReports() }
-                // A tapped "someone reported a photo" lands here, on the
-                // screen that reviews it. See `PushRegistrar.open`.
-                .onChange(of: session.pendingReportReview, initial: true) { _, spaceID in
-                    guard spaceID == space.id else { return }
-                    session.pendingReportReview = nil
-                    isPresented = true
-                }
         } else {
             content
         }
@@ -4179,18 +4150,6 @@ private struct SharedSettingsPresentation: ViewModifier {
         }
     }
 
-    /// How many reported photos wait on this library's owner. Nothing is
-    /// asked of a NAS without reports, or for anyone but the owner, who alone
-    /// may read them.
-    private func countReports() async {
-        guard space.role == .owner, let client = session.client else { return }
-        await session.loadCapabilities()
-        guard session.supports(ServerCapability.reportAndBlock),
-              let reports = try? await client.openReports(spaceID: space.id)
-        else { return }
-        openReports = reports.count
-    }
-
     /// A new name reaches the title and the Albums page; leaving takes you
     /// back out, rather than leaving you in a library or album that is no
     /// longer yours to look at.
@@ -4208,7 +4167,6 @@ private struct SharedSettingsPresentation: ViewModifier {
             Task {
                 await session.albumStore().refresh()
                 await reload()
-                await countReports()
             }
             return
         }
@@ -4219,7 +4177,6 @@ private struct SharedSettingsPresentation: ViewModifier {
                 leave.dismiss()
                 return
             }
-            await countReports()
             await session.albumStore().refresh()
         }
     }

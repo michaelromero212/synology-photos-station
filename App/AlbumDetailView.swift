@@ -98,14 +98,6 @@ struct AlbumDetailView: View {
                 onDeleted: { wasDeleted = true }
             ) { showSettings = false }
         }
-        // A tapped "someone reported a photo" in an album you shared lands
-        // here, and its Edit is where reported photos are reviewed. See
-        // `AppSession.openShared`.
-        .onChange(of: session.pendingReportReview, initial: true) { _, spaceID in
-            guard let spaceID, spaceID == album.spaceID else { return }
-            session.pendingReportReview = nil
-            showSettings = true
-        }
         #if os(iOS)
         .sheet(isPresented: $showPicker) {
             if let space = session.personalSpace {
@@ -298,8 +290,7 @@ struct AlbumDetailView: View {
     /// After the settings close: back to the Albums page if they deleted the
     /// album or left it, otherwise the album as it now is, so a new name
     /// reaches the title. Its photos are asked for again too: sharing an album
-    /// puts them in its own space, under new ids, and a reported photo can
-    /// have been taken out.
+    /// puts them in its own space under new IDs.
     private func settingsClosed() {
         if wasDeleted {
             leave.dismiss()

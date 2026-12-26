@@ -728,7 +728,7 @@ faces are used for anything.
     keeps no face template for that person; the curation switch stops
     analysis; and there's `analysis remove`. Photos someone adds to a shared
     library can still be recognized for the others in it (§6, rule 7).
-15. **Can people delete it?** Yes: "Delete AI data", account deletion, and
+15. **Can people delete it?** Yes: "Delete AI data" and
     `RetentionWorker`'s hourly pass after a permanent delete, which runs
     whether or not the analyzer does. The pass takes the NAS's analysis, its
     faces and the names given to them once no library the person belongs to

@@ -105,11 +105,10 @@ struct MacRootView: View {
         .onChange(of: session.pendingLibrary, initial: true) { _, pending in
             guard let pending else { return }
             session.pendingLibrary = nil
-            if pending.reviewingReports { session.pendingReportReview = pending.spaceID }
-            if session.spaces.contains(where: { $0.id == pending.spaceID }) {
-                selection = .space(pending.spaceID)
+            if session.spaces.contains(where: { $0.id == pending }) {
+                selection = .space(pending)
             } else if let album = albums.sharedWithPeople
-                .first(where: { $0.spaceID == pending.spaceID }) {
+                .first(where: { $0.spaceID == pending }) {
                 selection = .album(album.id)
             }
         }

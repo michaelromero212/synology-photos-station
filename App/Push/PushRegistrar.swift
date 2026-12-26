@@ -161,19 +161,8 @@ extension PushRegistrar: UNUserNotificationCenterDelegate {
         guard let raw = info[PushPayloadKey.spaceID] as? String,
               let spaceID = UUID(uuidString: raw)
         else { return }
-        let isReport = info[PushPayloadKey.kind] as? String == PushPayloadKey.kindReport
-        await open(spaceID, reviewingReports: isReport)
-    }
-
-    private func open(_ spaceID: UUID, reviewingReports: Bool) async {
-        // Tapping "Morgan added 3 photos" should land on that space, not
-        // wherever you happened to be last.
-        //
-        // Choosing it used to be all this did, and since shared libraries
-        // moved into Albums nothing on screen follows the choice: the tap
-        // opened the app wherever it was. Asking `RootTabView` to open the
-        // library, or the album, is what lands there.
-        await session?.openShared(spaceID, reviewingReports: reviewingReports)
+        // Every visible notification opens its library or album by space ID.
+        await session?.openShared(spaceID)
     }
 }
 #endif

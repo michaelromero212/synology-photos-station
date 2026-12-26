@@ -1,5 +1,10 @@
 # App Store listing
 
+> **The App Store plan ended on December 26, 2026.** FrameStation is for the
+> family, through TestFlight. This file is kept for reference. Report, Block,
+> Delete Account and the Terms of Use line it mentions are gone from the app
+> and the server.
+
 What to enter in App Store Connect for **FrameStation Photos**. SHIPPING.md covers
 getting a build uploaded; this covers everything around it.
 

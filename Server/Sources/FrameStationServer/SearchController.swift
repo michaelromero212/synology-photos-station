@@ -73,7 +73,6 @@ struct SearchController: RouteCollection {
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
               AND t.term LIKE \(bind: pattern)
               \(offered)
             GROUP BY t.term
@@ -92,7 +91,6 @@ struct SearchController: RouteCollection {
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
               AND t.term LIKE \(bind: pattern)
               \(offered)
             """).first(decoding: CountRow.self)?.total ?? 0
@@ -132,7 +130,6 @@ struct SearchController: RouteCollection {
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: place) IS NOT NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
             GROUP BY 1
             ORDER BY count DESC, name ASC
             LIMIT \(bind: Self.suggestedPlaces)
@@ -155,7 +152,6 @@ struct SearchController: RouteCollection {
                 WHERE sa.space_id = \(bind: spaceID)
                   AND sa.deleted_at IS NULL
                   AND \(unsafeRaw: TimelineController.visible)
-                  AND \(Hidden.excluded(for: device.userID))
                   AND t.term = ANY(\(bind: CurationVocabulary.suggestable.sorted())::text[])
                 GROUP BY t.term
                 HAVING count(*) >= \(bind: Self.suggestedThingMinimum)
@@ -178,7 +174,6 @@ struct SearchController: RouteCollection {
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
             ORDER BY 1 DESC
             """).all(decoding: YearRow.self)
         let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
@@ -261,7 +256,6 @@ struct SearchController: RouteCollection {
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: place) IS NOT NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
               AND \(unsafeRaw: place) ILIKE \(bind: pattern)
             GROUP BY 1
             ORDER BY \(unsafeRaw: ordering)
@@ -279,7 +273,6 @@ struct SearchController: RouteCollection {
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: place) IS NOT NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
               AND \(unsafeRaw: place) ILIKE \(bind: pattern)
             """).first(decoding: CountRow.self)?.total ?? 0
 
@@ -355,7 +348,6 @@ struct SearchController: RouteCollection {
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
               \(filters)
             """).first(decoding: CountRow.self)?.total ?? 0
 
@@ -372,7 +364,6 @@ struct SearchController: RouteCollection {
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND \(Hidden.excluded(for: device.userID))
               \(filters)
             ORDER BY \(unsafeRaw: TimelineController.localTime) DESC, sa.id
             LIMIT \(bind: limit) OFFSET \(bind: offset)

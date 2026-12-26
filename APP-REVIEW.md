@@ -1,5 +1,10 @@
 # App Review
 
+> **The App Store plan ended on December 26, 2026.** FrameStation is for the
+> family, through TestFlight. This file is kept for reference. Report, Block,
+> Delete Account and the Terms of Use line it mentions are gone from the app
+> and the server.
+
 What App Review asked for in October 2026, with the answer to each. APP-STORE.md
 covers the listing and SHIPPING.md the build.
 
