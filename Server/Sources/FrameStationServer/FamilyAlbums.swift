@@ -14,9 +14,9 @@ import Vapor
 // the ones you were at join yours, and the rest go in that library's row.
 // CURATED-ALBUMS.md §12.
 //
-// Only for an app that asks (`family=1`). An older app acts on the library it
-// opened, and a photo from another library in its grid would be acted on in
-// the wrong one.
+// Finding cards in album spaces also requires `albumRows=1` alongside
+// `family=1`. An older app acts on the library it opened, so a photo
+// from another library would be acted on in the wrong one.
 //
 // Nothing here is saved. Worked out from what each library holds now, so a
 // photo deleted from a shared library, or a library left, leaves the albums
@@ -51,9 +51,10 @@ enum FamilyAlbums {
 
     // MARK: - The libraries a person can see
 
-    struct Library: Sendable {
+    struct Library: Sendable, Decodable {
         let id: UUID
         let name: String
+        var albumID: UUID?
     }
 
     /// Every library the person is in, read fresh on every request: one they
@@ -62,8 +63,7 @@ enum FamilyAlbums {
         var personal: UUID?
         /// Shared libraries, each with a From row, by name.
         var shared: [Library] = []
-        /// The spaces behind shared albums. Their photos fill albums; they
-        /// find none of their own.
+        /// All album spaces in copy preference order, including old shares.
         var albums: [UUID] = []
 
         /// Every one, in the order a file's copies are taken in when more
@@ -98,6 +98,23 @@ enum FamilyAlbums {
             }
         }
         return libraries
+    }
+
+    /// Row order is independent of copy preference. Unsharing leaves the
+    /// owner in the old space, and renaming changes the album's name.
+    static func albumRows(of viewer: UUID, on sql: any SQLDatabase) async throws -> [Library] {
+        try await sql.raw("""
+            SELECT s.id, a.id AS "albumID", a.name
+            FROM space_members m
+            JOIN spaces s ON s.id = m.space_id AND s.kind = 'album'
+            JOIN albums a ON a.space_id = s.id
+            WHERE m.user_id = \(bind: viewer)
+              AND EXISTS (
+                  SELECT 1 FROM space_members other
+                  WHERE other.space_id = s.id AND other.user_id <> m.user_id
+              )
+            ORDER BY a.name, a.id
+            """).all(decoding: Library.self)
     }
 
     // MARK: - Photos
@@ -476,7 +493,7 @@ enum FamilyAlbums {
             )
             SELECT l.id AS library,
                    COALESCE((SELECT max(c.seq) FROM change_log c WHERE c.space_id = l.id), 0)::int8 AS changes,
-                   (SELECT count(*) FROM space_assets sa WHERE sa.space_id = l.id)::int AS files,
+                   (SELECT count(*) FROM space_assets sa WHERE sa.space_id = l.id AND sa.deleted_at IS NULL)::int AS files,
                    seen.observed, seen.scored,
                    reports.n + blocks.n AS hidden,
                    COALESCE(extract(epoch FROM GREATEST(reports.at, blocks.at)), 0)::float8 AS "hiddenAt"
@@ -786,6 +803,15 @@ enum FamilyAlbums {
             guard let anchors = anchors(of: album, on: day) else { return false }
             return others.contains { $0.usable && (anchors.files.contains($0.file) || anchors.takes($0)) }
         }
+
+        /// When reusing a promotion in an album row, a copy at a different
+        /// stop on the same day doesn't make this the same trip.
+        func joinsPromotion(_ others: [Photo], album: Album, on day: String) -> Bool {
+            guard let stop = stops[album] else { return joins(others, album: album, on: day) }
+            guard let anchors = anchors(of: album, on: day) else { return false }
+            let files = Set((stop[day] ?? []).map(\.file))
+            return others.contains { $0.usable && (files.contains($0.file) || anchors.takes($0)) }
+        }
     }
 
     // MARK: - Names
@@ -891,10 +917,10 @@ extension CollectionsController {
 
     func familyFound(
         in spaceID: UUID, viewer: UUID, curation: CurationController.Context, homes: FamilyAlbums.Homes,
-        geocoder: Geocoder?, on sql: any SQLDatabase
+        hasObservations: Bool, geocoder: Geocoder?, on sql: any SQLDatabase
     ) async throws -> FamilyFound {
-        let years = try await libraryYears(spaceID: spaceID, on: sql)
-        let evidence = curation.enabled
+        let years = curation.holidays ? try await libraryYears(spaceID: spaceID, on: sql) : []
+        let evidence = curation.enabled && hasObservations
             ? try await dayEvidence(spaceID: spaceID, userID: viewer, source: .nas, on: sql)
             : [:]
         let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
@@ -997,7 +1023,7 @@ extension CollectionsController {
         struct Row: Decodable { let kind: String }
         let kind = try await sql.raw("SELECT kind FROM spaces WHERE id = \(bind: spaceID)")
             .first(decoding: Row.self)?.kind
-        guard kind == "shared" else { return EventScope() }
+        guard kind == "shared" || kind == "album" else { return EventScope() }
         let evidence = try await dayEvidence(spaceID: spaceID, userID: userID, source: .nas, days: days, on: sql)
         guard !evidence.isEmpty else { return EventScope() }
         let years = Set(days.compactMap { Int($0.prefix(4)) }).sorted()
@@ -1019,7 +1045,7 @@ extension CollectionsController {
         /// Your own occasions that are part of one of `trips`, by key: the
         /// trip shows them, so their rows leave them to it.
         var inTrips: Set<String> = []
-        /// One row per shared library, of the albums you weren't at.
+        /// Nonempty From rows, then a row for each eligible album.
         var shared: [SharedAlbums] = []
         /// How many photos each album takes in from your other libraries.
         var fills: [FamilyAlbums.Album: Int] = [:]
@@ -1045,8 +1071,20 @@ extension CollectionsController {
         }
 
         /// The whole page, every trip and occasion filled, with the From rows.
-        func filled(_ answer: CollectionsResponse) -> CollectionsResponse {
-            CollectionsResponse(
+        func filled(
+            _ answer: CollectionsResponse, mark: (CollectionSummary) -> CollectionSummary
+        ) -> CollectionsResponse {
+            // Reuse the finished personal card, including people, tradition
+            // and cover choices. Older trips can fall outside the list limits.
+            var personalCards: [String: CollectionSummary] = [:]
+            if shared.contains(where: { $0.albumID != nil }) {
+                let years = (answer.traditions ?? []).flatMap(\.years)
+                for card in (answer.allTrips ?? []) + (answer.allOccasions ?? []) + years
+                where card.spaceID == nil && personalCards[card.id] == nil {
+                    personalCards[card.id] = card
+                }
+            }
+            return CollectionsResponse(
                 hero: answer.hero.map(filled),
                 trips: answer.trips.map(filled),
                 days: answer.days.map(filled),
@@ -1064,7 +1102,9 @@ extension CollectionsController {
                 people: answer.people,
                 together: answer.together,
                 shared: shared.map { row in
-                    SharedAlbums(spaceID: row.spaceID, name: row.name, cards: row.cards.map(filled))
+                    SharedAlbums(spaceID: row.spaceID, albumID: row.albumID, name: row.name, cards: row.cards.map {
+                        filled(personalCards[$0.id] ?? mark($0))
+                    })
                 }
             )
         }
@@ -1077,7 +1117,7 @@ extension CollectionsController {
     /// `trips`, `occasions` and `traditions` are the person's own, as the
     /// page shows them; `scope` is their own library's event scope.
     func familyPage(
-        viewer: UUID, personal: UUID, curation: CurationController.Context, geocoder: Geocoder?,
+        viewer: UUID, personal: UUID, albumRows: Bool, curation: CurationController.Context, geocoder: Geocoder?,
         trips: [CollectionSummary], occasions: [Occasion], traditions: [Tradition], scope: EventScope,
         on sql: any SQLDatabase
     ) async throws -> FamilyPage {
@@ -1090,38 +1130,72 @@ extension CollectionsController {
 
         // Your own albums, the trips by the trip rule and the rest by the day
         // rule, wherever on the page they are.
+        var cards: [FamilyAlbums.Album: CollectionSummary] = [:]
         var ownTrips: [FamilyAlbums.Album] = []
         var ownDays: [FamilyAlbums.Album] = []
         func add(_ card: CollectionSummary) {
             guard let rule = FamilyAlbums.Rule(card) else { return }
             let album = FamilyAlbums.Album(home: personal, rule: rule, key: card.key)
+            guard cards[album] == nil else { return }
+            cards[album] = card
             if rule == .trip { ownTrips.append(album) } else { ownDays.append(album) }
         }
         trips.forEach(add)
         occasions.map(\.summary).forEach(add)
         traditions.flatMap(\.years).forEach(add)
-        ownTrips = Array(Set(ownTrips))
-        ownDays = Array(Set(ownDays))
 
-        // What each shared library finds.
+        // Libraries have first claim on promotions. Album rows are opt-in
+        // because older apps open their cards in the wrong space.
+        let extra = albumRows && !libraries.albums.isEmpty
+            ? try await FamilyAlbums.albumRows(of: viewer, on: sql) : []
+        let sources = libraries.shared + extra
         var homes: [UUID: FamilyAlbums.Homes] = [:]
         var found: [UUID: FamilyFound] = [:]
         let kept = FamilyAlbums.FoundBook.shared
-        let stamps = try await FamilyAlbums.stamps(of: libraries.shared.map(\.id), viewer: viewer, on: sql)
-        for library in libraries.shared {
-            let theirs = try await book.homes(in: library.id, on: sql)
-            homes[library.id] = theirs
+        let stamps = try await FamilyAlbums.stamps(of: sources.map(\.id), viewer: viewer, on: sql)
+        var missing: [(id: UUID, homes: FamilyAlbums.Homes, hasObservations: Bool)] = []
+        for library in sources {
+            guard let stamp = stamps[library.id], stamp.files > 0 else { continue }
             let key = FamilyAlbums.FoundBook.Key(
                 viewer: viewer, library: library.id, enabled: curation.enabled, holidays: curation.holidays
             )
-            if let stamp = stamps[library.id], let albums = await kept.found(key, stamp: stamp) {
+            if let albums = await kept.found(key, stamp: stamp) {
                 found[library.id] = albums
-                continue
+            } else {
+                // Read homes serially so sources sharing photographers reuse
+                // HomeBook's results before any finder tasks start.
+                try Task.checkCancellation()
+                let theirs = try await book.homes(in: library.id, on: sql)
+                homes[library.id] = theirs
+                missing.append((library.id, theirs, stamp.observed > 0))
             }
-            // Kept below, once its trips are worked out place by place.
-            found[library.id] = try await familyFound(
-                in: library.id, viewer: viewer, curation: curation, homes: theirs, geocoder: geocoder, on: sql
-            )
+        }
+
+        // The pool allows four connections per event loop. Each finder
+        // releases its connection before requesting another, so concurrent
+        // pages can queue without holding connections while they wait.
+        if !missing.isEmpty {
+            typealias SourceResult = (id: UUID, albums: FamilyFound)
+            try await withThrowingTaskGroup(of: SourceResult.self) { group in
+                var pending = missing.makeIterator()
+                func startNext() throws {
+                    try Task.checkCancellation()
+                    guard let source = pending.next() else { return }
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let albums = try await familyFound(
+                            in: source.id, viewer: viewer, curation: curation, homes: source.homes,
+                            hasObservations: source.hasObservations, geocoder: geocoder, on: sql
+                        )
+                        return (source.id, albums)
+                    }
+                }
+                for _ in 0..<min(4, missing.count) { try startNext() }
+                while let result = try await group.next() {
+                    found[result.id] = result.albums
+                    try startNext()
+                }
+            }
         }
 
         // Every day any of it covers, read once for every library.
@@ -1136,7 +1210,7 @@ extension CollectionsController {
         }
         // Every library's photos those days, a shared library's with what
         // its trips' covers and names need besides where they're not kept.
-        let unsplit = libraries.shared.map(\.id).filter { found[$0]?.split == nil }
+        let unsplit = found.compactMap { $0.value.split == nil ? $0.key : nil }
         var photos = try await FamilyAlbums.photos(
             on: days, in: libraries.all.filter { !unsplit.contains($0) }, viewer: viewer,
             outside: outside, on: sql
@@ -1187,11 +1261,16 @@ extension CollectionsController {
         for album in ownTrips { for day in album.days { ownTripDays[day, default: []].append(album) } }
         for album in ownDays { for day in album.days { ownDayDays[day, default: []].append(album) } }
 
+        var promoted: [String: [FamilyAlbums.Album]] = [:]
         var fromRows: [UUID: [CollectionSummary]] = [:]
         var albums = ownTrips + ownDays
         var photographers: [CollectionSummary: [UUID: Int]] = [:]
-        for library in libraries.shared {
+        for library in sources {
             guard let shown = found[library.id] else { continue }
+            var seen = Set<String>()
+            func show(_ card: CollectionSummary) {
+                if seen.insert(card.id).inserted { fromRows[library.id, default: []].append(card) }
+            }
             let candidates: [(card: CollectionSummary, occasion: Occasion?)] =
                 (sharedTrips[library.id] ?? []).map { ($0, nil) } + shown.occasions.map { ($0.summary, $0) }
             for (card, occasion) in candidates {
@@ -1203,12 +1282,24 @@ extension CollectionsController {
                 // The same days and the same place, never the days alone, or
                 // a cousin's week in Maine went missing behind your week in
                 // Florida.
-                let covered = albumDays.contains { day in
-                    let theirs = matcher.about(album, on: day).filter(\.isLocated)
-                    let yours = (ownTripDays[day] ?? []) + (rule == .day ? ownDayDays[day] ?? [] : [])
-                    return yours.contains { matcher.joins(theirs, album: $0, on: day) }
+                func covering(
+                    using joins: ([FamilyAlbums.Photo], FamilyAlbums.Album, String) -> Bool,
+                    _ candidates: (String) -> [FamilyAlbums.Album]
+                ) -> CollectionSummary? {
+                    for day in albumDays {
+                        let theirs = matcher.about(album, on: day).filter(\.isLocated)
+                        for other in candidates(day) where joins(theirs, other, day) {
+                            return cards[other]
+                        }
+                    }
+                    return nil
                 }
-                if covered { continue }
+                if let own = covering(using: matcher.joins, { day in
+                    (ownTripDays[day] ?? []) + (rule == .day ? ownDayDays[day] ?? [] : [])
+                }) {
+                    if library.albumID != nil { show(own) }
+                    continue
+                }
 
                 // You were there: a photo of yours near its own that day, or
                 // your face in them.
@@ -1227,8 +1318,29 @@ extension CollectionsController {
                     // The same card twice in one row is one an app can't tell
                     // apart from the other. (A trip's key has its place in
                     // it, and never is one of yours.)
-                    if rule == .day, ownOccasionKeys.contains(card.key) { continue }
                     let joined = card.inSpace(library.id)
+                    if rule == .day, ownOccasionKeys.contains(card.key) {
+                        if library.albumID != nil {
+                            show(joined)
+                            albums.append(album)
+                        }
+                        continue
+                    }
+                    if library.albumID != nil {
+                        if let earlier = covering(using: matcher.joinsPromotion, { day in
+                            (promoted[day] ?? []).filter {
+                                $0.home != album.home && ($0.rule == .trip || rule == .day)
+                            }
+                        }) {
+                            show(earlier)
+                            continue
+                        }
+                        show(joined)
+                    }
+                    if !extra.isEmpty {
+                        cards[album] = joined
+                        for day in albumDays { promoted[day, default: []].append(album) }
+                    }
                     if let occasion {
                         page.occasions.append(Occasion(
                             summary: joined, occasion: occasion.occasion,
@@ -1257,7 +1369,7 @@ extension CollectionsController {
                     }
                     let joined = card.inSpace(library.id)
                     photographers[joined] = counts
-                    fromRows[library.id, default: []].append(joined)
+                    show(joined)
                     albums.append(album)
                 }
             }
@@ -1266,11 +1378,12 @@ extension CollectionsController {
         // Who took the photos in each row's albums, by first name.
         let everyone = Set(photographers.values.flatMap(\.keys))
         let names = try await FamilyAlbums.names(of: everyone, on: sql)
-        for library in libraries.shared {
-            guard let cards = fromRows[library.id], !cards.isEmpty else { continue }
+        for library in sources {
+            let cards = fromRows[library.id] ?? []
+            guard library.albumID != nil || !cards.isEmpty else { continue }
             let newest = cards.sorted { $0.key > $1.key }.prefix(Self.allTripsLimit + Self.allOccasionsLimit)
             page.shared.append(SharedAlbums(
-                spaceID: library.id, name: library.name,
+                spaceID: library.id, albumID: library.albumID, name: library.name,
                 cards: newest.map { card in
                     guard let who = FamilyAlbums.photographers(photographers[card] ?? [:], names: names) else { return card }
                     let line = [who, card.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1339,7 +1452,7 @@ extension CollectionsController {
         guard !days.isEmpty else { return FamilyTaken() }
         // A shared library's trip as the page showed it: the stop nearest
         // the place its key names, of the same photos away from home.
-        let shared = libraries.shared.contains { $0.id == spaceID }
+        let shared = libraries.shared.contains { $0.id == spaceID } || libraries.albums.contains(spaceID)
         let center = rule == .trip && shared ? FamilyAlbums.place(inKey: key).center : nil
         // One with no place in its key is from the library's own page, which
         // opens on its own photos as it always has: every trip of a shared

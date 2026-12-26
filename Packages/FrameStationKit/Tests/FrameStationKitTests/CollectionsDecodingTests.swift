@@ -459,4 +459,31 @@ final class CollectionsDecodingTests: XCTestCase {
         XCTAssertEqual(kept, page)
         XCTAssertEqual(kept.shared?.first?.cards.first?.spaceID, UUID(uuidString: library))
     }
+
+    func testSharedAlbumIdentity() throws {
+        let space = UUID(), album = UUID()
+        let library = try JSONDecoder().decode(SharedAlbums.self, from: Data("""
+            {"spaceID":"\(space)","name":"Library","cards":[]}
+            """.utf8))
+        XCTAssertNil(library.albumID)
+        let encoded = try JSONEncoder().encode(library)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("albumID"))
+
+        let row = try JSONDecoder().decode(SharedAlbums.self, from: Data("""
+            {"spaceID":"\(space)","albumID":"\(album)","name":"Beach","cards":[\(card("day", "2025-06-01", "Wedding"))]}
+            """.utf8))
+        XCTAssertEqual(row.albumID, album)
+        XCTAssertEqual(row.withCoverVersions([:]).albumID, album)
+        XCTAssertEqual(try JSONDecoder().decode(SharedAlbums.self, from: JSONEncoder().encode(row)), row)
+    }
+
+    func testAlbumRowWithoutFindsStillHasAnAlbumToShow() throws {
+        let album = UUID()
+        let page = try decode("""
+            {"trips":[],"days":[],"revisits":[],"mediaTypes":[],
+             "shared":[{"spaceID":"\(library)","albumID":"\(album)","name":"Beach","cards":[]}]}
+            """)
+        XCTAssertFalse(page.isEmpty)
+        XCTAssertEqual(page.withCoverVersions([:]).shared?.first?.albumID, album)
+    }
 }

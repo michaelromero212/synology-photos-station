@@ -241,11 +241,12 @@ struct CollectionsController: RouteCollection {
         // NAS its tenth of a second or so is then no longer added to every
         // load of the page (2026-12-16).
         let wantsFamily = req.query[String.self, at: "family"] == "1" && curation.isPersonal
+        let albumRows = req.query[String.self, at: "albumRows"] == "1"
         let sql = req.sql
         let geocoder = req.application.geocoder
         async let familyFound: FamilyPage? = wantsFamily
             ? familyPage(
-                viewer: device.userID, personal: spaceID, curation: curation,
+                viewer: device.userID, personal: spaceID, albumRows: albumRows, curation: curation,
                 geocoder: geocoder, trips: trips + everyTrip, occasions: occasions,
                 traditions: overTheYears, scope: scope, on: sql
             )
@@ -483,7 +484,7 @@ struct CollectionsController: RouteCollection {
         )
         // Every trip and occasion with the photos it takes in from the
         // family's libraries, and their rows, counted once the page is final.
-        let filled = family?.filled(answer) ?? answer
+        let filled = family?.filled(answer) { shown(mark($0)) } ?? answer
         // Which thumbnail each cover is, looked up once for the whole page
         // rather than in each section's cover query: a dozen ways of choosing
         // covers, and one place that has to remember the versions.

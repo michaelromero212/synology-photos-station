@@ -115,7 +115,7 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
     public let tradition: String?
     /// The library this card's photos were found in, where that isn't the
     /// library the page is for: an album the family's photos in a shared
-    /// library made, on your own page or in its From row. Open it there.
+    /// library or album made. Open it there.
     /// Nil for everything found in the library asked about.
     ///
     /// Optional, so an older server's answer still decodes, and only sent to
@@ -373,7 +373,9 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
     /// Optional and its own field, like `people`: sent only to an app that
     /// asks for the family's photos (`family=1`), so older apps ignore it, and
     /// a newer app talking to an older server finds nil and draws no row. A
-    /// library with nothing to show sends no row.
+    /// library with nothing to show sends no row. With `albumRows=1` too,
+    /// albums shared with people follow the libraries, even when empty.
+    /// Those rows can also contain cards from the person's own library.
     public let shared: [SharedAlbums]?
 
     /// Spelled out only to hold `favorites` to the key it shipped as — see
@@ -500,7 +502,7 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
     public var isEmpty: Bool {
         hero == nil && trips.isEmpty && days.isEmpty && revisits.isEmpty
             && (people?.isEmpty ?? true)
-            && (shared ?? []).allSatisfy(\.cards.isEmpty)
+            && (shared ?? []).allSatisfy { $0.albumID == nil && $0.cards.isEmpty }
     }
 
     /// Every card in the answer, wherever it is: each section's, and each
@@ -589,30 +591,34 @@ public struct CollectionsResponse: Codable, Sendable, Hashable {
 
 // MARK: - The family's albums
 
-/// One shared library's albums that you weren't at: its From row.
+/// A shared library's From row or a row for an album shared with people.
 public struct SharedAlbums: Codable, Sendable, Hashable, Identifiable {
-    /// The shared library the photos are in.
+    /// The space behind the row.
     public let spaceID: UUID
+    /// Present only for an album shared with people, even when no cards were found.
+    public let albumID: UUID?
     /// Its name, for the row's title: "From Family Shared".
     public let name: String
-    /// Newest first. Every card's `spaceID` is `spaceID`.
+    /// Newest first. An album row may also show cards from elsewhere on the page.
     public let cards: [CollectionSummary]
 
     public var id: UUID { spaceID }
 
-    public init(spaceID: UUID, name: String, cards: [CollectionSummary]) {
+    public init(spaceID: UUID, albumID: UUID? = nil, name: String, cards: [CollectionSummary]) {
         self.spaceID = spaceID
+        self.albumID = albumID
         self.name = name
         self.cards = cards
     }
 
-    enum CodingKeys: String, CodingKey { case spaceID, name, cards }
+    enum CodingKeys: String, CodingKey { case spaceID, albumID, name, cards }
 
     /// Card by card, as the page's sections are read: one this build can't
     /// read costs that card, not the row.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         spaceID = try container.decode(UUID.self, forKey: .spaceID)
+        albumID = try container.decodeIfPresent(UUID.self, forKey: .albumID)
         name = try container.decode(String.self, forKey: .name)
         cards = (try? container.decodeIfPresent([Skippable<CollectionSummary>].self, forKey: .cards))?
             .map { $0.compactMap(\.value) } ?? []
@@ -620,7 +626,7 @@ public struct SharedAlbums: Codable, Sendable, Hashable, Identifiable {
 
     /// The same row with each cover's version from `versions`.
     public func withCoverVersions(_ versions: [UUID: Int]) -> SharedAlbums {
-        SharedAlbums(spaceID: spaceID, name: name, cards: cards.map { $0.withCoverVersions(versions) })
+        SharedAlbums(spaceID: spaceID, albumID: albumID, name: name, cards: cards.map { $0.withCoverVersions(versions) })
     }
 }
 

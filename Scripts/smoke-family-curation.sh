@@ -695,6 +695,213 @@ check "Morgan's photos no longer fill Pat's trip" "15:$personal" "$(total):$(ite
 check "Pat unblocks Morgan" 204 "$(code -X DELETE "$API/v1/blocks/$UM" -H "$AP")"
 check_albums "$AP" "Pat after unblocking" 2
 
+# ---------------------------------------------------------------------------
+echo "Rows for albums shared with people"
+make_row_album(){
+  curl -s -X POST "$API/v1/albums" -H "$AM" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$1\",\"memberIDs\":[\"$UP\"],\"spaceAssetIDs\":[]}" | jq '["id"].lower()'
+}
+inside_library(){
+  curl -s -X POST "$API/v1/albums" -H "$AM" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"Inside\",\"spaceID\":\"$FS\",\"spaceAssetIDs\":[]}" | jq '["id"].lower()'
+}
+rename_row(){
+  code -X PATCH "$API/v1/albums/$1" -H "$AM" -H 'Content-Type: application/json' -d '{"name":"April"}'
+}
+set_people(){
+  curl -s -X PUT "$API/v1/albums/$1/people" -H "$AM" -H 'Content-Type: application/json' \
+    -d "{\"memberIDs\":[$2]}" | jq '["id"].lower()'
+}
+row_page(){
+  curl -s "$API/v1/spaces/$2/collections?date=2026-12-17&family=1&albumRows=1" -H "$1" > "$ROOT/page.json"
+}
+row_space(){ q "SELECT space_id FROM albums WHERE id = '$1'"; }
+row_info(){
+  python3 "$ROOT/rows.py" "$@" < "$ROOT/page.json"
+}
+cat > "$ROOT/rows.py" <<'PY'
+import json, sys
+page = json.load(sys.stdin)
+rows = page.get("shared") or []
+albums = {r["albumID"].lower(): r for r in rows if "albumID" in r}
+own = (page.get("allTrips") or []) + (page.get("allOccasions") or [])
+cmd, *args = sys.argv[1:]
+if cmd == "same":
+    print("same" if page == json.load(open(args[0])) else "different")
+elif cmd == "order":
+    print(",".join(r["name"] + ":" + r.get("albumID", r["spaceID"]).lower() for r in rows))
+elif cmd == "size":
+    print(len(albums[args[0]]["cards"]) if args[0] in albums else "gone")
+elif cmd == "open":
+    for r in albums.values():
+        for c in r["cards"]:
+            print(c.get("spaceID", args[0]).lower(), c["kind"], c["key"], c["count"])
+elif cmd == "legacy":
+    def contains(x):
+        if isinstance(x, list): return any(map(contains, x))
+        if isinstance(x, dict):
+            return (x.get("spaceID") or "").lower() in args or any(map(contains, x.values()))
+        return False
+    print("leak" if contains(page) else "clean")
+else:
+    album, key = args
+    cards = [c for c in albums[album]["cards"] if c["key"] == key]
+    matches = [c for c in own if c["key"] == key]
+    if not cards:
+        print("missing")
+    elif cmd == "match":
+        print(len(cards), len(matches), cards == matches, (cards[0].get("spaceID") or "personal").lower())
+    elif cmd == "found":
+        print(len(matches), cards[0]["count"], cards[0]["spaceID"].lower(), cards[0]["title"], cards[0].get("subtitle"))
+    elif cmd == "covers":
+        print(" ".join(i.lower() for i in cards[0]["coverAssetIDs"]))
+    elif cmd == "count":
+        print(cards[0]["count"])
+PY
+
+ALBUM=$(echo "$ALBUM" | tr A-Z a-z)
+# Leaving as the last guest detached Beach friends. Restore the link as
+# well as both memberships for the row tests.
+q "UPDATE albums SET space_id = '$ALB' WHERE id = '$ALBUM';
+   INSERT INTO space_members (space_id, user_id, role)
+   VALUES ('$ALB', '$UM', 'owner'), ('$ALB', '$UP', 'contributor')
+   ON CONFLICT (space_id, user_id) DO NOTHING"
+SECOND=$(make_row_album "Twins"); THIRD=$(make_row_album "Twins")
+B=$(row_space "$SECOND"); C=$(row_space "$THIRD")
+INNER=$(inside_library)
+check "Inside belongs to the shared library" "$FS" "$(row_space "$INNER")"
+for i in 1 2 3 4 5 6; do
+  putc "rowpool$i" "$B" "$UM" "2023-06-14 1$i:00:00" "$WAR"
+  see "rowpool$i" pool outdoor
+done
+flush
+row_page "$AP" "$PP"
+ordered=$(printf '%s\n' "$SECOND" "$THIRD" | LC_ALL=C sort | sed 's/^/Twins:/' | paste -sd, -)
+check "library then three album ids by name and id, never Inside" \
+  "Family Shared:$FS,Beach friends:$ALBUM,$ordered" "$(row_info order)"
+check "one stray photo still gets a row" 0 "$(row_info size "$ALBUM")"
+check "only everyday outings still gets a row" 0 "$(row_info size "$SECOND")"
+check "empty album still gets a row" 0 "$(row_info size "$THIRD")"
+
+# Pat's own beach trip, one nobody in Pat's library photographed, and
+# the same attended Maine trip in Family Shared and both Twins.
+for d in 10 11 12 13 14; do
+  for h in 10 16; do
+    putc "rowduck$d$h" "$ALB" "$UM" "2025-07-$d $h:10:00" "$DUCK"
+    putc "rowaway$d$h" "$B" "$UM" "2023-09-$d $h:10:00" "$BAR"
+    putc "rowface$d$h" "$B" "$UM" "2023-04-$d $h:10:00" "$DUCK"
+  done
+done
+face "$UP" rowface1010 0 "$PATP"
+for d in 05 06 07 09 10; do
+  for h in 11 16; do
+    putc "roweast$d$h" "$B" "$UL" "2025-08-$d $h:10:00" "$BAR"
+    putc "rowwest$d$h" "$C" "$UL" "2025-08-$d $h:20:00" "$BAR"
+  done
+done
+for i in 1 2 3 4 5 6 7 8; do
+  putc "rowwed$i" "$B" "$UM" "2023-03-11 15:0$i:00" "$WAR"
+  see "rowwed$i" wedding
+done
+# Another stretch that day is not part of the wedding.
+putc rowearly "$B" "$UM" "2023-03-11 06:00:00" "$CUL"
+for i in 1 2 3 4 5 6; do
+  putc "rowtree$i" "$B" "$UM" "2023-12-25 14:0$i:00" "$WAR"
+  if [ "$i" -le 2 ]; then see "rowtree$i" christmas; else see "rowtree$i" outdoor; fi
+  # The same date as Pat's own party, but another place and event.
+  putc "rowseparate$i" "$B" "$UM" "2024-03-16 16:0$i:00" "$WAR"
+  see "rowseparate$i" wedding
+done
+face "$UP" rowseparate1 0 "$PATP"
+flush
+q "UPDATE users SET nas_analysis = 'shadow' WHERE id = '$UP'"
+# Keep every placement and membership (including fill and People) identical
+# in the reference answers. Only the live album links differ.
+q "UPDATE albums SET space_id = NULL WHERE id IN ('$ALBUM','$SECOND','$THIRD')"
+page "$AP" "$PP"; cp "$ROOT/page.json" "$ROOT/old-plain.json"
+page "$AP" "$PP" 1; cp "$ROOT/page.json" "$ROOT/old-family.json"
+q "UPDATE albums SET space_id = CASE id WHEN '$ALBUM' THEN '$ALB'::uuid WHEN '$SECOND' THEN '$B'::uuid ELSE '$C'::uuid END
+   WHERE id IN ('$ALBUM','$SECOND','$THIRD')"
+page "$AP" "$PP"
+check "plain answer unchanged in full" same "$(row_info same "$ROOT/old-plain.json")"
+curl -s "$API/v1/spaces/$PP/collections?date=2026-12-17&albumRows=1" -H "$AP" > "$ROOT/page.json"
+check "albumRows alone unchanged in full" same "$(row_info same "$ROOT/old-plain.json")"
+page "$AP" "$PP" 1
+check "family alone unchanged in full" same "$(row_info same "$ROOT/old-family.json")"
+check "no album space anywhere for older builds" clean "$(row_info legacy "$ALB" "$B" "$C")"
+page "$AP" "$FS"; cp "$ROOT/page.json" "$ROOT/library.json"
+row_page "$AP" "$FS"
+check "both flags leave the library's own page alone" same "$(row_info same "$ROOT/library.json")"
+
+row_page "$AP" "$PP"
+AWAY="2023-09-10..2023-09-14@44.39,-68.20"
+ATTENDED="2023-04-10..2023-04-14@36.17,-75.75"
+check "Pat's complete beach card appears once" "1 1 True personal" "$(row_info match "$ALBUM" "$DUCKKEY")"
+check "Pat's face alone promotes the trip once and the row agrees" "1 1 True $B" "$(row_info match "$SECOND" "$ATTENDED")"
+for twin in "$SECOND" "$THIRD"; do
+  check "Maine in $twin reuses Family Shared's one promotion" "1 1 True $FS" "$(row_info match "$twin" "$MAINEKEY")"
+done
+has "unattended trip stays in the album" "0 10 $B" "$(row_info found "$SECOND" "$AWAY")"
+has "unattended trip names the photographer" Morgan "$(row_info found "$SECOND" "$AWAY")"
+has "unattended wedding, only the event" "0 8 $B" "$(row_info found "$SECOND" 2023-03-11)"
+has "wedding is recognized" Wedding "$(row_info found "$SECOND" 2023-03-11)"
+has "different event on Pat's birthday date stays in its row" "1 6 $B" "$(row_info found "$SECOND" 2024-03-16)"
+check "the occasion already there is still Pat's" none "$(field "$(own_card 2024-03-16)" 2)"
+has "evidenced holiday" Christmas "$(row_info found "$SECOND" 2023-12-25)"
+while read -r space kind key count; do
+  opened "$AP" "$space" "$kind" "$key" family=1
+  check "opens as counted $space $kind $key" "$count:$count" "$(total):$(jq "['items'].__len__()" < "$ROOT/items.json")"
+done < <(row_info open "$PP")
+album_status(){ code -G "$API/v1/spaces/$2/collections/items" -H "$1" --data-urlencode "kind=trip" --data-urlencode "key=$AWAY" --data-urlencode "family=1"; }
+check "stranger cannot open an album find" 404 "$(album_status "$AS" "$B")"
+check "random space looks the same" 404 "$(album_status "$AP" "$(uid)")"
+
+echo "Warm album rows"
+wedding_covers(){ row_info covers "$SECOND" 2023-03-11; }
+first=$(wedding_covers | awk '{print $1}')
+placement=$(q "SELECT id FROM space_assets WHERE space_id = '$B' AND asset_id = '$first'")
+q "INSERT INTO album_assets (album_id, space_asset_id, added_by) VALUES ('$SECOND','$placement','$UM')"
+check "take the leading cover out" 204 "$(code -X DELETE "$API/v1/albums/$SECOND/assets/$placement" -H "$AM")"
+row_page "$AP" "$PP"
+check "removed photo leaves the event count" 7 "$(row_info count "$SECOND" 2023-03-11)"
+lacks "removed cover gone" "$first" "$(wedding_covers)"
+check "rename" 200 "$(rename_row "$SECOND")"
+row_page "$AP" "$PP"
+check "renamed and reordered" "Family Shared:$FS,April:$SECOND,Beach friends:$ALBUM,Twins:$THIRD" "$(row_info order)"
+check "leave" 204 "$(code -X DELETE "$API/v1/albums/$THIRD/people/me" -H "$AP")"
+row_page "$AP" "$PP"
+check "left row gone" gone "$(row_info size "$THIRD")"
+check "removed while another member stays" "$SECOND" "$(set_people "$SECOND" "\"$UL\"")"
+row_page "$AP" "$PP"
+check "removed member loses row" gone "$(row_info size "$SECOND")"
+check "removed member loses items" 404 "$(album_status "$AP" "$B")"
+row_page "$AM" "$PM"
+has "owner has the shared row" "April:$SECOND" "$(row_info order)"
+check "unshare" "$SECOND" "$(set_people "$SECOND" '')"
+row_page "$AM" "$PM"
+check "owner's old space has no row" gone "$(row_info size "$SECOND")"
+check "share again" "$SECOND" "$(set_people "$SECOND" "\"$UP\"")"
+row_page "$AP" "$PP"
+check "shared again in a fresh space" 0 "$(row_info size "$SECOND")"
+check "delete" 204 "$(code -X DELETE "$API/v1/albums/$SECOND" -H "$AM")"
+row_page "$AP" "$PP"
+check "deleted row gone" gone "$(row_info size "$SECOND")"
+
+# Pat's August 7 photo promotes Maine. On its last day Pat photographed
+# a party in Duck. A copy in Family Shared is at that other stop, far
+# outside Maine's reach, but the legacy page matches files across the day.
+for i in 1 2 3 4 5; do
+  putc "duckparty$i" "$PP" "$UP" "2025-08-10 14:0$i:00" "$DUCK"
+done
+putc duckcopy "$FS" "$UP" "2025-08-10 14:01:00" "$DUCK" duckparty1
+flush
+for i in 1 2 3 4 5; do observe "duckparty$i" "$CAKE" >/dev/null; done
+page "$AP" "$PP"
+party=$(field "$(own_card 2025-08-10)" 1)
+page "$AP" "$PP" 1
+check "family alone folds the party into promoted Maine through a copy at another stop" \
+  "5:$FS:NONE" "$party:$(field "$(own_card "$MAINEKEY")" 2):$(own_card 2025-08-10)"
+
 echo
 echo "smoke-family-curation: $PASS passed, $FAIL failed"
 if [ "$FAIL" -eq 0 ] && [ -n "${KEEP_DB:-}" ]; then
