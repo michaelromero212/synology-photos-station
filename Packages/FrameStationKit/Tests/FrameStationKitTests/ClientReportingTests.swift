@@ -7,10 +7,16 @@ import Testing
 /// off, and a playback link, which gets one. Kept apart from `StubServer`,
 /// whose queued answers other suites share.
 final class ReportingStub: URLProtocol {
-    /// Every address asked for, in order.
-    nonisolated(unsafe) private static var asked: [URL] = []
+    struct Request {
+        let url: URL
+        let method: String?
+        let body: Data
+    }
+
+    nonisolated(unsafe) private static var asked: [Request] = []
     private static let lock = NSLock()
-    static var requested: [URL] { lock.withLock { asked } }
+    static var requests: [Request] { lock.withLock { asked } }
+    static var requested: [URL] { requests.map(\.url) }
 
     static func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -23,7 +29,9 @@ final class ReportingStub: URLProtocol {
 
     override func startLoading() {
         guard let url = request.url else { return }
-        Self.lock.withLock { Self.asked.append(url) }
+        // A body stream can only be read once.
+        let sent = Request(url: url, method: request.httpMethod, body: Self.body(of: request))
+        Self.lock.withLock { Self.asked.append(sent) }
         guard !url.path.contains("hang") else { return }
         let response = HTTPURLResponse(
             url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil
@@ -34,7 +42,7 @@ final class ReportingStub: URLProtocol {
         } else if url.path.hasSuffix("/deleted/restore") || url.path.hasSuffix("/deleted/purge") {
             // As many as were asked for, as the NAS answers when all of them
             // were still in Recently Deleted.
-            let asked = (try? JSONSerialization.jsonObject(with: Self.body(of: request)))
+            let asked = (try? JSONSerialization.jsonObject(with: sent.body))
                 .flatMap { ($0 as? [String: Any])?["assetIDs"] as? [Any] }?.count ?? 0
             body = Data(#"{"updated":\#(asked),"relocated":0}"#.utf8)
         } else {
@@ -188,6 +196,49 @@ struct ClientReportingTests {
         #expect(heard.writes == ["/" + asset])
         // Still a success to the banner, as every answered request is.
         #expect(heard.outcomes.count == 2 && heard.outcomes.allSatisfy { $0 == nil })
+    }
+
+    @Test("Restoring and deleting for good each send the selected photos to the right address")
+    func restoreAndPurgeSendTheSelectedPhotos() async throws {
+        struct Selection: Decodable {
+            let assetIDs: [UUID]
+        }
+
+        let client = await client(heard: Heard())
+        let space = UUID()
+        let restoring = [UUID(), UUID()]
+        let purging = [UUID(), UUID(), UUID()]
+
+        // Other tests use the same stub at the same time.
+        func requestsInSpace() -> [ReportingStub.Request] {
+            ReportingStub.requests.filter { request in
+                request.url.pathComponents.contains { UUID(uuidString: $0) == space }
+            }
+        }
+
+        func path(_ request: ReportingStub.Request) -> String {
+            request.url.path().split(separator: "/", omittingEmptySubsequences: false)
+                .map { UUID(uuidString: String($0))?.uuidString ?? String($0) }
+                .joined(separator: "/")
+        }
+
+        try await client.restore(spaceID: space, assetIDs: restoring)
+        let afterRestore = requestsInSpace()
+        try #require(afterRestore.count == 1)
+        let restore = afterRestore[0]
+        #expect(restore.method == "POST")
+        #expect(path(restore) == "/v1/spaces/\(space)/collections/deleted/restore")
+        let restored = try JSONDecoder().decode(Selection.self, from: restore.body)
+        #expect(restored.assetIDs == restoring)
+
+        try await client.purge(spaceID: space, assetIDs: purging)
+        let afterPurge = requestsInSpace()
+        try #require(afterPurge.count == 2)
+        let purge = afterPurge[1]
+        #expect(purge.method == "POST")
+        #expect(path(purge) == "/v1/spaces/\(space)/collections/deleted/purge")
+        let purged = try JSONDecoder().decode(Selection.self, from: purge.body)
+        #expect(purged.assetIDs == purging)
     }
 
     /// The Albums page's Recently Deleted count changes as the NAS accepts
