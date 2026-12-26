@@ -105,6 +105,12 @@ if cmd == "card":      # card <own|row> <key> → count|spaceID|title|subtitle|c
     print("NONE" if hit is None else "%s|%s|%s|%s|%s" % (
         hit["count"], (hit.get("spaceID") or "None").lower(), hit["title"], hit.get("subtitle") or "",
         ",".join(x.lower() for x in (hit.get("coverAssetIDs") or []))))
+elif cmd == "christmas":
+    years = [y for t in d.get("traditions") or [] if t["id"] == "holiday:Christmas" for y in t["years"]]
+    for cards in (years, d.get("allOccasions") or [], d.get("wideDays") or []):
+        for c in cards:
+            if c["key"].startswith(("2026-12-24", "2026-12-25")):
+                print(c["key"], c["title"], c["count"], c.get("spaceID"), c.get("tradition"))
 elif cmd == "keys":    # keys <own|row> → every key, comma separated
     print(",".join(c["key"] for c in (own(d) if sys.argv[2] == "own" else row(d))))
 elif cmd == "spaces":  # how many nodes anywhere carry a spaceID
@@ -882,6 +888,35 @@ party=$(field "$(own_card 2025-08-10)" 1)
 page "$AP" "$PP" 1
 check "family alone folds the party into promoted Maine through a copy at another stop" \
   "5:$FS:NONE" "$party:$(field "$(own_card "$MAINEKEY")" 2):$(own_card 2025-08-10)"
+
+echo "A quiet Christmas Eve in both libraries"
+# Two Christmases at home. The family has copies of all three from Eve
+# and one more taken alongside them.
+for i in 1 2 3 4; do putc "prior$i" "$PP" "$UP" "2025-12-25 12:0$i:00" "$CUL"; done
+for i in 1 2 3; do
+  putc "eve$i" "$PP" "$UP" "2026-12-24 18:0$i:00" "$CUL"
+  putc "copyeve$i" "$FS" "$UP" "2026-12-24 18:0$i:00" "$CUL" "eve$i"
+done
+putc extraeve "$FS" "$UM" "2026-12-24 18:04:00" "$CUL"
+for i in $(seq 1 28); do putc "day$i" "$PP" "$UP" "2026-12-25 12:$(printf '%02d' "$i"):00" "$CUL"; done
+flush
+see eve1 christmas; see eve2 christmas; see eve3 indoor; see extraeve christmas
+flush
+TREE='[{"id":"christmas_tree","confidence":0.9}]'
+for n in prior1 prior2 prior3 prior4 eve1 eve2 day1 day2 day3 day4; do observe "$n" "$TREE" >/dev/null; done
+observe eve3 "$SKY" >/dev/null
+for i in $(seq 5 28); do observe "day$i" "$SKY" >/dev/null; done
+BOTH=2026-12-24..2026-12-25
+christmas_page(){ curl -s "$API/v1/spaces/$PP/collections?date=2026-12-26$1" -H "$AP" | $T christmas; }
+check "one personal year and its marked occasion, nothing in wideDays" \
+  "$BOTH Christmas 2026 31 None None
+$BOTH Christmas 2026 31 None holiday:Christmas" "$(christmas_page '')"
+check "the same cards with the extra photo and no separate Eve" \
+  "$BOTH Christmas 2026 32 None None
+$BOTH Christmas 2026 32 None holiday:Christmas" "$(christmas_page '&family=1')"
+opened "$AP" "$PP" day "$BOTH" family=1
+check "both days open with the extra photo once" 32 "$(total)"
+check "the extra photo is from Family Shared" "$FS" "$(space_of "$(id extraeve)")"
 
 echo
 echo "smoke-family-curation: $PASS passed, $FAIL failed"

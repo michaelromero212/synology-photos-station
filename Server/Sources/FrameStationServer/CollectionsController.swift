@@ -180,11 +180,13 @@ struct CollectionsController: RouteCollection {
         let yearly = YearlyPatterns.plan(
             days: library, years: years, today: today,
             holidays: holidays, calendar: calendar, named: named, annual: annual,
-            events: events, evidence: evidence, claimed: claimed
+            events: events, evidence: evidence, claimed: claimed, personal: curation.isPersonal
         )
+        var cardHolidays = holidays
+        for day in yearly.companions.values { cardHolidays[day] = calendar[day] }
         let found = try await occasions(
             spaceID: spaceID, userID: device.userID, named: named,
-            holidays: holidays, events: events, excluding: claimed,
+            holidays: cardHolidays, events: events, excluding: claimed,
             recurring: library.recurring, yearly: yearly, scope: scope, on: req.sql
         )
         let occasions = await keeper.keep(
@@ -195,17 +197,18 @@ struct CollectionsController: RouteCollection {
                 // A holiday shown on its date alone is the person's analysis
                 // still to come, which can withdraw it.
                 unseen: Set(calendar.filter { Self.looksLike($1, on: $0, by: evidence) == nil }.keys),
-                unlike: Set(calendar.keys).subtracting(holidays.keys),
+                unlike: Set(calendar.keys).subtracting(cardHolidays.keys),
                 // A kept event album on one of these has lost its reason.
                 noEvent: Set(evidence.filter { day, seen in
-                    seen.isAnalyzed && events[day] == nil && holidays[day] == nil
+                    seen.isAnalyzed && events[day] == nil && cardHolidays[day] == nil
                 }.keys)
             ),
             limit: Self.allOccasionsLimit
         )
+        let order = YearlyPatterns.Order(today: today)
         let traditions = yearly.traditions(
-            rows: found.rows, today: today,
-            holidays: holidays, named: named, annual: annual, events: events
+            rows: found.rows, order: order,
+            holidays: cardHolidays, named: named, annual: annual, events: events
         )
         // Which tradition each day is a year of, so Holidays & Occasions can
         // leave Christmas 2023 to the Christmas card above it, in an app that
@@ -226,7 +229,7 @@ struct CollectionsController: RouteCollection {
 
         // Over the Years, each card led by its year with the best photo.
         let overTheYears = try await Self.coverFirst(
-            Self.withTrips(traditions, trips: everyTrip, today: today),
+            Self.withTrips(traditions, trips: everyTrip, today: today, order: order),
             dayCovers: Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first }),
             userID: device.userID, faces: curation.enabled && curation.showsPeople, on: req.sql
         )
@@ -2265,6 +2268,7 @@ struct CollectionsController: RouteCollection {
         // A day the person's devices saw an occasion in clears the same bar as
         // a holiday: it is something, however busy it was.
         let specialDays = Set(holidays.keys).union(named.keys).union(events.keys)
+        let companions = yearly.companions.values.sorted().joined(separator: ",")
         let special = specialDays.sorted().joined(separator: ",")
         let annual = recurring.sorted().joined(separator: ",")
         let extra = yearly.extraDays.subtracting(specialDays).sorted().joined(separator: ",")
@@ -2298,7 +2302,8 @@ struct CollectionsController: RouteCollection {
                    p."firstHour", p."lastHour", p."peopleCount", p.cover AS "coverAssetIDs", p.moments,
                    p.count >= GREATEST(b.median * 3, \(bind: Self.minimumItems * 2)) AS busy
             FROM per_day p, baseline b
-            WHERE (p.day = ANY(string_to_array(\(bind: special), ','))
+            WHERE p.day = ANY(string_to_array(\(bind: companions), ','))
+               OR (p.day = ANY(string_to_array(\(bind: special), ','))
                    AND p.count >= \(bind: Self.minimumItems))
                OR (substr(p.day, 6) = ANY(string_to_array(\(bind: annual), ','))
                    AND p.count >= GREATEST(b.median * 3, \(bind: Self.minimumItems * 2)))
@@ -2311,7 +2316,9 @@ struct CollectionsController: RouteCollection {
         // The days this has always chosen, and as many: holidays, named days
         // and events, and dates that come round on a busy day. The rest of the
         // rows are other years of what comes round, for Over the Years.
+        let dependent = Set(yearly.companions.values)
         let chosen = rows
+            .filter { !dependent.contains($0.day) }
             .filter { specialDays.contains($0.day) || (recurring.contains(Self.monthDay($0.day)) && $0.busy == true) }
             .prefix(600)
 
@@ -2321,7 +2328,10 @@ struct CollectionsController: RouteCollection {
         // twenty years is a coincidence, and asking to name it was a question
         // with no answer.
         var offered = Set<String>()
-        let found = Self.split(Self.runs(from: chosen.filter { !claimed.contains($0.day) }), by: events)
+        // Keep pairs together even at the page limit.
+        var included = Set(chosen.map(\.day)).subtracting(claimed)
+        included.formUnion(chosen.compactMap { yearly.companions[$0.day] })
+        let found = Self.split(Self.runs(from: rows.filter { included.contains($0.day) }), by: events)
             .compactMap {
                 Self.occasion(
                     $0, holidays: holidays, named: named, recurring: recurring, events: events,
@@ -2441,9 +2451,8 @@ struct CollectionsController: RouteCollection {
         var runs: [Run] = []
         for row in rows {
             if var current = runs.last,
-               let previous = current.days.last.flatMap({ parseDate($0.day) }),
-               let this = parseDate(row.day),
-               utc.dateComponents([.day], from: this, to: previous).day == 1 {
+               let previous = current.days.last.flatMap({ CivilDay.number($0.day) }),
+               let this = CivilDay.number(row.day), previous == this + 1 {
                 current.days.append(row)
                 runs[runs.count - 1] = current
             } else {
@@ -3089,26 +3098,12 @@ struct CollectionsController: RouteCollection {
         }
     }
 
-    /// Over the Years with the trips taken every year in it, the soonest to
-    /// come round first, as the rest are.
     static func withTrips(
-        _ traditions: [Tradition], trips: [CollectionSummary], today: Date
+        _ traditions: [Tradition], trips: [CollectionSummary], today: Date, order: YearlyPatterns.Order
     ) -> [Tradition] {
         let found = tripTraditions(trips, today: today)
         guard !found.isEmpty else { return traditions }
-        return (traditions + found)
-            .sorted { a, b in
-                switch (a.next, b.next) {
-                case let (x?, y?) where x != y: return x < y
-                case (nil, .some): return false
-                case (.some, nil): return true
-                default: break
-                }
-                if a.years.count != b.years.count { return a.years.count > b.years.count }
-                return a.title < b.title
-            }
-            .prefix(YearlyPatterns.traditionLimit)
-            .map { $0 }
+        return order.sorted((traditions + found).map { ($0, $0.years.count) })
     }
 
     // MARK: - Anniversaries

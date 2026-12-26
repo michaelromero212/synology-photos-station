@@ -544,6 +544,10 @@ as under Trips or Holidays & Occasions. If nothing turns up, one card opens
 the whole album. Albums made inside a shared library don't get sections.
 When you leave an album, its section goes away.
 
+**December 26, 2026.** Christmas and New Year's can each include a quiet
+Eve or Day. Your album keeps its name and opens both days. Family Shared
+adds its photos to that album without a second card for the same day.
+
 ### 12.2 Design
 
 **A. The NAS reads the family's photos.** `AnalysisWorker` takes files from

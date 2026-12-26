@@ -142,6 +142,8 @@ struct YearlyPatterns {
     }
 
     var patterns: [Pattern] = []
+    /// Qualifying holiday → adjacent day that can join only that holiday.
+    var companions: [String: String] = [:]
     /// `MM-DD` → what the page calls a date that comes round: "Birthday on
     /// April 5". The Holidays & Occasions card asking to name that date says
     /// the same, and a date that isn't here isn't asked about.
@@ -221,15 +223,49 @@ struct YearlyPatterns {
         let nearBusy: Int
     }
 
+    static func holidayCompanions(
+        days: LibraryDays, holidays: [String: String], calendar: [String: String],
+        named: [String: String], events: [String: CurationVocabulary.Event],
+        evidence: [String: CollectionsController.DayEvidence], claimed: Set<String>
+    ) -> [String: String] {
+        let minimum = CollectionsController.minimumItems
+        var pairs: [String: String] = [:]
+        for (day, name) in calendar {
+            guard let count = days.counts[day], count > 0,
+                  count < minimum || holidays[day] == nil,
+                  !claimed.contains(day), named[day] == nil, events[day] == nil,
+                  let number = CivilDay.number(day) else { continue }
+            // An analyzed day short of the usual proof still needs a sign
+            // of the holiday, at the usual share of its photos.
+            if holidays[day] == nil {
+                guard let seen = evidence[day],
+                      CurationVocabulary.holidayEvidence[name]?.contains(where: {
+                          seen.count($0.tag) > 0 && seen.share($0.tag) >= $0.minShare
+                      }) == true else { continue }
+            }
+            for neighbor in [number - 1, number + 1] {
+                let other = CivilDay.stamp(neighbor)
+                guard let holiday = holidays[other], family(of: holiday) == family(of: name),
+                      (days.counts[other] ?? 0) >= minimum, !claimed.contains(other) else { continue }
+                pairs[other] = day
+            }
+        }
+        return pairs
+    }
+
     static func plan(
         days: LibraryDays, years: [Int], today: Date,
         holidays: [String: String], calendar: [String: String],
         named: [String: String], annual: [String: String],
         events: [String: CurationVocabulary.Event],
         evidence: [String: CollectionsController.DayEvidence],
-        claimed: Set<String>
+        claimed: Set<String>, personal: Bool
     ) -> YearlyPatterns {
-        var result = YearlyPatterns()
+        let companions = personal ? holidayCompanions(
+            days: days, holidays: holidays, calendar: calendar, named: named,
+            events: events, evidence: evidence, claimed: claimed
+        ) : [:]
+        var result = YearlyPatterns(companions: companions)
         let minimum = CollectionsController.minimumItems
         let todayNumber = CivilDay.number(of: today)
         let ascending = years.sorted()
@@ -240,6 +276,7 @@ struct YearlyPatterns {
             if let number = CivilDay.number(stamp) { countAt[number, default: 0] += count }
         }
         let holidayNumbers = Set(holidays.keys.compactMap(CivilDay.number))
+            .union(companions.values.compactMap(CivilDay.number))
         let claimedNumbers = Set(claimed.compactMap(CivilDay.number))
         // The days of the holidays a family gathers for, whether or not
         // holidays are shown: the day after the Fourth is busy because of the
@@ -314,15 +351,20 @@ struct YearlyPatterns {
                 }
                 guard significant(tests, threshold: holidaySignificance, fewest: 2) else { continue }
             }
+            // Only expand a year once the holiday has earned its place.
+            let members = runs.reversed().map { run in
+                let stamps = run.map(CivilDay.stamp)
+                return (stamps + stamps.compactMap { companions[$0] }).sorted()
+            }
             // "Christmas at Grandma's", every year: what they call it.
             let renamed = runs.reversed().lazy.compactMap { run in
                 run.lazy.compactMap { annual[CivilDay.monthDayStamp($0)] }.first
             }.first
             result.patterns.append(Pattern(
                 id: "holiday:\(family)", title: renamed ?? family, source: .holiday(family: family),
-                members: runs.reversed().map { $0.map(CivilDay.stamp) }
+                members: members
             ))
-            used.formUnion(numbers.map(CivilDay.stamp))
+            used.formUnion(members.joined())
         }
 
         // 2. Names somebody gave a date for every year.
@@ -582,33 +624,33 @@ struct YearlyPatterns {
     // MARK: - Drawing
 
     /// The traditions themselves, from the days the occasions query brought
-    /// back. The soonest to come round first.
+    /// back, in the same order used when yearly trips join them.
     func traditions(
-        rows: [CollectionsController.DayRow], today: Date,
+        rows: [CollectionsController.DayRow], order: Order,
         holidays: [String: String], named: [String: String], annual: [String: String],
         events: [String: CurationVocabulary.Event]
     ) -> [Tradition] {
         let byDay = Dictionary(rows.map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
-        let todayNumber = CivilDay.number(of: today)
-        let thisYear = CivilDay.civil(todayNumber).year
-        let calendar = Holidays.table(forYears: [thisYear, thisYear + 1])
-
-        var drawn: [(tradition: Tradition, wait: Int, years: Int)] = []
+        let dependent = Set(companions.values)
+        var drawn: [(tradition: Tradition, years: Int)] = []
         for pattern in patterns {
             var cards: [(summary: CollectionSummary, year: Int, place: String?)] = []
             // The years with nothing but videos, by card. See `leading` below.
             var videoOnly = Set<String>()
             for member in pattern.members {
                 let found = member.compactMap { byDay[$0] }
-                guard !found.isEmpty else { continue }
-                // Newest first, as a run is.
-                let run = CollectionsController.Run(days: found.reversed())
+                // A companion cannot supply the moments that qualify a year
+                // or stand alone if the query limit cut off its neighbor.
+                let qualifying = found.filter { !dependent.contains($0.day) }
+                guard !qualifying.isEmpty else { continue }
                 // Each year worth opening, as a Holidays & Occasions card has
                 // to be. One the person named is theirs, however few.
                 var needed = CollectionsController.minimumMoments
                 if case .holiday = pattern.source { needed = CollectionsController.holidayMoments }
-                guard pattern.source == .named || run.days.contains(where: { named[$0.day] != nil })
-                    || run.moments >= needed else { continue }
+                guard pattern.source == .named || qualifying.contains(where: { named[$0.day] != nil })
+                    || CollectionsController.Run(days: qualifying).moments >= needed else { continue }
+                // Newest first, as a run is.
+                let run = CollectionsController.Run(days: found.reversed())
                 let made = card(for: run, in: pattern, holidays: holidays, named: named, annual: annual, events: events)
                 if found.allSatisfy({ $0.videoCount >= $0.count }) { videoOnly.insert(made.summary.key) }
                 cards.append(made)
@@ -632,8 +674,7 @@ struct YearlyPatterns {
                 }
             }
 
-            let first = years.min() ?? thisYear
-            let last = years.max() ?? thisYear
+            guard let first = years.min(), let last = years.max() else { continue }
             let span = "\(years.count) years · \(first)–\(last)"
             let subtitle: String
             switch pattern.source {
@@ -663,7 +704,7 @@ struct YearlyPatterns {
             let leading = turned.filter { !videoOnly.contains($0.key) } + turned.filter { videoOnly.contains($0.key) }
             let covers = leading.compactMap(\.coverAssetIDs.first)
 
-            let next = Self.next(pattern, after: todayNumber, holidays: calendar)
+            let next = Self.next(pattern, after: order.today, holidays: order.calendar)
             let tradition = Tradition(
                 id: pattern.id, title: title, subtitle: subtitle,
                 count: summaries.reduce(0) { $0 + $1.count },
@@ -676,16 +717,49 @@ struct YearlyPatterns {
                 next: next.map(CivilDay.stamp),
                 naming: naming(pattern, cards: summaries, title: title)
             )
-            drawn.append((tradition, next.map { $0 - todayNumber } ?? Int.max, years.count))
+            drawn.append((tradition, years.count))
         }
-        return drawn
-            .sorted { a, b in
-                if a.wait != b.wait { return a.wait < b.wait }
-                if a.years != b.years { return a.years > b.years }
-                return a.tradition.title < b.tradition.title
+        return order.sorted(drawn)
+    }
+
+    /// Today, then holidays just past, then the usual upcoming dates.
+    struct Order {
+        let today: Int
+        let calendar: [String: String]
+        private let stamp: String
+        private var recent: [String: Int] = [:]
+
+        init(today date: Date) {
+            today = CivilDay.number(of: date)
+            stamp = CivilDay.stamp(today)
+            let year = CivilDay.civil(today).year
+            calendar = Holidays.table(forYears: [year - 1, year, year + 1])
+            for (key, name) in calendar {
+                guard let day = CivilDay.number(key), (1...14).contains(today - day) else { continue }
+                let id = "holiday:\(YearlyPatterns.family(of: name))"
+                recent[id] = min(recent[id] ?? Int.max, today - day)
             }
-            .prefix(Self.traditionLimit)
-            .map(\.tradition)
+        }
+
+        private func rank(_ card: Tradition) -> Int {
+            card.next == stamp ? 0 : recent[card.id] ?? Int.max
+        }
+
+        // Keep the full year count for ties before the page adds yearly trips.
+        func sorted(_ cards: [(tradition: Tradition, years: Int)]) -> [Tradition] {
+            cards.sorted { a, b in
+                let x = a.tradition, y = b.tradition
+                if rank(x) != rank(y) { return rank(x) < rank(y) }
+                switch (x.next, y.next) {
+                case let (x?, y?) where x != y: return x < y
+                case (nil, .some): return false
+                case (.some, nil): return true
+                default: break
+                }
+                if a.years != b.years { return a.years > b.years }
+                return x.title < y.title
+            }.prefix(traditionLimit).map(\.tradition)
+        }
     }
 
     /// One year of a tradition, as a card that opens on its own photos.

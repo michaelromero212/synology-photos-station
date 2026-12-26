@@ -77,7 +77,7 @@ videos(){ q "WITH made AS (
     FROM generate_series(1, $2) g RETURNING id)
   INSERT INTO space_assets (space_id, asset_id, uploaded_by_user_id)
   SELECT '$SPACE', id, '$USER_ID' FROM made" >/dev/null; }
-# observe <day> <how many show it> [what] [people]: what the person's phone saw
+# observe <day> <how many show it> [what] [people] [extra labels on the first]: what the person's phone saw
 # in that day's photos, the first few a birthday cake (or `what`, with
 # `people` in frame) and the rest sky.
 CAKE='[{"id":"birthday_cake","confidence":0.92},{"id":"candle","confidence":0.6}]'
@@ -95,7 +95,7 @@ import sys, json
 ids = [l.strip() for l in sys.stdin if l.strip()]
 seen, sky = json.loads('${3:-$CAKE}'), json.loads('$SKY')
 print(json.dumps({'analysisVersion': 1, 'modelVersion': 'smoke', 'observations': [
-    {'assetID': i, 'labels': seen if n < $2 else sky, 'aesthetic': 0.4, 'isUtility': False,
+    {'assetID': i, 'labels': (seen if n < $2 else sky) + (json.loads('${5:-[]}') if n == 0 else []), 'aesthetic': 0.4, 'isUtility': False,
      'peopleCount': ${4:-0} if n < $2 else 0, 'animalCount': 0} for n, i in enumerate(ids)]}))")
   curl -s -o /dev/null -X POST "$API/v1/spaces/$SPACE/curation/observations" -H "$AUTH" \
     -H 'Content-Type: application/json' -d "$body"
@@ -103,7 +103,7 @@ print(json.dumps({'analysisVersion': 1, 'modelVersion': 'smoke', 'observations':
 settings(){ curl -s -o /dev/null -X PUT "$API/v1/curation/settings" -H "$AUTH" \
   -H 'Content-Type: application/json' -d "$1"; }
 name(){ code -X PUT "$API/v1/spaces/$SPACE/collections/name" -H "$AUTH" -H 'Content-Type: application/json' \
-  -d "{\"day\":\"$1\",\"name\":\"$2\",\"everyYear\":true}"; }
+  -d "{\"day\":\"$1\",\"name\":\"$2\",\"everyYear\":${3:-true}}"; }
 
 # page [date] [space] [auth]: the Albums page as of that day, kept for `T`.
 page(){ curl -s "$API/v1/spaces/${2:-$SPACE}/collections?date=${1:-2026-11-03}" -H "${3:-$AUTH}" > "$ROOT/page.json"; }
@@ -118,6 +118,8 @@ elif what == 'titles': print('|'.join(t['title'] for t in ts or []))
 elif what == 'field': print(by.get(args[0], {}).get(args[1]))
 elif what == 'years': print('|'.join(y['title'] for y in by.get(args[0], {}).get('years', [])))
 elif what == 'keys': print('|'.join(y['key'] for y in by.get(args[0], {}).get('years', [])))
+elif what == 'holidaykeys':
+    print('|'.join(c['key'] for c in d.get('allOccasions') or [] if args[0] in c['key'] or args[1] in c['key']))
 elif what == 'oldest': print(all(a['key'] < b['key'] for a, b in zip(by[args[0]]['years'], by[args[0]]['years'][1:])))
 elif what == 'naming':
     n = by.get(args[0], {}).get('naming')
@@ -184,8 +186,9 @@ for d in 2021-06-20 2022-06-19 2023-06-18; do photos "$d" 6; done
 # birthday on July 5 (his library, 2026-11-10).
 for y in 2021 2022 2023 2024 2025; do photos "$y-07-04" 8; photos "$y-07-05" 8; done
 # The baseline out of the way of the days it's a baseline for.
-BASELINE_IN_THE_WAY="SELECT q.id FROM assets q WHERE q.sha256 LIKE 'TRADQ%' AND q.local_captured_at::date IN (
-     SELECT local_captured_at::date FROM assets WHERE sha256 LIKE 'TRAD%' AND sha256 NOT LIKE 'TRADQ%')"
+BASELINE_IN_THE_WAY="SELECT q.id FROM assets q WHERE q.sha256 LIKE 'TRADQ%' AND (
+     to_char(q.local_captured_at, 'MM-DD') IN ('12-24','12-25','12-31','01-01') OR q.local_captured_at::date IN (
+     SELECT local_captured_at::date FROM assets WHERE sha256 LIKE 'TRAD%' AND sha256 NOT LIKE 'TRADQ%'))"
 q "DELETE FROM space_assets WHERE asset_id IN ($BASELINE_IN_THE_WAY)" >/dev/null
 q "DELETE FROM assets WHERE id IN ($BASELINE_IN_THE_WAY)" >/dev/null
 for d in 2022-04-05 2024-04-05; do observe "$d" 3; done
@@ -412,6 +415,60 @@ lacks "nor is the date asked about" "on April 5" "$(T occasions)"
 settings '{"enabled":true}'
 page
 check "back on, it's a birthday again" "Birthday on April 5" "$(T field date:04-05 title)"
+
+echo "Two days of one holiday"
+TREE='[{"id":"christmas_tree","confidence":0.9}]'
+check "name one Christmas" 204 "$(name 2025-12-25 'Christmas at home' false)"
+page
+saved_christmas(){ q "SELECT id FROM curated_albums WHERE space_id = '$SPACE' AND key = '$1'"; }
+SAVED=$(saved_christmas 2025-12-25)
+check "the single day is saved" 1 "$(q "SELECT count(*) FROM curated_albums WHERE key = '2025-12-25'")"
+photos 2025-12-24 3; observe 2025-12-24 2 "$TREE"
+photos 2021-12-25 1
+photos 2022-12-24 3; observe 2022-12-24 0
+for d in 21 22 23; do photos "2024-12-$d" 5 "$ASHEVILLE"; done
+photos 2024-12-24 3 "$ASHEVILLE"
+photos 2019-12-24 3; photos 2019-12-25 3
+# One tree would let this day join, except that it's a birthday party.
+photos 2026-12-24 4
+observe 2026-12-24 3 "$CAKE" 0 "$TREE"
+photos 2020-12-24 7; observe 2020-12-24 1 "$TREE"; photos 2020-12-25 6
+for y in 2025 2026; do photos "$y-01-01" 6; observe "$y-01-01" 3 "$FIREWORKS"; done
+photos 2025-12-31 2; observe 2025-12-31 1 "$FIREWORKS"
+page 2026-12-26
+check "a quiet Eve joins once" "2025-12-24..2025-12-25" "$(T holidaykeys 2025-12-24 2025-12-25)"
+check "the saved row moves with it" "$SAVED" "$(saved_christmas 2025-12-24..2025-12-25)"
+check "no old row" "" "$(saved_christmas 2025-12-25)"
+check "the name stays on the occasion" "Christmas at home=holiday:Christmas" "$(T marked 'Christmas at home')"
+has "and in the tradition" "Christmas at home" "$(T years holiday:Christmas)"
+has "a quiet Christmas Day joins Eve" "2021-12-24..2021-12-25" "$(T keys holiday:Christmas)"
+has "one tree on an otherwise full day is enough to join" "2020-12-24..2020-12-25" "$(T keys holiday:Christmas)"
+has "the busier day names the pair" "Christmas Eve 2020" "$(T years holiday:Christmas)"
+has "New Year's crosses the year" "2025-12-31..2026-01-01" "$(T keys "holiday:New Year's")"
+check "both days open together" 9 "$(curl -s "$API/v1/spaces/$SPACE/collections/items?kind=day&key=2025-12-24..2025-12-25" -H "$AUTH" | jq '["total"]')"
+check "analyzed without a tree" 2022-12-25 "$(T holidaykeys 2022-12-24 2022-12-25)"
+has "Eve was away" "Christmas Eve in Asheville 2024" "$(T trips)"
+check "a trip keeps Eve" 2024-12-25 "$(T holidaykeys 2024-12-24 2024-12-25)"
+check "the event stays separate" "2026-12-25|2026-12-24" "$(T holidaykeys 2026-12-24 2026-12-25)"
+check "two quiet days make no album" "" "$(T holidaykeys 2019-12-24 2019-12-25)"
+for y in 2019 2022 2024 2026; do lacks "no Eve in Christmas $y" "$y-12-24" "$(T keys holiday:Christmas)"; done
+UPDATED=$(q "SELECT updated_at FROM curated_albums WHERE id = '$SAVED'")
+page 2026-12-26
+check "the next visit leaves the row alone" "$UPDATED" "$(q "SELECT updated_at FROM curated_albums WHERE id = '$SAVED'")"
+check "still one card" "2025-12-24..2025-12-25" "$(T holidaykeys 2025-12-24 2025-12-25)"
+
+echo "Today, recent holidays and the next yearly trip"
+page 2027-01-03
+check "the same order before trips join" "New Year's|Christmas|Ski day" "$(T titles | cut -d'|' -f1-3)"
+for y in 2022 2023 2024; do for d in 12 13 14 15; do photos "$y-01-$d" 5 "$ASHEVILLE"; done; done
+first_three(){ page "$1"; T titles | cut -d'|' -f1-3; }
+check "Christmas Day" "Christmas|New Year's|Asheville Trip" "$(first_three 2026-12-25)"
+check "the day after Christmas" "Christmas|New Year's|Asheville Trip" "$(first_three 2026-12-26)"
+check "next still means next" 2027-12-24 "$(T field holiday:Christmas next)"
+for d in 2026-12-31 2027-01-03 2027-01-08; do
+  check "$d: New Year's leads Christmas" "New Year's|Christmas|Asheville Trip" "$(first_three "$d")"
+done
+check "after fourteen days Christmas falls back" "New Year's|Asheville Trip|Ski day" "$(first_three 2027-01-09)"
 
 echo "Someone else"
 R=$(redeem Neighbor); OTHER_AUTH="Authorization: Bearer $(echo "$R" | jq '["token"]')"

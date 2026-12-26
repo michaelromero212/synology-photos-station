@@ -1672,17 +1672,25 @@ plays rule changes against a library and checks nothing a person saw is lost.
 
 What comes round every year, each with all its years: every Christmas as one
 card, a day somebody named for every year, the date a library is photographed
-most years. The NAS sends `traditions`, the soonest to come round first, and
-each tradition's `years` are ordinary `.day` cards keyed by their days (a
-trip's are its `.trip` cards), so a year opens the way every card on the page
-does. The years run oldest first, the latest 25 of them, read as a story the
-way the library itself runs (his word, 2026-11-10). `YearlyPatterns`
-(`Traditions.swift`) plans them from one pass over the library's day counts,
+most years. The NAS sends `traditions`. Each tradition's `years` are ordinary
+`.day` cards keyed by their days (a trip's are its `.trip` cards), so a year
+opens the way every card on the page does. The latest 25 years run oldest
+first, read as a story the way the library itself runs (his word, 2026-11-10).
+`YearlyPatterns` (`Traditions.swift`) plans them from one pass over day counts,
 before the occasions query, so that query also brings back every year of each.
+
+**December 26, 2026.** Today's traditions come first, then holidays that ended
+in the past two weeks, most recent first. The rest follow by `next`, which
+still means the next occurrence. Christmas ends December 25 and New Year's
+ends January 1.
+
 Four kinds, tried in order, each day belonging to one:
 
 1. **Holidays,** grouped into families: Christmas Eve and Christmas are one
-   Christmas, New Year's Eve and New Year's Day one New Year's.
+   Christmas, New Year's Eve and New Year's Day one New Year's. A quiet day
+   can join its neighbor if the photos fit and neither day belongs to a trip.
+   A day with its own name or event stays separate. The extra day can't
+   establish a tradition.
 2. **A name for every year** (`occasion_names` with no year).
 3. **The same event about the same week every year,** such as a birthday party
    held the weekend nearest a birthday: event days by kind, clustered on the
