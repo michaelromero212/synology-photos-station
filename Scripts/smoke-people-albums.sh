@@ -40,7 +40,8 @@ serve(){
   for _ in $(seq 1 120); do curl -s -o /dev/null "$API/health" && return; sleep 0.5; done
   echo "server didn't start:"; tail -20 "$ROOT/server.log"; exit 1
 }
-trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; rm -rf "$ROOT/files" "$ROOT/blobroot"' EXIT
+stop(){ kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=""; }
+trap 'stop; rm -rf "$ROOT/files" "$ROOT/blobroot"' EXIT
 
 invite(){ (cd "$SERVER_DIR" && "$BIN" invite "$@" 2>/dev/null) | grep 'Invite code:' | awk '{print $3}'; }
 redeem(){ curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
@@ -76,6 +77,9 @@ upload(){
     -d "{\"spaceID\":\"$2\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":$4,\"height\":200,\"capturedAt\":\"2025-06-01T12:00:00Z\",\"isRaw\":false,\"burstPick\":false}" | jq '["assetID"]'
 }
 pid(){ q "SELECT id FROM space_assets WHERE space_id = '$1' AND asset_id = '$2'"; }
+seq_now(){ q "SELECT COALESCE(max(seq), 0) FROM change_log"; }
+deletes(){ q "SELECT count(*) FROM change_log WHERE seq > $1 AND space_id = '$2'
+              AND entity = 'space_asset' AND entity_id = '$3' AND op = 'delete'"; }
 # Names of the albums someone sees, as a new app asks (or an old one, with "old").
 albums(){ local query="shared=true&people=true"; [ "${2:-}" = old ] && query="shared=true"
   curl -s "$API/v1/albums?$query" -H "Authorization: Bearer $1" \
@@ -143,6 +147,16 @@ check "and doesn't see it" "" "$(albums "$CT")"
 check "nobody left: it's Ann's alone" "None" "$(album "$AT" "$ICE" | py 'd.get("spaceID")')"
 check "with every photo still in it" "2" "$(count "$AT" "$ICE")"
 
+echo "Sharing Iceland again"
+OLD1=$(q "SELECT id FROM space_assets WHERE space_id = '$ICESPACE' ORDER BY id LIMIT 1")
+OLD2=$(q "SELECT id FROM space_assets WHERE space_id = '$ICESPACE' ORDER BY id DESC LIMIT 1")
+S=$(seq_now)
+check "Ann shares Iceland with Cat again" "200" "$(setpeople "$AT" "$ICE" "$(ids "$CAT")")"
+NEWICE=$(reply | jq '["spaceID"]')
+check "the first old copy has one delete in its old space" "1" "$(deletes "$S" "$ICESPACE" "$OLD1")"
+check "so does the second" "1" "$(deletes "$S" "$ICESPACE" "$OLD2")"
+check "Ann keeps Iceland for herself again" "200" "$(setpeople "$AT" "$ICE" "")"
+
 echo "Sharing one that was yours alone"
 check "Ann makes Trip, just hers" "200" \
   "$(newalbum "$AT" Trip "$(ids "$(pid "$AP" "$P2")" "$(pid "$AP" "$P3")")" "")"
@@ -178,7 +192,14 @@ check "nothing left to review" "0" \
 
 echo "Taking photos out, and deleting"
 TRIP2=$(curl -s "$API/v1/albums/$TRIP/items" -H "Authorization: Bearer $AT" | py 'd["items"][0]["id"]')
+CURSOR=$(curl -s "$API/v1/library/timeline?zoom=day" -H "Authorization: Bearer $DT" | jq '["cursor"]')
 check "Ann takes a photo out" "204" "$(call "$AT" -X DELETE "$API/v1/albums/$TRIP/assets/$TRIP2")"
+check "Dee hears about the removal in All Photos" "True" \
+  "$(curl -s "$API/v1/library/changes?since=$CURSOR" -H "Authorization: Bearer $DT" \
+     | py 'any(c["op"] == "delete" and c["entityID"].lower() == "'"$TRIP2"'".lower() for c in d["changes"])')"
+check "one delete in the album's space" "1" "$(deletes "$CURSOR" "$TRIPSPACE" "$TRIP2")"
+check "Ann takes it out again" "204" "$(call "$AT" -X DELETE "$API/v1/albums/$TRIP/assets/$TRIP2")"
+check "still just one delete" "1" "$(deletes "$CURSOR" "$TRIPSPACE" "$TRIP2")"
 check "the album's copy goes the way a removed photo does" "t" \
   "$(q "SELECT deleted_at IS NOT NULL FROM space_assets WHERE id = '$TRIP2'")"
 check "the original stays in her library" "f" \
@@ -198,6 +219,34 @@ OURS=$(reply | jq '["id"]')
 check "it isn't shared with people" "None" "$(reply | py 'd.get("people")')"
 check "so who's in it isn't the album's to change" "400" "$(setpeople "$AT" "$OURS" "$(ids "$DEE")")"
 check "an older app still lists it" "Ours" "$(albums "$BT" old)"
+
+echo "Removals missed before migration 0045"
+stop
+# Iceland's old space still has its owner. Restore one copy and remove it
+# again without telling her devices. Leave the other delete on record.
+q "UPDATE space_assets SET deleted_at = NULL, deleted_by = NULL WHERE id = '$OLD2';
+   INSERT INTO change_log (space_id, entity, entity_id, op)
+   VALUES ('$ICESPACE', 'space_asset', '$OLD2', 'insert');
+   UPDATE space_assets SET deleted_at = now() WHERE id = '$OLD2'"
+MISSING=$(q "SELECT id FROM space_assets WHERE space_id = '$NEWICE' ORDER BY id LIMIT 1")
+LIVE=$(q "SELECT id FROM space_assets WHERE space_id = '$NEWICE' ORDER BY id DESC LIMIT 1")
+q "UPDATE space_assets SET deleted_at = now() WHERE id = '$MISSING';
+   DELETE FROM change_log WHERE entity_id = '$MISSING';
+   DELETE FROM change_log WHERE entity_id = '$TRIP2'"
+PURGED=$(q "INSERT INTO space_assets (space_id, asset_id, uploaded_by_user_id, deleted_at, purged_at)
+            VALUES ('$NEWICE', '$P2', '$ANN', now(), now()) RETURNING id")
+OTHER=$(q "INSERT INTO space_assets (space_id, asset_id, uploaded_by_user_id, deleted_at)
+           VALUES ('$LIB', '$P2', '$ANN', now()) RETURNING id")
+S=$(seq_now)
+q "DELETE FROM schema_migrations WHERE name LIKE '0045%'"
+serve
+check "a copy with no history gets one delete" "1" "$(deletes "$S" "$NEWICE" "$MISSING")"
+check "even a purged copy gets one" "1" "$(deletes "$S" "$NEWICE" "$PURGED")"
+check "the second removal gets its own delete" "1" "$(deletes "$S" "$ICESPACE" "$OLD2")"
+check "a recorded removal gets no more" "0" "$(deletes "$S" "$ICESPACE" "$OLD1")"
+check "a live copy stays out of it" "0" "$(deletes "$S" "$NEWICE" "$LIVE")"
+check "so does a library" "0" "$(deletes "$S" "$LIB" "$OTHER")"
+check "and an album space with nobody left" "0" "$(deletes "$S" "$TRIPSPACE" "$TRIP2")"
 
 echo "When the owner deletes their account"
 check "Ann shares Beach with Ben" "200" \

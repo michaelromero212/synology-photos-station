@@ -483,19 +483,24 @@ struct AlbumController: RouteCollection {
                 reason: "Only the person who added it, the album's creator or the library's owner can take it out."
             )
         }
-        try await req.sql.raw("""
-            DELETE FROM album_assets
-            WHERE album_id = \(bind: albumID) AND space_asset_id = \(bind: placementID)
-            """).run()
-        // In an album shared with people the photo was the album's own copy,
-        // there for nothing else, so it goes the way a removed photo does.
-        if album.album.isPeopleAlbum, let spaceID = album.album.spaceID {
-            try await req.sql.raw("""
-                UPDATE space_assets
-                SET deleted_at = now(), deleted_by = \(bind: device.userID)
-                WHERE id = \(bind: placementID) AND space_id = \(bind: spaceID)
-                  AND deleted_at IS NULL
-                """).run()
+        try await req.withPinnedConnection { sql in
+            try await sql.raw("BEGIN").run()
+            do {
+                try await sql.raw("""
+                    DELETE FROM album_assets
+                    WHERE album_id = \(bind: albumID) AND space_asset_id = \(bind: placementID)
+                    """).run()
+                // Only an album shared with people has a copy of its own to remove.
+                if album.album.isPeopleAlbum, let spaceID = album.album.spaceID {
+                    try await Self.removeCopies(
+                        [placementID], from: spaceID, by: device.userID, on: sql
+                    )
+                }
+                try await sql.raw("COMMIT").run()
+            } catch {
+                try? await sql.raw("ROLLBACK").run()
+                throw error
+            }
         }
         try await refreshCover(albumID, on: req.sql)
         return .noContent
@@ -672,9 +677,10 @@ struct AlbumController: RouteCollection {
                 copies.append((shared.placementID, item))
             }
         }
-        let leftovers = items
-            .filter { $0.spaceKind == "album" && $0.spaceID != spaceID }
-            .map(\.placementID)
+        let leftovers = Dictionary(
+            grouping: items.filter { $0.spaceKind == "album" && $0.spaceID != spaceID },
+            by: \.spaceID
+        )
         let placed = copies
 
         try await req.withPinnedConnection { sql in
@@ -695,12 +701,11 @@ struct AlbumController: RouteCollection {
                     UPDATE albums SET space_id = \(bind: spaceID), updated_at = now()
                     WHERE id = \(bind: albumID)
                     """).run()
-                if !leftovers.isEmpty {
-                    try await sql.raw("""
-                        UPDATE space_assets
-                        SET deleted_at = now(), deleted_by = \(bind: device.userID)
-                        WHERE id = ANY(\(bind: leftovers)) AND deleted_at IS NULL
-                        """).run()
+                // ChangeLog.append locks each old space until commit.
+                for (oldSpace, copies) in leftovers.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+                    try await Self.removeCopies(
+                        copies.map(\.placementID), from: oldSpace, by: device.userID, on: sql
+                    )
                 }
                 try await sql.raw("COMMIT").run()
             } catch {
@@ -709,6 +714,25 @@ struct AlbumController: RouteCollection {
             }
         }
         try await refreshCover(albumID, on: req.sql)
+    }
+
+    /// Run inside the transaction that takes the photos out of the album.
+    private static func removeCopies(
+        _ ids: [UUID], from spaceID: UUID, by userID: UUID, on sql: any SQLDatabase
+    ) async throws {
+        let removed = try await sql.raw("""
+            UPDATE space_assets
+            SET deleted_at = now(), deleted_by = \(bind: userID)
+            WHERE space_id = \(bind: spaceID) AND id = ANY(\(bind: ids))
+              AND deleted_at IS NULL
+            RETURNING id
+            """).all(decoding: IDRow.self)
+        for placement in removed {
+            _ = try await ChangeLog.append(
+                spaceID: spaceID, entity: "space_asset", entityID: placement.id,
+                op: "delete", on: sql
+            )
+        }
     }
 
     /// The people an album can be shared with: accounts on this NAS that
