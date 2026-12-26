@@ -3967,9 +3967,15 @@ struct CollectionsController: RouteCollection {
         // A shared library's trip on your page is its photos taken away from
         // home in one place, not all it holds from those days, and its
         // highlights are chosen from those. See `familyTrips`.
-        let opened = fromFamily.own.map { own -> SQLQueryString in
+        var opened = fromFamily.own.map { own -> SQLQueryString in
             "AND sa.id = ANY(\(bind: own)::uuid[])"
         } ?? filter
+        // People has its own visibility and counts. For every other album,
+        // filter both the full list and the highlights (coverage and picks).
+        let byPage = kind == .person || kind == .together
+        if !byPage {
+            opened += " AND \(Hidden.excluded(for: device.userID))"
+        }
 
         if let wanted = req.query[Int.self, at: "highlights"],
            let best = try await highlights(
@@ -3987,7 +3993,6 @@ struct CollectionsController: RouteCollection {
         // hundred: a person's come newest first, a page at a time, with
         // `nextOffset` saying there's more. Every other kind is one answer in
         // the order things happened, as it always was.
-        let byPage = kind == .person || kind == .together
         let offset = byPage ? max(0, req.query[Int.self, at: "offset"] ?? 0) : 0
 
         // A person's photos in every library the person is in, for an app

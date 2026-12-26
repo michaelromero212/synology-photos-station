@@ -31,6 +31,8 @@
 #    the family's photos, the count and the list agree, "Who's in this
 #    photo" and face pictures work in a library you're in, only on your own
 #    rows, and a stranger or an older app gets a 404;
+#  - reports and blocks hide shared items and highlights for the caller
+#    alone, leaving their personal trip intact;
 #  - a shared library's own page is the same with or without `family=1`.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-family-curation.sh
@@ -622,6 +624,76 @@ check "no shared row" "None" "$(jq '.get("shared")' < "$ROOT/page.json")"
 check "no card with a spaceID" "0" "$($T spaces < "$ROOT/page.json")"
 check "the beach week is still his fifteen" "15" "$(field "$(own_card $DUCKKEY)" 1)"
 check "Lorie's August isn't there" "NONE" "$(own_card "$MAINEKEY")"
+
+# ---------------------------------------------------------------------------
+echo "Reports and blocks in opened albums"
+# Two by Morgan, then eleven by Lorie. Equal scores and separate moments
+# put both of Morgan's in the first ten and leave real highlights even
+# after a block. The wedding and Christmas each have their own day.
+seed_album(){
+  local album=$1 day=$2 i name by
+  for i in $(seq 1 13); do
+    name="${album}_$i"
+    by=$UL; [ "$i" -le 2 ] && by=$UM
+    if [ "$album" = trip ]; then day="2022-08-0$((1 + (i-1)/3))"; fi
+    putc "$name" "$FS" "$by" "$day 12:$(printf %02d $((i*4))):00" "$BAR"
+    [ "$album" = trip ] || see "$name" "$album"
+    cat >> "$SQLF" <<SQL
+INSERT INTO media_observations (user_id, sha256, analysis_version, model_version, labels, aesthetic)
+SELECT id, '$(sha "$name")', 1, 'smoke', '[]', 0.5 FROM users WHERE id IN ('$UP', '$UM', '$UL');
+SQL
+  done
+}
+seed_album trip 2022-08-01
+seed_album wedding 2022-10-15
+seed_album christmas 2022-12-25
+flush
+# Even a personal placement credited to Morgan stays in Pat's trip.
+q "UPDATE space_assets SET credited_to_user_id = '$UM' WHERE id = '$S_pd_10_a'"
+opened "$AP" "$PP" trip "$DUCKKEY"
+personal=$(item_names)
+
+# The first visible photo is 1 normally, 2 after a report, 3 during a block.
+check_albums(){
+  local auth=$1 who=$2 first=$3 album kind key family names i label
+  for album in trip wedding christmas; do
+    names=()
+    for i in $(seq "$first" 13); do names+=("${album}_$i"); done
+    for family in "" family=1; do
+      case "$album" in
+        trip) kind=trip; key=2022-08-01..2022-08-05
+              [ -z "$family" ] || key="$key@44.39,-68.20" ;;
+        wedding) kind=day; key=2022-10-15 ;;
+        christmas) kind=day; key=2022-12-25 ;;
+      esac
+      label="$who, $album, ${family:-plain}"
+      opened "$auth" "$FS" "$kind" "$key" "$family"
+      check "$label items" "${#names[@]}:${names[*]}" "$(total):$(item_names)"
+      opened "$auth" "$FS" "$kind" "$key" "$family" highlights=10
+      check "$label highlights" "${#names[@]}:${names[*]:0:10}" "$(total):$(item_names)"
+    done
+  done
+  if [ "$auth" = "$AP" ]; then
+    opened "$AP" "$PP" trip "$DUCKKEY"
+    check "$who, personal trip unchanged" "15:$personal" "$(total):$(item_names)"
+  fi
+}
+report(){ code -X POST "$API/v1/spaces/$2/reports" -H "$1" -H 'Content-Type: application/json' \
+  -d "{\"placementID\":\"$3\",\"reason\":\"inappropriate\"}"; }
+check_albums "$AP" "Pat before reporting" 1
+for album in trip wedding christmas; do
+  placement="S_${album}_1"
+  check "Pat reports Morgan's first $album photo" 204 "$(report "$AP" "$FS" "${!placement}")"
+done
+check_albums "$AP" "Pat after reporting" 2
+check "Pat blocks Morgan" 204 "$(code -X PUT "$API/v1/blocks/$UM" -H "$AP")"
+check_albums "$AP" "Pat during block" 3
+check_albums "$AM" "Morgan" 1
+check_albums "$AL" "Lorie" 1
+opened "$AP" "$PP" trip "$DUCKKEY" family=1
+check "Morgan's photos no longer fill Pat's trip" "15:$personal" "$(total):$(item_names)"
+check "Pat unblocks Morgan" 204 "$(code -X DELETE "$API/v1/blocks/$UM" -H "$AP")"
+check_albums "$AP" "Pat after unblocking" 2
 
 echo
 echo "smoke-family-curation: $PASS passed, $FAIL failed"

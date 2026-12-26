@@ -1381,6 +1381,7 @@ extension CollectionsController {
         let ids = matcher.fill(album).compactMap(\.id)
         guard !ids.isEmpty else { return taken }
 
+        // A report or block may have landed since fill checked Photo.usable.
         let rows = try await sql.raw("""
             SELECT \(unsafeRaw: TimelineController.itemColumns),
                    EXISTS (
@@ -1391,6 +1392,7 @@ extension CollectionsController {
             JOIN assets a ON a.id = sa.asset_id
             WHERE sa.id = ANY(\(bind: ids)::uuid[])
               AND sa.deleted_at IS NULL
+              AND \(Hidden.excluded(for: viewer))
             ORDER BY \(unsafeRaw: TimelineController.localTime) ASC, sa.id
             LIMIT 500
             """).all(decoding: TimelineController.ItemRow.self)
