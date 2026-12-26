@@ -500,7 +500,7 @@ images, and those stay out of the repo and out of CI (spec §53, Q8).
 
 ---
 
-## 12. The family's photos in your albums (planned 2026-12-16)
+## 12. The family's photos in your albums (planned December 16, 2026)
 
 **The problem, in his words:** when the family goes on vacation and everyone
 adds photos and videos to Family Shared, "the curated albums will only consist
@@ -515,7 +515,7 @@ were on and one you weren't. Face names stay with whoever gave them. Shared
 Albums (the older feature) stay out. We go further on one point: knowing
 which albums were yours.
 
-### 12.1 His decisions (2026-12-16)
+### 12.1 His decisions (December 16, 2026)
 
 - **Scan the family's photos for faces, for everyone who can see them,** even
   when the person who shared them has People off ("Yes, scan them"). Per
@@ -538,6 +538,12 @@ which albums were yours.
   it doesn't rename anyone else's. Its days are still the ones your photos are
   on.
 
+**December 26, 2026.** Each album shared with people gets its own section.
+Only its members see it. Trips and events you were at appear there as well
+as under Trips or Holidays & Occasions. If nothing turns up, one card opens
+the whole album. Albums made inside a shared library don't get sections.
+When you leave an album, its section goes away.
+
 ### 12.2 Design
 
 **A. The NAS reads the family's photos.** `AnalysisWorker` takes files from
@@ -555,8 +561,8 @@ that isn't in your own library can join a person you named, and can be asked
 about ("Is this Emma?"), but never waits to start a new person or joins an
 unnamed one, so strangers in the family's photos never fill your People page.
 
-**C. Your albums, filled.** Albums are still found from your own library,
-exactly as today. Then each takes in the photos from your other libraries (the
+**C. Your albums, filled.** Your own library still supplies your personal trips
+and occasions. Then each takes in the photos from your other libraries (the
 shared libraries and shared albums you're in) that are near its own: on the
 same day, within 50 km of the trip's photos away from home, or within a
 kilometer of an occasion's photos (and, for an event, within 90 minutes of its
@@ -586,12 +592,22 @@ Each such album is then one of three things:
   it;
 - **you weren't**: it goes in "From Family Shared".
 
-These albums are worked out on each visit and never saved, so a family
-member's deletion or a new rule changes them without any retiring.
+The server caches what it finds for each viewer and library. It checks for
+changes on each visit and works out results for up to four libraries at a
+time when they aren't cached.
 
 **E. People pages see the family's photos too.** A person's page, count and
 questions read every library you're in, so your kids show up in the photos
 their grandparents took. Their circles still come from your own photos.
+
+**F. A section for each album shared with people.** After the shared library
+rows, each album gets a row titled "From" followed by its current name. The
+server looks for trips and events in the album's photos. If you already have
+a card for one, the row can show that same card. It opens where it was found,
+whether in your library, the album or another library. The title opens the
+full list of cards. When the only card opens the whole album, the title has
+no link. The app checks the album list for the current name and removes the
+row as soon as the list shows you left or the album was deleted or unshared.
 
 ### 12.3 Compatibility and safety
 
@@ -600,8 +616,12 @@ their grandparents took. Their circles still come from your own photos.
   older app's viewer acts on the library it opened, and a photo from another
   library in its grid would be acted on in the wrong one.
 - **New fields are optional:** `CollectionSummary.spaceID` (where a card's
-  photos were found, when that isn't the library asked about) and
-  `CollectionsResponse.shared` (the From Family Shared rows).
+  photos were found, when that isn't the library asked about),
+  `CollectionsResponse.shared` (the "From" rows) and `SharedAlbums.albumID`
+  (present only for an album shared with people).
+- **Only the Albums page asks for album rows.** It sends `albumRows=1` along
+  with `family=1`. Older servers ignore it. Without it, the shared rows still
+  cover only shared libraries. Album contents and People requests stay the same.
 - **Membership is checked on every request,** as everywhere else: a library you
   left adds nothing, and a placement deleted there leaves at once.
 - **Face data stays per person.** Templates are sealed per person and file, a
@@ -619,5 +639,7 @@ their grandparents took. Their circles still come from your own photos.
 | C. Your albums filled | Built. With `family=1`, each trip and occasion takes in the photos from your other libraries taken the same day and nearby (within 50 km of a trip's away photos; within 1 km of an occasion's, and within 90 minutes on an event day). Each file shows once, your copy first; nothing is copied. |
 | D. Albums found in the family's photos, and the row | Built. The "From Family Shared" row, right after Trips, built on each visit and never saved: albums in a shared library you weren't at, judged from each photographer's home, everyday outings left out. The server caches per viewer and library, invalidated by the change log, NAS observations, and reports and blocks. |
 | E. People pages across libraries | Built. With `family=1`, a person's count and page cover every library they're in, each file once. Naming, "Who's in this photo" and face pictures work in any library they belong to, on their own people and faces only. Without `family=1`, People is unchanged. |
-| App: the row, mixed-library albums, People wording | Built. iOS, macOS and tvOS build; kit tests pass. Asks for the family's photos (`family=1`) on your own page and on cards found in the family's photos, not on a shared library's own albums. Not yet seen on screen: the simulator check (2026-12-17) read the new server's answers as the app asks for them. |
-| Tests: `smoke-family-curation.sh` (port 8114), analysis, people | Built. smoke-family-curation 233 checks (reports and blocks in opened albums, fill, occasions, the From row, away photos only, split by place, you were there, leaving, People, older apps, a shared library's own page); smoke-analysis, smoke-people, smoke-retention, smoke-curation, kept-albums, traditions, items, m1a and m2 all pass. |
+| F. Sections for albums shared with people | Built. Each member sees the album's trips and events or a single card that opens the album. |
+| Speed | Measured December 26, 2026, on a Mac with a release build and a 70,000-photo test library. With 0, 1, 3 or 10 shared albums, an ordinary visit took the same time on the new page as on the old one. When every library had changed since the last visit, the new page took 0.02, 0.01, 0.08 and 0.15 seconds longer, respectively. The NAS may take about six times as long. That's an estimate. We didn't measure it there. |
+| App: the row, mixed-library albums, People wording | Built. iOS, macOS and tvOS build; kit tests pass. Asks for the family's photos (`family=1`) on your own page and on cards found in the family's photos, not on a shared library's own albums. The album sections were tried in the iPhone simulator on December 26, 2026: each kind of card and the full list open, and a section goes when you leave the album, delete it or are removed from it. |
+| Tests: `smoke-family-curation.sh` (port 8114), analysis, people | Built. smoke-family-curation 282 checks (reports and blocks in opened albums, fill, occasions, the From row, album sections, away photos only, split by place, you were there, leaving, People, older apps, a shared library's own page); smoke-analysis, smoke-people, smoke-retention, smoke-curation, kept-albums, traditions, items, m1a and m2 all pass. |

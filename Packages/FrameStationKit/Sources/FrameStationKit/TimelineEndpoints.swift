@@ -172,13 +172,14 @@ extension FrameStationClient {
 
     // MARK: - Collections
 
-    /// The whole Albums page in one request.
+    /// The whole Albums page, including rows for albums shared with people.
+    /// Older servers ignore albumRows.
     ///
     /// The device's own date goes up with it. "On this day" means the day the
     /// person is having, and a NAS in another timezone — or simply a request
     /// made at one in the morning — would otherwise answer for the wrong one.
     public func collections(spaceID: UUID, on date: Date = Date()) async throws -> CollectionsResponse {
-        try await get("v1/spaces/\(spaceID)/collections?date=\(Self.dayStamp(date))&family=1")
+        try await get("v1/spaces/\(spaceID)/collections?date=\(Self.dayStamp(date))&family=1&albumRows=1")
     }
 
     /// The photos inside one collection, opened with the key its card carried.

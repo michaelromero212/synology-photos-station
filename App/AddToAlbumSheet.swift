@@ -744,11 +744,12 @@ struct AddToAlbumSheet: View {
                 }
                 return .done(note: nil)
             case .new(let draft):
-                _ = try await client.createAlbum(CreateAlbumRequest(
+                let album = try await client.createAlbum(CreateAlbumRequest(
                     name: draft.name, spaceAssetIDs: sent.map(\.id),
                     spaceID: draft.spaceID,
                     memberIDs: draft.memberIDs.isEmpty ? nil : draft.memberIDs
                 ))
+                if album.isSharedWithPeople { session.albumsSourceChanged() }
                 return .done(note: "Created")
             case .library(let space):
                 guard let source else { return .failed("These can't be shared from here.") }

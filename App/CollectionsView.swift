@@ -640,7 +640,7 @@ extension CollectionsResponse {
         let drawnCards = [shown.recentlyAdded, shown.favorites, shown.recentlyDeleted].compactMap { $0 }
             + shown.trips + (shown.wideTrips ?? []) + shown.days + (shown.wideDays ?? [])
             + (shown.allTrips ?? []) + (shown.allOccasions ?? []) + shown.mediaTypes + shown.revisits
-            + (shown.shared ?? []).flatMap(\.cards)
+            + (shown.shared ?? []).filter { $0.albumID == nil }.flatMap(\.cards)
         for card in drawnCards where drawn[card.id] == nil { drawn[card.id] = card }
         func keep(_ card: CollectionSummary) -> CollectionSummary {
             drawn[card.id].map(card.withCovers(of:)) ?? card
@@ -658,27 +658,36 @@ extension CollectionsResponse {
         var latest: [String: CollectionSummary] = [:]
         let freshCards = (featured ?? []) + [hero].compactMap { $0 } + trips + (wideTrips ?? [])
             + days + (wideDays ?? []) + (allTrips ?? []) + (allOccasions ?? [])
-            + (shared ?? []).flatMap(\.cards)
+            + (shared ?? []).filter { $0.albumID == nil }.flatMap(\.cards)
         for card in freshCards where latest[card.id] == nil { latest[card.id] = card }
         func section(_ fresh: [CollectionSummary], shown before: [CollectionSummary]) -> [CollectionSummary] {
             guard showing != coming else { return fresh.map(keep) }
             // As they're drawn, brought up to date, less any that are gone.
             return before.compactMap { latest[$0.id].map(keep) }
         }
-        // The From rows are held as Trips is: the row as drawn, brought up to
-        // date, while the top row is the one showing. A row the page wasn't
-        // drawing yet, or an answer that held none before, comes as it is.
+        // Library rows follow Trips. Album rows can repeat cards from
+        // other sections, even with a different subtitle. Use their own
+        // membership and captions, keeping covers for cards already drawn.
         let drawnRows = Dictionary(
-            (shown.shared ?? []).map { ($0.spaceID, $0) }, uniquingKeysWith: { first, _ in first }
+            (shown.shared ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }
         )
         let heldRows = shared.map { rows in
             rows.map { row in
-                guard let before = drawnRows[row.spaceID] else {
-                    return SharedAlbums(spaceID: row.spaceID, name: row.name, cards: row.cards.map(keep))
+                let cards: [CollectionSummary]
+                if let albumID = row.albumID {
+                    guard let before = drawnRows[row.id], before.albumID == albumID,
+                          !before.cards.isEmpty else { return row }
+                    let covers = Dictionary(before.cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    cards = row.cards.map { card in
+                        covers[card.id].map(card.withCovers(of:)) ?? card
+                    }
+                } else if let before = drawnRows[row.id] {
+                    cards = section(row.cards, shown: before.cards)
+                } else {
+                    cards = row.cards.map(keep)
                 }
                 return SharedAlbums(
-                    spaceID: row.spaceID, name: row.name,
-                    cards: section(row.cards, shown: before.cards)
+                    spaceID: row.spaceID, albumID: row.albumID, name: row.name, cards: cards
                 )
             }
         }

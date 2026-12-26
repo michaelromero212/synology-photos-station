@@ -250,6 +250,7 @@ final class AlbumStore {
                     memberIDs: memberIDs.isEmpty ? nil : memberIDs
                 )
             )
+            if album.isSharedWithPeople { session?.albumsSourceChanged() }
             await refresh()
             return album
         } catch {
@@ -280,6 +281,7 @@ final class AlbumStore {
         guard let client = session?.client else { return false }
         do {
             _ = try await client.setAlbumPeople(album.id, memberIDs: memberIDs)
+            session?.albumsSourceChanged()
             await refresh()
             return true
         } catch {
@@ -295,6 +297,7 @@ final class AlbumStore {
         guard let client = session?.client else { return false }
         do {
             try await client.leaveAlbum(album.id)
+            session?.albumsSourceChanged()
             await refresh()
             return true
         } catch {
@@ -309,6 +312,7 @@ final class AlbumStore {
         guard let client = session?.client else { return false }
         do {
             try await client.deleteAlbum(album.id)
+            session?.albumsSourceChanged()
             await refresh()
             return true
         } catch {
@@ -715,7 +719,7 @@ struct AlbumsView: View {
                     shared(store, layout: layout)
                     if let space, let collections, let found {
                         trips(found, space: space, layout: layout)
-                        sharedAlbums(found, space: space, layout: layout)
+                        sharedAlbums(found, store: store, space: space, layout: layout)
                         occasions(found, space: space, layout: layout)
                         traditions(found, space: space, layout: layout)
                         mediaTypes(found, space: space, layout: layout)
@@ -1014,26 +1018,35 @@ struct AlbumsView: View {
         )
     }
 
-    /// What the family's photos made that you weren't at, one row for each
-    /// shared library, right after Trips and drawn like it: "From Family
-    /// Shared". A trip, a wedding, a game. Each card opens in the library it
-    /// was found in (`CollectionDetailView`).
-    ///
-    /// A library with nothing to show has no row at all, and a server that
-    /// predates it sends none: no empty card either way.
+    /// Library rows come first, followed by albums shared with people.
+    /// Each card opens in its own space, which may differ from the row's.
     @ViewBuilder
     private func sharedAlbums(
-        _ found: CollectionsResponse, space: SpaceDTO, layout: CollectionsLayout
+        _ found: CollectionsResponse, store: AlbumStore, space: SpaceDTO, layout: CollectionsLayout
     ) -> some View {
-        ForEach((found.shared ?? []).filter { !$0.cards.isEmpty }) { row in
-            let libraryID = row.spaceID
-            curated(
-                "shared.\(libraryID)", "From \(row.name)",
-                rows: oneRow(row.cards, layout),
-                all: row.cards,
-                seeAll: { $0.shared?.first { $0.spaceID == libraryID }?.cards },
-                space: space, layout: layout, empty: nil
-            )
+        let sections = (found.shared ?? []).compactMap {
+            SharedAlbumSection($0, albums: store.hasLoaded ? store.albums : nil)
+        }
+        ForEach(sections) { entry in
+            let key = "shared.\(entry.id)"
+            let title = "From \(entry.name)"
+            let cards = entry.row.cards
+            if cards.isEmpty, let album = entry.album {
+                section(key, title, layout: layout) {
+                    cardRow(layout, .medium) {
+                        AlbumCell(session: session, album: album, store: store, side: layout.side(.medium))
+                    }
+                }
+            } else {
+                curated(
+                    key, title, rows: oneRow(cards, layout), all: cards,
+                    seeAll: { page in
+                        guard let row = page.shared?.first(where: { $0.id == entry.id }) else { return nil }
+                        return SharedAlbumSection(row, albums: store.hasLoaded ? store.albums : nil)?.row.cards
+                    },
+                    space: space, layout: layout, empty: nil
+                )
+            }
         }
     }
 

@@ -123,7 +123,7 @@ struct ClientReportingTests {
         let asked = ReportingStub.requested.filter { $0.path.contains(space.uuidString) }
             .map { $0.absoluteString }
         let page = try #require(asked.first { $0.contains("/collections?") })
-        #expect(page.hasSuffix("&family=1"))
+        #expect(page.hasSuffix("&family=1&albumRows=1"))
         let items = try #require(asked.first { $0.contains("/collections/items") })
         #expect(items.contains("&highlights=30&offset=60&family=1"))
         let people = try #require(asked.first { $0.contains("/people") })
