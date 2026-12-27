@@ -552,6 +552,15 @@ adds its photos to that album without a second card for the same day.
 devices missed in your photos, your own album can include that day.
 Copies in a shared album no longer give you a second holiday card.
 
+**December 26, 2026.** The main Over the Years cards look through your
+photos from every day in each year for a picture that shows the occasion.
+Christmas can show a tree even if it missed the day's top five. New Year's
+favors fireworks over a party. A birthday card that names someone looks
+for them with the cake. Your devices and the NAS can each spot a sign,
+unless you've turned NAS analysis off. Years without a match keep their
+usual covers and follow years with one. The individual year cards, yearly
+trips and other rows keep their usual covers.
+
 ### 12.2 Design
 
 **A. The NAS reads the family's photos.** `AnalysisWorker` takes files from

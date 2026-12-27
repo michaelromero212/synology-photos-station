@@ -514,6 +514,31 @@ enum CurationVocabulary {
         ]
     }()
 
+    /// What makes an existing tradition recognizable, in preference order.
+    /// Holiday families keep their identity even when the owner renames them.
+    static func coverSigns(for pattern: YearlyPatterns.Pattern, birthdayEvent: Bool) -> [String] {
+        switch pattern.source {
+        case .event(let tag): return [tag]
+        case .date, .named:
+            let birthdayTitle = pattern.title.lowercased().split { !$0.isLetter }.contains("birthday")
+            return birthdayEvent || birthdayTitle ? ["birthday"] : []
+        case .holiday(let family):
+            switch family {
+            case "Christmas", "Christmas Eve": return ["christmas"]
+            case "New Year's", "New Year's Eve", "New Year's Day": return ["fireworks", "celebration"]
+            case "Halloween": return ["halloween"]
+            case "Easter": return ["easter"]
+            case "Fourth of July": return ["fireworks", "flag"]
+            case "Thanksgiving": return ["meal", "gathering"]
+            case "Mother's Day": return ["flowers", "gathering"]
+            case "Father's Day": return ["gathering"]
+            case "Valentine's Day": return ["flowers", "celebration"]
+            case "Memorial Day", "Labor Day": return ["flag", "gathering"]
+            default: return []
+            }
+        }
+    }
+
     /// Only these signs can establish a holiday the devices ruled out.
     static let clearHolidayEvidence = holidayEvidence.compactMapValues { rules in
         let clear = rules.filter { $0.tag != "gathering" && $0.tag != "meal" }

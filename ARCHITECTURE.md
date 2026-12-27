@@ -1826,17 +1826,29 @@ be more random (2026-11-24).
 equally good photos are broken by a fixed `coverSeed`, frozen on the covers
 shown on November 24, 2026, the last day they turned. A cover now
 changes only when its album's photos do: its photo deleted, or a better one
-added. The year that leads an Over the Years card is the one with the best
-photo: someone the owner named in People, then anyone's face, then one the
-phone rated good-looking, then any photo, never a video or a screenshot while a
-photo is there. A face counts only where People is on, at 40 pixels or more in
-the analyzer's render, sure enough for People, and inside the square the card
-shows; a concert crowd's faces along the bottom edge once made a hazy stage the
-cover. Each year offers its days' best few, and within a year the biggest such
-face wins. Between years equally good, a fixed turn decides (`coverTurn`), so a
-card keeps its cover until its photos change
-(`CollectionsController.coverFirst`). Shared libraries and Recently Added keep
-showing their newest photo, as before.
+added. Shared libraries and Recently Added keep showing their newest
+photo, as before.
+
+**December 26, 2026. Over the Years covers show the occasion.** For the
+main card, one query checks every eligible photo on the days in the year
+keys against the ordered signs in `CurationVocabulary.coverSigns`. It runs
+only with personal curation enabled. Device tags count, and NAS tags count
+when NAS analysis is on or in shadow mode. Either reading can rule out a utility
+image. Only live, visible photos with thumbnails qualify, and only the
+burst pick and the part of the day inside `EventScope` where those apply.
+
+A preferred sign wins first, then a clear one (a strong label at 0.5 or
+higher, or both readings agree), then `CoverGrade` favors a named person,
+any face, a good-looking photo, then any photo. Faces count only with
+People on, at least 40 pixels across, sure enough for People and inside
+the card's square. Within a year, confidence, face size and `coverSeed`
+break ties. Confidence uses the strongest matching strong label, falling
+back to supporting labels. Between years, the fixed `coverTurn` breaks ties. A year
+without a sign follows those with one and keeps its old pick from the
+day's best few, with the largest face breaking ties at the same level.
+The main card gets up to five years. If it names someone missing from the
+lead, `showing` prefers a portrait of them with the sign. Year cards and
+yearly trips keep their previous rules.
 
 **The app holds still too.** The page used to draw its saved copy, ask the NAS
 as you arrived, and swap the answer in while you were looking. Now every screen

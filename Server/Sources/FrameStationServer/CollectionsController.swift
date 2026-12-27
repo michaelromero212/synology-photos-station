@@ -252,8 +252,14 @@ struct CollectionsController: RouteCollection {
         }
 
         // Over the Years, each card led by its year with the best photo.
+        let signs = curation.enabled && curation.isPersonal
+            ? try await Self.signPhotos(
+                traditions, patterns: yearly.patterns, events: events, spaceID: spaceID,
+                userID: device.userID, nas: curation.nas != "off", scope: scope, on: req.sql
+            ) : [:]
         let overTheYears = try await Self.coverFirst(
             Self.withTrips(traditions, trips: everyTrip, today: today, order: order),
+            signs: signs,
             dayCovers: Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first }),
             userID: device.userID, faces: curation.enabled && curation.showsPeople, on: req.sql
         )
@@ -476,7 +482,8 @@ struct CollectionsController: RouteCollection {
             let covers = named[tradition.id].map { people in
                 Self.showing(
                     people, covers: tradition.coverAssetIDs,
-                    days: tradition.years.flatMap { Self.days(inKey: $0.key) }, photos: pictured, scope: scope
+                    days: tradition.years.flatMap { Self.days(inKey: $0.key) }, photos: pictured, scope: scope,
+                    signs: signs[tradition.id] ?? [:]
                 )
             } ?? tradition.coverAssetIDs
             return Tradition(
@@ -4203,41 +4210,133 @@ struct CollectionsController: RouteCollection {
         "LEFT JOIN media_observations o ON o.user_id = \(bind: userID) AND o.sha256 = a.sha256"
     }
 
-    /// Over the Years' covers, with the year that has the best photo in front.
-    ///
-    /// Which year led a card used to be the turn alone (`coverTurn`), and a
-    /// turn takes whatever it lands on. On his "Birthday on September 20" it
-    /// landed on a concert: a photo of the stage through haze, gray from edge
-    /// to edge, while the same day had a sharp photo of two people he'd named
-    /// (2026-11-25, and again 2026-12-01). The first try at this counted any
-    /// face, and the concert had three: strangers at the bottom edge, 16 to 33
-    /// pixels across and blurred to almost nothing. One was enough.
-    ///
-    /// So every year offers its best few photos, and who's in them decides
-    /// (`CoverGrade`): someone the owner named in People, then anyone's face,
-    /// then a photo the phone rated good-looking, then any photo that's
-    /// drawn. Never a screenshot, and never a video while a photo is there. A
-    /// face counts only where the card shows it, and only big and sure enough
-    /// to be a person rather than a crowd. Within a year the biggest such face
-    /// wins. Between years as good as each other, the turn still decides, so
-    /// a card keeps its cover until its photos change.
-    ///
-    /// Expects each tradition's `coverAssetIDs` to hold the first cover of
-    /// every year in the turn's order, as `traditions` and `tripTraditions`
-    /// make them, and leaves the first `coverDepth`. A year's card carries
-    /// only two covers, to keep the answer small, so its days' own few come
-    /// from `dayCovers`: each day's best `coverDepth`, as the occasions query
-    /// already chose them.
+    /// All eligible photos with a sign, keyed by tradition and then by the
+    /// original lead that identifies each year in the fixed turn.
+    typealias TraditionSigns = [String: [UUID: [SignPhoto]]]
+
+    struct SignPhoto {
+        let id: UUID
+        let priority: Int
+        let clear: Bool
+        let confidence: Float
+        let seed: String
+    }
+
+    static func signPhotos(
+        _ traditions: [Tradition], patterns: [YearlyPatterns.Pattern], events: [String: CurationVocabulary.Event],
+        spaceID: UUID, userID: UUID, nas: Bool, scope: EventScope, on sql: any SQLDatabase
+    ) async throws -> TraditionSigns {
+        let byID = Dictionary(patterns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // One request per day and sign. Use the actual year keys, including
+        // both halves of a holiday that crosses midnight or the new year.
+        struct Request {
+            let tradition: String
+            let lead: UUID
+            let day: String
+            let tag: String
+            let priority: Int
+        }
+        var requests: [Request] = []
+        for tradition in traditions {
+            guard let pattern = byID[tradition.id] else { continue }
+            let birthday = tradition.years.contains { year in
+                days(inKey: year.key).contains { events[$0]?.tag == "birthday" }
+            }
+            let tags = CurationVocabulary.coverSigns(for: pattern, birthdayEvent: birthday)
+            guard !tags.isEmpty else { continue }
+            for year in tradition.years {
+                guard let lead = year.coverAssetIDs.first else { continue }
+                for day in days(inKey: year.key) {
+                    for (index, tag) in tags.enumerated() {
+                        requests.append(Request(tradition: tradition.id, lead: lead, day: day,
+                                                tag: tag, priority: tags.count - index))
+                    }
+                }
+            }
+        }
+        guard !requests.isEmpty else { return [:] }
+        struct Row: Decodable {
+            let ordinal: Int
+            let id: UUID
+            let both: Bool
+            let labels: String
+            let seed: String
+        }
+        // Postgres underestimated unnest and joined whole tables before checking
+        // dates. OFFSET 0 keeps the indexed scan per distinct day without a cap.
+        // 255 requests went from 3.9 s to about 0.03 s warm (December 26, 2026).
+        let days = requests.map(\.day)
+        let rows = try await sql.raw("""
+            SELECT r.ordinal, a.id, md5(a.id::text || \(bind: coverSeed)) AS seed,
+                   COALESCE(r.tag = ANY(o.tags) AND r.tag = ANY(n.tags), false) AS "both",
+                   (COALESCE(o.labels, '[]'::jsonb) || COALESCE(n.labels, '[]'::jsonb))::text AS labels
+            FROM (SELECT DISTINCT d FROM unnest(\(bind: days)::text[]) d) q
+            CROSS JOIN LATERAL (
+                SELECT a.id, a.sha256 FROM assets a
+                WHERE a.local_captured_at >= q.d::date AND a.local_captured_at < q.d::date + 1
+                  AND a.media_type = 'photo' AND a.derived_at IS NOT NULL
+                  AND \(unsafeRaw: TimelineController.visible) AND (a.burst_id IS NULL OR a.burst_pick)
+                OFFSET 0
+            ) a
+            JOIN LATERAL (
+                SELECT id FROM space_assets
+                WHERE asset_id = a.id AND space_id = \(bind: spaceID) AND deleted_at IS NULL
+                LIMIT 1
+            ) sa ON true
+            LEFT JOIN LATERAL (
+                SELECT is_utility, tags, labels FROM media_observations
+                WHERE user_id = \(bind: userID) AND sha256 = a.sha256
+                LIMIT 1
+            ) o ON true
+            LEFT JOIN LATERAL (
+                SELECT is_utility, tags, labels FROM nas_observations
+                WHERE \(bind: nas) AND user_id = \(bind: userID) AND sha256 = a.sha256
+                LIMIT 1
+            ) n ON true
+            JOIN unnest(\(bind: days)::text[], \(bind: requests.map(\.tag))::text[])
+                 WITH ORDINALITY AS r(day, tag, ordinal)
+              ON r.day = q.d AND (r.tag = ANY(o.tags) OR r.tag = ANY(n.tags))
+            WHERE NOT COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false)
+              AND NOT COALESCE(n.is_utility OR 'utility' = ANY(n.tags), false)
+              \(scope.filter)
+            """).all(decoding: Row.self)
+        let decoder = JSONDecoder()
+        var result: TraditionSigns = [:]
+        for row in rows {
+            let request = requests[row.ordinal - 1]
+            let rule = CurationVocabulary.rules.first { $0.tag == request.tag }
+            let labels = try decoder.decode([ObservedLabel].self, from: Data(row.labels.utf8))
+            // Prefer confidence in the sign itself. Use supporting labels
+            // when they are all we have. A gathering may have neither.
+            let strong = labels.filter { rule?.strong[$0.id] != nil }.map(\.confidence).max()
+            let supporting = labels.filter { rule?.supporting[$0.id] != nil }.map(\.confidence).max() ?? 0
+            let photo = SignPhoto(id: row.id, priority: request.priority, clear: row.both || (strong ?? 0) >= 0.5,
+                                  confidence: strong ?? supporting, seed: row.seed)
+            result[request.tradition, default: [:]][request.lead, default: []].append(photo)
+        }
+        return result
+    }
+
+    /// The main Over the Years cards keep one cover per year, up to
+    /// `coverDepth`. A sign anywhere in a year's photos takes precedence
+    /// over the usual short list. Without one, use the same few offers
+    /// from each day and the year's own card, in their original order.
+    /// Between years equal in sign, clarity and people, `coverTurn` wins.
     static func coverFirst(
-        _ traditions: [Tradition], dayCovers: [String: [UUID]], userID: UUID, faces: Bool,
+        _ traditions: [Tradition], signs: TraditionSigns, dayCovers: [String: [UUID]], userID: UUID, faces: Bool,
         on sql: any SQLDatabase
     ) async throws -> [Tradition] {
         let offered = traditions.map { offeredCovers($0, dayCovers: dayCovers) }
         var candidates = Set<UUID>()
         for byLead in offered { for covers in byLead.values { candidates.formUnion(covers) } }
         for tradition in traditions { candidates.formUnion(tradition.coverAssetIDs) }
+        for years in signs.values {
+            for photos in years.values { candidates.formUnion(photos.map(\.id)) }
+        }
         let grades = try await coverGrades(of: candidates, userID: userID, faces: faces, on: sql)
-        return zip(traditions, offered).map { coverFirst($0, offered: $1, grades: grades) }
+        return zip(traditions, offered).map {
+            coverFirst($0, offered: $1, signs: signs[$0.id] ?? [:], grades: grades)
+        }
     }
 
     /// Each year's covers to choose from, found by the one that stands for
@@ -4255,25 +4354,44 @@ struct CollectionsController: RouteCollection {
         return offeredBy
     }
 
-    /// One tradition's covers by `grades`. See
-    /// `coverFirst(_:dayCovers:userID:faces:on:)`.
+    /// Compare confidence and face size only within the same year.
     static func coverFirst(
-        _ tradition: Tradition, offered offeredBy: [UUID: [UUID]], grades: [UUID: CoverGrade]
+        _ tradition: Tradition, offered offeredBy: [UUID: [UUID]], signs: [UUID: [SignPhoto]],
+        grades: [UUID: CoverGrade]
     ) -> Tradition {
         let grade = { (id: UUID) in grades[id] ?? .missing }
-        let picks = tradition.coverAssetIDs.enumerated().map { turn, lead -> (cover: UUID, grade: CoverGrade, turn: Int) in
-            // A year past the latest 25 has only the one it stands by.
+        func better(_ a: SignPhoto, _ b: SignPhoto) -> Bool {
+            if a.priority != b.priority { return a.priority > b.priority }
+            if a.clear != b.clear { return a.clear }
+            let left = grade(a.id), right = grade(b.id)
+            if left.level != right.level { return left.level > right.level }
+            if a.confidence != b.confidence { return a.confidence > b.confidence }
+            if left.face != right.face { return left.face > right.face }
+            return (a.seed, a.id.uuidString) < (b.seed, b.id.uuidString)
+        }
+        struct Pick {
+            let cover: UUID
+            let priority: Int
+            let clear: Bool
+            let level: Int
+            let turn: Int
+        }
+        let picks = tradition.coverAssetIDs.enumerated().map { turn, lead -> Pick in
+            if let photo = signs[lead]?.min(by: better) {
+                return Pick(cover: photo.id, priority: photo.priority, clear: photo.clear,
+                            level: grade(photo.id).level, turn: turn)
+            }
             let offered = offeredBy[lead] ?? [lead]
-            // The year's best, and the first of those in `coverOrder`.
             let best = offered.map(grade).max() ?? .missing
             let cover = offered.first { grade($0) == best } ?? lead
-            return (cover, best, turn)
+            return Pick(cover: cover, priority: 0, clear: false, level: best.level, turn: turn)
         }
-        // Between years, who's in it, not how big: the turn breaks the tie.
-        let covers = picks
-            .sorted { $0.grade.level != $1.grade.level ? $0.grade.level > $1.grade.level : $0.turn < $1.turn }
-            .prefix(coverDepth)
-            .map(\.cover)
+        let covers = picks.sorted { a, b in
+            if a.priority != b.priority { return a.priority > b.priority }
+            if a.clear != b.clear { return a.clear }
+            if a.level != b.level { return a.level > b.level }
+            return a.turn < b.turn
+        }.prefix(coverDepth).map(\.cover)
         return Tradition(
             id: tradition.id, title: tradition.title, subtitle: tradition.subtitle,
             count: tradition.count, coverAssetIDs: Array(covers),
@@ -4288,7 +4406,7 @@ struct CollectionsController: RouteCollection {
     /// that's drawn and isn't a screenshot or a document, 0 a video or
     /// anything else, -1 a photo that wasn't found. `face` is the biggest
     /// face at that level, in pixels of the analyzer's 1,280-pixel render,
-    /// and picks between a year's photos at the same level.
+    /// and breaks ties after sign confidence within a year.
     struct CoverGrade: Comparable, Sendable {
         let level: Int
         let face: Int
@@ -4468,13 +4586,15 @@ struct CollectionsController: RouteCollection {
     /// (`Named.people`), big enough to be them and where the card shows
     /// it, and with the others it names where a photo has them too. At a
     /// party, at the cake. Then the photos the phone rated good-looking,
-    /// the bigger face, and `coverSeed`, so it holds still.
+    /// the bigger face, and `coverSeed`, so it holds still. On a main
+    /// tradition card, prefer a replacement that also shows the occasion.
     ///
     /// A cover that already shows them stays, a featured photo too: only a
     /// card whose cover doesn't changes. Where no photo shows them clearly,
     /// the covers are left as they were.
     static func showing(
-        _ people: [UUID], covers: [UUID], days: [String], photos: [String: [Pictured]], scope: EventScope
+        _ people: [UUID], covers: [UUID], days: [String], photos: [String: [Pictured]], scope: EventScope,
+        signs: [UUID: [SignPhoto]] = [:]
     ) -> [UUID] {
         guard let lead = people.first else { return covers }
         // Each photo's faces of the people the card names.
@@ -4512,6 +4632,13 @@ struct CollectionsController: RouteCollection {
         guard !ranked.isEmpty else { return covers }
         if let current = covers.first, ranked.contains(current) { return covers }
         let depth = max(covers.count, 1)
+        // Only the parent tradition gets this preference. Promote one
+        // portrait with the sign, replacing that year's pick if present.
+        let yearOf = Dictionary(signs.flatMap { lead, photos in photos.map { ($0.id, lead) } },
+                                uniquingKeysWith: { first, _ in first })
+        if let portrait = ranked.first(where: { yearOf[$0] != nil }) {
+            return Array(([portrait] + covers.filter { yearOf[$0] != yearOf[portrait] }).prefix(depth))
+        }
         let picks = Array(ranked.prefix(depth))
         return Array((picks + covers.filter { !picks.contains($0) }).prefix(depth))
     }

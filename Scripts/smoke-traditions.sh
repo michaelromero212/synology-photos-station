@@ -519,6 +519,122 @@ q "UPDATE users SET nas_analysis = 'on' WHERE id = '$USER_ID'"
 page 2029-12-26
 check "NAS on still counts its own gathering" "Father's Day 2027" "$(T occasion 2027-06-20)"
 
+echo "Main covers show the occasion"
+q "UPDATE users SET nas_analysis = 'shadow' WHERE id = '$USER_ID'"
+main_cover(){ T field "$1" coverAssetIDs | python3 -c "import sys, ast; print(ast.literal_eval(sys.stdin.read())[0].lower())"; }
+visit(){ page "${1:-2029-12-26}"; }
+shot(){ q "SELECT id FROM assets WHERE local_captured_at::date = '$1' AND media_type = 'photo'
+           ORDER BY local_captured_at, id OFFSET $2 LIMIT 1"; }
+# tag <table> <asset> <tag> <labels>
+tag(){ q "UPDATE $1 SET tags = ARRAY['$3'], labels = '$4'::jsonb
+          WHERE user_id = '$USER_ID' AND sha256 = (SELECT sha256 FROM assets WHERE id = '$2')"; }
+ready(){ q "UPDATE assets SET derived_at = now() WHERE id = '$1'"; }
+guest(){ face "$1" 0.98 180; named "$1" Guest; }
+
+# Keep two trees waiting for thumbnails so the holiday qualifies throughout.
+# Five ordinary photos outrank every possible sign in the day's usual order.
+photos 2025-12-25 10; videos 2025-12-25 1
+observe 2025-12-25 0
+nas_day 2025-12-25 christmas 0
+XMAS=holiday:Christmas
+PORTRAIT=$(shot 2025-12-25 0); TREE_ONLY=$(shot 2025-12-25 5); TOGETHER=$(shot 2025-12-25 6)
+WAITING=$(shot 2025-12-25 7); OTHER=$(shot 2025-12-25 8)
+tag media_observations "$WAITING" christmas "$TREE"
+tag media_observations "$OTHER" christmas "$TREE"
+q "UPDATE assets SET derived_at = now() WHERE local_captured_at::date = '2025-12-25'
+   AND id NOT IN ('$WAITING','$OTHER');
+   UPDATE assets SET camera_make = 'Camera' WHERE id = '$PORTRAIT';
+   UPDATE media_observations SET aesthetic = 0 WHERE sha256 IN
+   (SELECT sha256 FROM assets WHERE local_captured_at::date = '2025-12-25' AND media_type = 'photo'
+    ORDER BY local_captured_at, id OFFSET 5)"
+guest "$PORTRAIT"
+visit
+check "without a ready sign the named face leads" "$PORTRAIT" "$(main_cover "$XMAS")"
+PLAIN=$(T field "$XMAS" coverAssetIDs)
+TRIP=$(T field 'trip:asheville trip' coverAssetIDs)
+has "there is a yearly trip to compare" "[" "$TRIP"
+tag nas_observations "$TREE_ONLY" christmas "$TREE"
+visit
+check "a tree only the NAS saw beyond the first five beats a named face" "$TREE_ONLY" "$(main_cover "$XMAS")"
+q "UPDATE users SET nas_analysis = 'off' WHERE id = '$USER_ID'"
+visit
+check "NAS off ignores its tree" "$PORTRAIT" "$(main_cover "$XMAS")"
+q "UPDATE users SET nas_analysis = 'shadow' WHERE id = '$USER_ID';
+   UPDATE nas_observations SET tags = '{}', labels = '[]' WHERE sha256 = (SELECT sha256 FROM assets WHERE id = '$TREE_ONLY')"
+visit
+check "no sign restores the entire previous order" "$PLAIN" "$(T field "$XMAS" coverAssetIDs)"
+tag media_observations "$TREE_ONLY" christmas "$TREE"
+visit
+check "the phone's tree also leads from beyond the five" "$TREE_ONLY" "$(main_cover "$XMAS")"
+guest "$TOGETHER"
+VAGUE='[{"id":"gift","confidence":0.98},{"id":"candle","confidence":0.95}]'
+tag media_observations "$TOGETHER" christmas "$VAGUE"
+visit
+check "a clear tree beats a vague sign with a named face" "$TREE_ONLY" "$(main_cover "$XMAS")"
+tag nas_observations "$TOGETHER" christmas "$VAGUE"
+visit
+check "both readings agree so the named face wins" "$TOGETHER" "$(main_cover "$XMAS")"
+tag media_observations "$TOGETHER" christmas "$TREE"
+visit
+check "a tree with a named person beats a tree alone" "$TOGETHER" "$(main_cover "$XMAS")"
+q "UPDATE nas_observations SET tags = '{utility}' WHERE sha256 = (SELECT sha256 FROM assets WHERE id = '$TOGETHER')"
+# Each bad candidate would beat the plain tree by face or confidence.
+BAD=$(shot 2025-12-25 9); GONE=$(shot 2025-12-25 10); BURST=$(shot 2025-12-25 11)
+STACKED=$(shot 2025-12-25 12)
+MOVIE=$(q "SELECT id FROM assets WHERE local_captured_at::date = '2025-12-25' AND media_type = 'video'")
+for id in "$BAD" "$GONE" "$BURST" "$STACKED" "$MOVIE" "$WAITING"; do
+  tag media_observations "$id" christmas '[{"id":"christmas_tree","confidence":0.99}]'
+done
+q "UPDATE media_observations SET is_utility = true WHERE sha256 = (SELECT sha256 FROM assets WHERE id = '$BAD');
+   UPDATE space_assets SET deleted_at = now() WHERE asset_id = '$GONE';
+   UPDATE assets SET stacked_under = '$PORTRAIT' WHERE id = '$STACKED';
+   UPDATE assets SET burst_id = 'group', burst_pick = false WHERE id = '$BURST'"
+visit
+check "utility in either reading, video, deleted, stacked, burst extras and pending thumbnails lose" "$TREE_ONLY" "$(main_cover "$XMAS")"
+STILL=$(T field "$XMAS" coverAssetIDs)
+visit 2030-01-02
+check "the same Christmas covers on another date" "$STILL" "$(T field "$XMAS" coverAssetIDs)"
+check "yearly trips keep their covers" "$TRIP" "$(T field 'trip:asheville trip' coverAssetIDs)"
+
+SPARKS=$(shot 2025-12-31 0); PARTY=$(shot 2026-01-01 4)
+ready "$SPARKS"; ready "$PARTY"; guest "$PARTY"
+tag media_observations "$PARTY" celebration '[{"id":"celebration","confidence":0.99}]'
+STAGE=$(shot 2021-03-07 0); AUDIENCE=$(shot 2021-03-07 4)
+# A later stretch outside the concert has an even stronger NAS tag.
+OUTSIDE=$(shot 2021-03-07 5)
+nas_day 2021-03-07 concert 0
+q "UPDATE assets SET local_captured_at = '2021-03-07 23:00' WHERE id = '$OUTSIDE'"
+tag nas_observations "$OUTSIDE" concert '[{"id":"concert","confidence":0.99}]'
+ready "$OUTSIDE"; guest "$OUTSIDE"
+ready "$STAGE"; ready "$AUDIENCE"; guest "$AUDIENCE"
+SLICE=$(shot 2022-04-05 0); FRIEND=$(shot 2022-04-05 4)
+ready "$SLICE"; ready "$FRIEND"; guest "$FRIEND"
+visit
+check "New Year's Eve fireworks beat a celebration the next day" "$SPARKS" "$(main_cover "holiday:New Year's")"
+check "a yearly concert shows the concert within its hours" "$STAGE" "$(main_cover event:concert:03)"
+check "a birthday date shows the cake" "$SLICE" "$(main_cover date:04-05)"
+
+# Two parties identify the same person. The guest has the strongest cake
+# picture. Only the NAS saw the cake in the smaller portrait, so the
+# device's event scope alone would favor the large portrait without it.
+nas_day 2022-05-14 birthday 0
+SUBJECT=$(q "INSERT INTO people (user_id, name, named_at) VALUES ('$USER_ID', 'Subject', now()) RETURNING id")
+subject(){ face "$1" 0.98 "$2"
+  q "INSERT INTO person_faces (user_id, sha256, ordinal, person_id, state, box)
+     SELECT user_id, sha256, ordinal, '$SUBJECT', 'confirmed', box FROM nas_faces
+     WHERE sha256 = (SELECT sha256 FROM assets WHERE id = '$1')"; }
+for day in 2022-05-14 2023-05-20; do
+  for offset in 0 1; do subject "$(shot "$day" "$offset")" 80; done
+done
+AT_CAKE=$(shot 2022-05-14 3); ALONE=$(shot 2022-05-14 4); GUEST=$(shot 2022-05-14 2)
+ready "$AT_CAKE"; ready "$ALONE"; ready "$GUEST"; guest "$GUEST"
+subject "$ALONE" 250; subject "$AT_CAKE" 80
+tag nas_observations "$AT_CAKE" birthday '[{"id":"birthday_cake","confidence":0.65}]'
+visit
+check "the card names the birthday person" "Subject's Birthday" "$(T field event:birthday:05 title)"
+check "the birthday person at the cake replaces the guest" "$AT_CAKE" "$(main_cover event:birthday:05)"
+lacks "the same year does not appear twice" "$GUEST" "$(T field event:birthday:05 coverAssetIDs | tr '[:upper:]' '[:lower:]')"
+
 echo "Someone else"
 R=$(redeem Neighbor); OTHER_AUTH="Authorization: Bearer $(echo "$R" | jq '["token"]')"
 OTHER_SPACE=$(echo "$R" | jq '["personalSpace"]["id"]')
