@@ -237,25 +237,26 @@ final class BackgroundTransfers: NSObject {
                   task.countOfBytesSent == 0,
                   let request = task.originalRequest
             else { continue }
+            if tag.backup && BackupSettings.pauseRequested { continue }
             let file = ChunkTag.fileURL(uploadID: tag.uploadID, index: tag.index)
             guard FileManager.default.fileExists(atPath: file.path) else { continue }
             let replacement = session.uploadTask(with: request, fromFile: file)
             replacement.taskDescription = ChunkTag(
-                uploadID: tag.uploadID, index: tag.index, deferred: false
+                uploadID: tag.uploadID, index: tag.index, deferred: false, backup: tag.backup
             ).description
             let old = Key(session, task)
             let new = Key(session, replacement)
-            lock.lock()
-            superseded.insert(old)
-            if let waiting = waiters.removeValue(forKey: old) { waiters[new] = waiting }
-            lock.unlock()
+            lock.withLock {
+                superseded.insert(old)
+                if let waiting = waiters.removeValue(forKey: old) { waiters[new] = waiting }
+            }
             task.cancel()
             replacement.resume()
             promoted += 1
         }
         if promoted > 0 {
             logger.info("queued \(promoted) chunk(s) again from the front, so iOS sends them now")
-            await MainActor.run {
+            await MainActor.run { [promoted] in
                 Diagnostics.shared.log(
                     .backup, "queued \(promoted) chunk(s) again now the app is open: queued from the background, iOS could have held them for Wi-Fi"
                 )
@@ -282,14 +283,16 @@ final class BackgroundTransfers: NSObject {
     /// that the next time the app is in front it can be queued again at full
     /// priority. See `FileUpload.handOffChunks`.
     func handOff(
-        _ request: URLRequest, fromFile fileURL: URL, uploadID: UUID, index: Int, lane: Lane
+        _ request: URLRequest, fromFile fileURL: URL, uploadID: UUID, index: Int, lane: Lane, backup: Bool
     ) async -> ChunkTransfer {
         let deferred = await MainActor.run {
             UIApplication.shared.applicationState == .background
         }
         let session = self.session(lane)
         let task = session.uploadTask(with: request, fromFile: fileURL)
-        task.taskDescription = ChunkTag(uploadID: uploadID, index: index, deferred: deferred).description
+        task.taskDescription = ChunkTag(
+            uploadID: uploadID, index: index, deferred: deferred, backup: backup
+        ).description
         task.resume()
         return ChunkTransfer(task: task, session: session)
     }
@@ -300,16 +303,21 @@ final class BackgroundTransfers: NSObject {
     /// killed with half a video still in iOS's hands, and the next run's probe
     /// lists those chunks as missing. Sending them again would spend the data
     /// twice, so they're found here and waited for instead.
-    func outstandingChunks(uploadID: UUID) async -> [Int: ChunkTransfer] {
+    func outstandingChunks(uploadID: UUID, missing: Set<Int>, backup: Bool) async -> [Int: ChunkTransfer] {
         var found: [Int: ChunkTransfer] = [:]
         for transfer in await backgroundTasks() {
-            guard transfer.task.state != .completed,
-                  let tag = ChunkTag(transfer.task.taskDescription), tag.uploadID == uploadID
+            let task = transfer.task
+            guard task.state != .completed, let tag = ChunkTag(task.taskDescription),
+                  tag.uploadID == uploadID, missing.contains(tag.index), found[tag.index] == nil
             else { continue }
-            // Two tasks for one chunk can only come from a run that didn't
-            // look first. Wait on one and leave the other be: they share a
-            // file, and a stopped task deletes its file when it finishes.
-            if found[tag.index] == nil { found[tag.index] = transfer }
+            // Both senders share one file. A manual waiter takes ownership
+            // so Pause leaves it alone. Backup never takes ownership back.
+            if !backup, tag.backup {
+                task.taskDescription = ChunkTag(
+                    uploadID: uploadID, index: tag.index, deferred: tag.deferred, backup: false
+                ).description
+            }
+            found[tag.index] = transfer
         }
         return found
     }
@@ -323,9 +331,9 @@ final class BackgroundTransfers: NSObject {
     /// answers from the task itself. The lock makes sure each waiter is
     /// answered once.
     ///
-    /// Cancelling the caller ends the wait, not the transfer: the chunk stays
+    /// Canceling the caller ends the wait, not the transfer: the chunk stays
     /// in iOS's hands, still queued from the front, for the next run to find.
-    /// Stopping the transfer is `cancel(uploadID:)`, for when nobody wants the
+    /// Stopping the transfer is `cancel(uploadID:backup:)`, for when nobody wants the
     /// file any more.
     func completion(
         of transfer: ChunkTransfer, onProgress: (@Sendable (Int64) -> Void)? = nil
@@ -379,21 +387,31 @@ final class BackgroundTransfers: NSObject {
     ) -> CheckedContinuation<(Data, URLResponse), any Error>? {
         lock.lock()
         defer { lock.unlock() }
-        let waiter = waiters[key]?.removeValue(forKey: id)
-        if waiters[key]?.isEmpty == true { waiters.removeValue(forKey: key) }
+        // Promotion may have moved this waiter to a different task.
+        let owner = waiters[key]?[id] != nil ? key : waiters.first { $0.value[id] != nil }?.key
+        guard let owner else { return nil }
+        let waiter = waiters[owner]?.removeValue(forKey: id)
+        if waiters[owner]?.isEmpty == true { waiters.removeValue(forKey: owner) }
         return waiter?.continuation
     }
 
-    /// Stops every chunk of one upload that iOS is still sending.
-    ///
-    /// For a file the app gives up on or is told to pause — backup switched
-    /// off, Wi-Fi Only and the phone has left Wi-Fi. What already landed stays
-    /// on the NAS for the next probe to resume from.
-    func cancel(uploadID: UUID) async {
+    /// A manual upload can have the very same upload ID. Old descriptions
+    /// have no owner, so backup never cancels them either.
+    func cancel(uploadID: UUID, backup: Bool) async {
         for transfer in await backgroundTasks() {
-            if let tag = ChunkTag(transfer.task.taskDescription), tag.uploadID == uploadID {
+            if let tag = ChunkTag(transfer.task.taskDescription),
+               tag.uploadID == uploadID, tag.backup == backup {
                 transfer.task.cancel()
             }
+        }
+    }
+
+    @MainActor
+    func cancelBackupChunks(if stillNeeded: () -> Bool) async {
+        let tasks = await backgroundTasks()
+        guard stillNeeded() else { return }
+        for transfer in tasks where ChunkTag(transfer.task.taskDescription)?.backup == true {
+            transfer.task.cancel()
         }
     }
 
@@ -447,16 +465,43 @@ final class BackgroundTransfers: NSObject {
     func upload(
         _ request: URLRequest,
         fromFile fileURL: URL,
+        tag: ChunkTag,
+        shouldContinue: (@Sendable () async -> Bool)?,
         onProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> (Data, URLResponse) {
         let carrier = await transport()
         let task = carrier.uploadTask(with: request, fromFile: fileURL)
         let key = Key(carrier, task)
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            waiters[key] = [UUID(): Waiter(continuation: continuation, onProgress: onProgress)]
-            lock.unlock()
-            task.resume()
+        var watcher: Task<Bool, Never>?
+        defer { watcher?.cancel() }
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                waiters[key] = [UUID(): Waiter(continuation: continuation, onProgress: onProgress)]
+                lock.unlock()
+                if let shouldContinue {
+                    task.taskDescription = tag.description
+                    // Keep watching even if another chunk stopped the group.
+                    // Only the delegate resumes this continuation, including
+                    // when URLSession cancellation races a normal completion.
+                    watcher = Task {
+                        while !Task.isCancelled {
+                            do { try await Task.sleep(for: .seconds(1)) }
+                            catch { return false }
+                            if await !shouldContinue(), !Task.isCancelled {
+                                task.cancel()
+                                return true
+                            }
+                        }
+                        return false
+                    }
+                }
+                task.resume()
+            }
+        } catch {
+            watcher?.cancel()
+            if await watcher?.value == true { throw UploadError.pausedByCaller }
+            throw error
         }
     }
 }
@@ -556,7 +601,7 @@ struct ChunkTransfer: Sendable {
 /// What a chunk task carries in its `taskDescription`, so a relaunched app can
 /// tell which upload and which chunk iOS is still sending, and where its file
 /// is. Plain text: `fs-chunk <upload id> <index>`, with ` deferred` when it was
-/// queued while the app was in the background.
+/// queued in the background and a trailing backup flag for automatic uploads.
 struct ChunkTag: Equatable {
     static let filePrefix = "fs-chunk-"
     private static let marker = "fs-chunk"
@@ -566,11 +611,13 @@ struct ChunkTag: Equatable {
     /// Queued from the background, which iOS treats as discretionary: on
     /// cellular it can wait hours for Wi-Fi. Queued again from the front.
     let deferred: Bool
+    let backup: Bool
 
-    init(uploadID: UUID, index: Int, deferred: Bool) {
+    init(uploadID: UUID, index: Int, deferred: Bool, backup: Bool) {
         self.uploadID = uploadID
         self.index = index
         self.deferred = deferred
+        self.backup = backup
     }
 
     init?(_ description: String?) {
@@ -579,11 +626,13 @@ struct ChunkTag: Equatable {
               let uploadID = UUID(uuidString: String(parts[1])),
               let index = Int(parts[2])
         else { return nil }
-        self.init(uploadID: uploadID, index: index, deferred: parts.count > 3 && parts[3] == "deferred")
+        let flags = parts.dropFirst(3)
+        self.init(uploadID: uploadID, index: index, deferred: flags.contains("deferred"),
+                  backup: flags.contains("backup"))
     }
 
     var description: String {
-        "\(Self.marker) \(uploadID.uuidString) \(index)" + (deferred ? " deferred" : "")
+        "\(Self.marker) \(uploadID.uuidString) \(index)" + (deferred ? " deferred" : "") + (backup ? " backup" : "")
     }
 
     /// Where a chunk's bytes wait for iOS to send them. In the temporary

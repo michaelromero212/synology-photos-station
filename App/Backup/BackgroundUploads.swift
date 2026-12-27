@@ -26,24 +26,50 @@ enum BackgroundUploads {
     /// never on the list.
     private static var failedKeys: Set<String> = []
 
+    // Assigned before any suspension, including the hop to the client.
+    private static var revision = 0
+
     /// Brings iOS's background uploads in line with backup's settings and the
     /// sign-in. Called when either changes, and at launch.
-    static func sync(settings: BackupSettings, session: AppSession) async {
+    static func sync(settings: BackupSettings, session: AppSession) {
         guard #available(iOS 27, *) else { return }
-        let library = PHPhotoLibrary.shared()
-
-        if let reason = await reasonOff(settings: settings, session: session) {
-            if library.uploadJobExtensionEnabled {
-                do {
-                    try library.disableUploadJobExtension()
-                    Diagnostics.shared.log(.backup, "background uploads off: \(reason)")
-                } catch {
-                    Diagnostics.shared.log(.backup, "couldn't turn background uploads off: \(error)")
-                }
-            }
+        revision += 1
+        if let reason = localReasonOff(settings) {
+            // Photos may refuse changes after disabling the extension. Check
+            // again afterward for jobs created while it was shutting down.
+            if BackupSettings.pauseRequested { cancelJobs() }
+            disable(reason: reason)
+            cancelJobs()
             return
         }
+        let requested = revision
+        Task {
+            guard requested == revision else { return }
+            let reason = await reasonOff(settings: settings, session: session)
+            guard requested == revision, !BackupSettings.pauseRequested else { return }
+            if let reason {
+                disable(reason: reason)
+            } else {
+                enable(settings: settings, session: session)
+            }
+        }
+    }
 
+    @available(iOS 27, *)
+    private static func disable(reason: String) {
+        let library = PHPhotoLibrary.shared()
+        guard library.uploadJobExtensionEnabled else { return }
+        do {
+            try library.disableUploadJobExtension()
+            Diagnostics.shared.log(.backup, "background uploads off: \(reason)")
+        } catch {
+            Diagnostics.shared.log(.backup, "couldn't turn background uploads off: \(error)")
+        }
+    }
+
+    @available(iOS 27, *)
+    private static func enable(settings: BackupSettings, session: AppSession) {
+        let library = PHPhotoLibrary.shared()
         guard let saved = CredentialStore().load(),
               let spaceID = settings.targetSpace(in: session.spaces)?.id,
               let shared = BackgroundUploadShared.credentials
@@ -78,24 +104,35 @@ enum BackgroundUploads {
         }
     }
 
-    /// Why background uploads should be off, or nil when they should be on.
-    private static func reasonOff(settings: BackupSettings, session: AppSession) async -> String? {
+    private static func localReasonOff(_ settings: BackupSettings) -> String? {
+        if BackupSettings.pauseRequested { return "paused" }
         guard settings.enabled else { return "backup is off" }
         guard !settings.chargingOnly else { return "only while charging" }
+        return nil
+    }
+
+    /// Why background uploads should be off, or nil when they should be on.
+    private static func reasonOff(settings: BackupSettings, session: AppSession) async -> String? {
+        if let reason = localReasonOff(settings) { return reason }
         guard PhotoLibraryScanner.access == .authorized else { return "no full access to Photos" }
         guard let client = session.client, settings.targetSpace(in: session.spaces) != nil
         else { return "not signed in" }
         guard let base = BackgroundUploadShared.uploadBase else {
             return "this build has no upload address (Config/Local.xcconfig)"
         }
+        let requested = revision
         let server = await client.baseURL
+        guard requested == revision else { return "settings changed" }
         guard base.scheme == server.scheme, base.host == server.host, base.port == server.port else {
             return "signed in at an address other than the one this build declared"
         }
         if capable[server] == nil {
-            capable[server] = (try? await client.health())?.capabilities?
+            let supported = (try? await client.health())?.capabilities?
                 .contains(BackgroundUploadRequest.capability)
+            guard requested == revision else { return "settings changed" }
+            capable[server] = supported
         }
+        if BackupSettings.pauseRequested { return "paused" }
         guard capable[server] == true else { return "the NAS doesn't take them yet" }
         return nil
     }
@@ -103,6 +140,7 @@ enum BackgroundUploads {
     /// Turns background uploads off and forgets the sign-in copied for them,
     /// for an account signing out.
     static func signedOut() {
+        revision += 1
         if #available(iOS 27, *), PHPhotoLibrary.shared().uploadJobExtensionEnabled {
             try? PHPhotoLibrary.shared().disableUploadJobExtension()
         }
@@ -279,11 +317,31 @@ enum BackgroundUploads {
         guard #available(iOS 27, *) else { return }
         let jobs = BackgroundUploadShared.readProgress().jobs.filter { $0.value.key == key }
         guard !jobs.isEmpty else { return }
+        cancelJobs { jobs[$0.localIdentifier] != nil }
+    }
+
+    /// A job that no longer qualifies will never reach cancelJob(forKey:),
+    /// because the engine holds its row before any lane can claim it.
+    static func cancelJobsOutside(_ scope: BackupScope) {
+        guard #available(iOS 27, *), PHPhotoLibrary.shared().uploadJobExtensionEnabled else { return }
+        cancelJobs { job in
+            guard let resource = PHAssetResource.assetResource(forUploadJob: job),
+                  let asset = PhotoLibraryScanner.asset(for: resource.assetLocalIdentifier)
+            else { return false }
+            let motion = resource.type == .pairedVideo || resource.type == .fullSizePairedVideo
+            return !scope.includes(isVideo: motion || asset.mediaType == .video, takenAt: asset.creationDate)
+        }
+    }
+
+    /// Pause also covers jobs created before the extension saved their IDs.
+    @available(iOS 27, *)
+    private static func cancelJobs(matching matches: (PHAssetResourceUploadJob) -> Bool = { _ in true }) {
+        guard PhotoLibraryScanner.access == .authorized else { return }
         let inFlight = PHAssetResourceUploadJob.fetchJobs(action: .process, options: nil)
         var canceling: [PHAssetResourceUploadJob] = []
         for index in 0..<inFlight.count {
             let job = inFlight.object(at: index)
-            if jobs[job.localIdentifier] != nil { canceling.append(job) }
+            if matches(job) { canceling.append(job) }
         }
         guard !canceling.isEmpty else { return }
         do {

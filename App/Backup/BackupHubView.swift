@@ -1,5 +1,6 @@
 #if os(iOS)
 import FrameStationAPI
+import FrameStationKit
 import SwiftUI
 
 /// Where the status bar on the Photos page leads.
@@ -36,10 +37,8 @@ struct BackupHubView: View {
                 // This screen used to open on a "Back Up Now" card with a Start
                 // button, directly above a "Focused Backup" card with a Start
                 // button — two controls that, to anyone who hasn't read the
-                // code, do the same thing. Ordinary backup is a service that is
-                // already running; what it needs here is a status and a way to
-                // pause it, and the *one* action on this screen should be the
-                // one you actually choose to take.
+                // code, do the same thing. Show only the action that fits
+                // the current status alongside it.
                 Section("Backup Details") {
                     HStack(spacing: 12) {
                         Image(systemName: statusIcon)
@@ -62,17 +61,9 @@ struct BackupHubView: View {
                                 Task { access = await PhotoLibraryScanner.requestAccess() }
                             }
                             .buttonStyle(.bordered)
-                        } else if engine.isRunning {
-                            Button("Pause") { engine.stop() }
+                        } else {
+                            BackupAction(engine: engine)
                                 .buttonStyle(.bordered)
-                        } else if settings.enabled, engine.progress.pending > 0 {
-                            Button("Resume") {
-                                Task {
-                                    await engine.scanLibrary()
-                                    await engine.start()
-                                }
-                            }
-                            .buttonStyle(.bordered)
                         }
                     }
                     .padding(.vertical, 2)
@@ -151,14 +142,11 @@ struct BackupHubView: View {
 
     private var statusIcon: String {
         if access != .authorized { return "lock.circle" }
-        if !settings.enabled { return "icloud.slash" }
-        if engine.progress.pending == 0 { return "checkmark.icloud" }
-        return engine.isRunning ? "arrow.triangle.2.circlepath.icloud" : "pause.circle"
+        return engine.status.icon
     }
 
     private var statusTint: Color {
-        if access != .authorized || !settings.enabled { return .orange }
-        return engine.progress.pending == 0 ? .green : .accentColor
+        access == .authorized ? engine.status.tint : .orange
     }
 
     /// Off is a status too. Hiding the row when backup is disabled leaves "is
@@ -166,9 +154,7 @@ struct BackupHubView: View {
     /// exists to answer.
     private var statusTitle: String {
         if access != .authorized { return "Photos Access Needed" }
-        if !settings.enabled { return "Photo Backup Off" }
-        if engine.progress.pending == 0 { return "Everything Backed Up" }
-        return engine.isRunning ? "Backing Up" : "Backup Paused"
+        return engine.status == .complete ? "Everything Backed Up" : engine.status.title
     }
 
     private var statusDetail: String {

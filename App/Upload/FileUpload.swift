@@ -93,6 +93,9 @@ enum FileUpload {
         guard size > 0 else { throw UploadError.emptyExport }
 
         let digest = try hashFile(at: file)
+        #if os(iOS)
+        if let shouldContinue, await !shouldContinue() { throw UploadError.pausedByCaller }
+        #endif
 
         // The commit goes with the probe, so a NAS that can will commit the
         // file itself when its last chunk lands: the app may be asleep by then.
@@ -106,6 +109,9 @@ enum FileUpload {
             )
         )
 
+        #if os(iOS)
+        if let shouldContinue, await !shouldContinue() { throw UploadError.pausedByCaller }
+        #endif
         switch probe.status {
         case .removed:
             // Deleted from this library on purpose. Not an error, and not
@@ -142,7 +148,7 @@ enum FileUpload {
                 try await handOffChunks(
                     probe: probe, uploadID: uploadID, file: file, client: client,
                     total: size, onlyUnmetered: onlyUnmetered,
-                    sourceIsScratch: sourceIsScratch, preparation: preparation,
+                    backup: isAutomaticBackup, sourceIsScratch: sourceIsScratch, preparation: preparation,
                     shouldContinue: shouldContinue, onPhase: onPhase
                 )
             } else {
@@ -244,9 +250,8 @@ enum FileUpload {
                 // one item to the queue but hundreds of chunks on the wire, so a
                 // gate checked only at the top of a file lets the whole of that
                 // video go out over cellular after the network has already
-                // changed underneath it. This is the point where stopping is
-                // free. At most the chunks already traveling finish, and the
-                // server keeps them for the next run to resume from.
+                // changed underneath it. On iOS, upload also checks while
+                // each chunk travels. The server keeps any that landed.
                 if let shouldContinue, await !shouldContinue() {
                     throw UploadError.pausedByCaller
                 }
@@ -291,7 +296,9 @@ enum FileUpload {
                     )
                     if onlyUnmetered { request.restrictToUnmetered() }
                     let (_, response) = try await BackgroundTransfers.shared.upload(
-                        request, fromFile: part
+                        request, fromFile: part,
+                        tag: ChunkTag(uploadID: uploadID, index: index, deferred: false, backup: true),
+                        shouldContinue: shouldContinue
                     ) { sentInChunk in
                         onPhase?(.sending(
                             sent: progress.sending(index, sent: sentInChunk), total: total
@@ -356,6 +363,7 @@ enum FileUpload {
         client: FrameStationClient,
         total: Int64,
         onlyUnmetered: Bool,
+        backup: Bool,
         sourceIsScratch: Bool,
         preparation: AsyncLimiter.Permit?,
         shouldContinue: (@Sendable () async -> Bool)?,
@@ -375,8 +383,9 @@ enum FileUpload {
         let lane: BackgroundTransfers.Lane = probe.chunkCount == 1 ? .small : .large
 
         let missing = Set(probe.missingChunks)
-        var adopted = await transfers.outstandingChunks(uploadID: uploadID)
-            .filter { missing.contains($0.key) }
+        var adopted = await transfers.outstandingChunks(
+            uploadID: uploadID, missing: missing, backup: backup
+        )
         var stopped: [ChunkTransfer] = []
         for (index, transfer) in adopted {
             let allowsCellular = transfer.task.originalRequest?.allowsCellularAccess ?? true
@@ -385,8 +394,10 @@ enum FileUpload {
             // use cellular; queued again if it now may and hasn't started.
             let wrongNetwork = (onlyUnmetered && allowsCellular)
                 || (!onlyUnmetered && !allowsCellular && notStarted)
-            if wrongNetwork {
-                transfer.task.cancel()
+            // Backup can wait on a manual transfer, but cannot change its network policy.
+            let canReplace = !backup || ChunkTag(transfer.task.taskDescription)?.backup == true
+            if transfer.task.state == .canceling || (wrongNetwork && canReplace) {
+                if transfer.task.state != .canceling { transfer.task.cancel() }
                 stopped.append(transfer)
                 adopted[index] = nil
             }
@@ -462,7 +473,7 @@ enum FileUpload {
                         if onlyUnmetered { request.restrictToUnmetered() }
                         let transfer = await transfers.handOff(
                             request, fromFile: part, uploadID: uploadID, index: index,
-                            lane: lane
+                            lane: lane, backup: backup
                         )
                         let bytes = length(of: index)
                         group.addTask {
@@ -502,8 +513,8 @@ enum FileUpload {
                 }
                 group.cancelAll()
             } catch {
-                // Told to stop — backup switched off, or "Wi-Fi Only" and the
-                // phone has left Wi-Fi — or the NAS refused a chunk for good:
+                // A pause, a setting that stops this file, or a rejection
+                // (including a refused token) stops this upload's own chunks:
                 // whatever iOS still holds for this file goes too. What landed
                 // stays on the NAS for the next probe.
                 //
@@ -518,10 +529,10 @@ enum FileUpload {
                 // and the next try's probe finds them and waits instead.
                 switch error {
                 case UploadError.pausedByCaller:
-                    await transfers.cancel(uploadID: uploadID)
+                    await transfers.cancel(uploadID: uploadID, backup: backup)
                 case UploadError.chunkRejected(let status, _)
                     where TransferFailure.classify(httpStatus: status) != .unreachable:
-                    await transfers.cancel(uploadID: uploadID)
+                    await transfers.cancel(uploadID: uploadID, backup: backup)
                 default:
                     break
                 }

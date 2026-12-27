@@ -3132,8 +3132,7 @@ struct TimelineView: View {
     /// question "is my phone backed up?" unanswered, which is the one thing
     /// this bar exists to answer.
     private func bannerTitle(_ engine: BackupEngine) -> String {
-        guard backupSettings.enabled else { return "Photo Backup Off" }
-        return engine.progress.pending > 0 ? "Backing Up" : "Photo Backup Complete"
+        engine.status.title
     }
 
     private func bannerDetail(_ engine: BackupEngine) -> String? {
@@ -3144,13 +3143,11 @@ struct TimelineView: View {
     }
 
     private func bannerIcon(_ engine: BackupEngine) -> String {
-        guard backupSettings.enabled else { return "icloud.slash" }
-        return engine.progress.pending > 0 ? "icloud.and.arrow.up" : "checkmark.icloud.fill"
+        engine.status == .complete ? "checkmark.icloud.fill" : engine.status.icon
     }
 
     private func bannerTint(_ engine: BackupEngine) -> Color {
-        guard backupSettings.enabled else { return .secondary }
-        return engine.progress.pending > 0 ? Color.accentColor : Color.green
+        engine.status == .off ? .secondary : engine.status.tint
     }
     #endif
 

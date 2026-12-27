@@ -498,14 +498,15 @@ speaks, each session is one connection and iOS runs several of its chunks at
 once (about seven in the lab); the per-host connection limits only bite over
 HTTP/1.1.
 
-**A run that stops waiting leaves the chunks with iOS.** Only being told to stop
-(backup off, "Wi-Fi Only" off Wi-Fi) or a chunk the NAS refused cancels what iOS
-holds for a file. Any other failure ends the wait and nothing else: the chunks
-stay queued from the front, and the next probe finds them by their
-`taskDescription` (`fs-chunk <upload> <index>`) and waits on them rather than
-sending them again from wherever the app is then. Several runs may wait on one
-chunk: the same photo saved twice is two files with one hash, and the NAS gives
-both one upload.
+**A run that stops waiting leaves the chunks with iOS.** An outage or leaving
+Focused Backup lets queued chunks finish. A refused chunk stops the rest of
+that sender's chunks, including those carrying a rejected token. The next probe
+finds them by their task description (`fs-chunk <upload> <index>`, optionally
+`deferred` and `backup`) and waits on them. Two copies of the same photo can
+share an upload. A manual upload adopting a backup chunk removes its backup
+mark. Pause, switching backup off or a setting that stops a file only cancels
+chunks marked `backup`, including those left with iOS after a run ends.
+Manual uploads and older unmarked chunks are left alone.
 
 Wake-ups use two kinds of request, and both run the same wake-up
 (`BackupRuntime.wake`). A `BGProcessingTask` gets minutes and can require external
@@ -517,7 +518,7 @@ at the end, a window iOS ended early, or a wake-up that found the phone signed
 out, left nothing booked, and background backup stopped until the app was
 opened. When iOS ends a window before
 the run finishes, the task is answered at once and the run carries on, as a
-silent push's does. Scheduling is torn down when backup is switched off so the
+silent push's does. Scheduling is torn down when backup is paused or switched off so the
 app isn't woken to do nothing.
 
 
@@ -1059,7 +1060,7 @@ The two never send the same photo on purpose:
 
 When both send anyway, the advisory lock above keeps one copy.
 
-It's on only when backup is on, with full library access, against a NAS whose
+It's on only when backup is enabled and unpaused, with full library access, against a NAS whose
 `/health` lists the capability, at the address the build declared. That
 address is iOS's `BackgroundUploadURLBase`, fixed at build time: it comes from
 `BACKGROUND_UPLOAD_HOST` in the gitignored `Config/Local.xcconfig`, because the
@@ -1142,8 +1143,12 @@ content hash, export state, chunk progress, retry count, last error. The engine
 is a state machine over that table, not an in-memory pipeline — it must survive
 being killed mid-upload at any point.
 
-**Settings:** master backup toggle, Wi-Fi only, charging only, include videos,
-which space is the backup target.
+**Settings:** Backup goes to the personal library. Pause survives relaunch
+separately from settings. Photos and edits still queue, but background windows,
+NAS nudges and Photos upload jobs stop. Resume or starting Focused Backup scans
+again. Toggling backup or signing out clears Pause. Changing Wi-Fi Only or
+Only While Charging restarts transfers with new request options. Narrowing the
+backup rule or turning on Photos Only holds excluded files while others continue.
 
 "Wi-Fi Only" is enforced by the engine as well as by iOS. A send waits until the
 network path has reported at all and says it is unmetered, so a cold background

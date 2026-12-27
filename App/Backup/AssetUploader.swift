@@ -50,7 +50,9 @@ enum AssetUploader {
             Task { await preparation.release() }
         }
 
+        if let shouldContinue, await !shouldContinue() { throw UploadError.pausedByCaller }
         try await PhotoLibraryScanner.export(resource, to: scratch)
+        if let shouldContinue, await !shouldContinue() { throw UploadError.pausedByCaller }
 
         let result = try await FileUpload.send(
             file: scratch, descriptor: descriptor, to: spaceID, client: client,

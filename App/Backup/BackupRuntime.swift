@@ -82,7 +82,7 @@ final class BackupRuntime {
     /// launch runs, and the screen, if it appears later, finds it done.
     func wake() async -> Bool {
         let settings = BackupSettings.load()
-        guard settings.enabled else { return false }
+        guard settings.enabled, !BackupSettings.pauseRequested else { return false }
         // The next window, booked before anything can go wrong with this one.
         // It used to be booked only at the end of a run that got that far, so
         // a wake-up that found the sign-in unreadable, or a window iOS ended

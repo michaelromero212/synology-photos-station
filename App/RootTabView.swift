@@ -718,16 +718,13 @@ struct MoreView: View {
     private var backupStatus: String {
         guard settings.enabled else { return "Photo Backup Off" }
         guard let engine else { return "Photo Backup" }
-        if engine.progress.pending > 0 {
-            return "Backing Up — \(engine.progress.pending) left"
-        }
-        return engine.progress.done > 0 ? "Photo Backup Complete" : "Photo Backup"
+        let count = engine.progress.pending
+        return count > 0 ? "\(engine.status.title) — \(count) left" : engine.status.title
     }
 
     private var backupIcon: String {
         guard settings.enabled else { return "icloud.slash" }
-        return (engine?.progress.pending ?? 0) > 0
-            ? "icloud.and.arrow.up" : "checkmark.icloud"
+        return engine?.status.icon ?? "icloud"
     }
     #endif
 }

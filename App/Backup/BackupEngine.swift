@@ -19,7 +19,19 @@ import UIKit
 final class BackupEngine {
     private(set) var progress = BackupProgress()
     private(set) var isRunning = false
-    private(set) var statusText = "Idle"
+    private(set) var isPaused = BackupSettings.pauseRequested {
+        didSet { BackupSettings.pauseRequested = isPaused }
+    }
+
+    var status: BackupStatus {
+        BackupStatus(
+            enabled: settings.enabled, paused: isPaused, running: isRunning && !interruptTransfers,
+            pending: progress.pending,
+            networkAllowed: !connection.hasReportedPath || allowedOnCurrentNetwork,
+            powerAllowed: !settings.chargingOnly || onPower, serverReachable: connection.state == .online
+        )
+    }
+
     private(set) var lastError: String?
 
     /// Local items still to go, newest first, grouped for the grid.
@@ -144,7 +156,15 @@ final class BackupEngine {
     private let container: ModelContainer
     private var session: AppSession
     private var settings: BackupSettings
+    private var retired = false
     private var canceled = false
+    // A gentle stop only closes the queue. A pause or a change to request
+    // options also stops current files, even if Resume comes before the next poll.
+    private var interruptTransfers = false
+    private var cleanup: Task<Void, Never>?
+    private var userStart: Task<Void, Never>?
+    private var settingsRevision = 0
+    private var restartForSettings = false
     private let connection: ConnectionMonitor
 
     /// The item an outage stopped on, and how many runs in a row it has done
@@ -192,6 +212,13 @@ final class BackupEngine {
         self.settings = settings
         self.connection = connection
         watchPower()
+        // iOS may have terminated the app between persisting Pause and
+        // enumerating the chunks left in its background sessions.
+        if isPaused {
+            cleanup = Task {
+                await BackgroundTransfers.shared.cancelBackupChunks { self.isPaused && !self.retired }
+            }
+        }
     }
 
     /// Applies a change made on the settings screen, to what is already waiting
@@ -203,39 +230,104 @@ final class BackupEngine {
     /// next granted a background window. Switching it off stops the run, which
     /// used to carry on through everything already queued.
     func update(settings new: BackupSettings) {
+        guard !retired else { return }
         let old = settings
         settings = new
+        if old.enabled != new.enabled { isPaused = false }
         watchPower()
-        // iOS's background uploads follow the same settings. See
-        // `BackgroundUploads`.
-        Task { await BackgroundUploads.sync(settings: new, session: session) }
+        settingsRevision += 1
+        let revision = settingsRevision
         guard new.enabled else {
-            if old.enabled { stop() }
+            restartForSettings = false
+            if old.enabled { interruptRun(cancelRemaining: true) }
+            disableBackgroundRuns()
+            BackgroundUploads.sync(settings: settings, session: session)
             return
         }
-        let coverageChanged = !old.enabled || old.rule != new.rule
-            || old.futureCutoff != new.futureCutoff || old.includeVideos != new.includeVideos
+        enableBackgroundRuns()
+        let optionsChanged = old.wifiOnly != new.wifiOnly || old.chargingOnly != new.chargingOnly
+        if optionsChanged {
+            restartForSettings = canRun
+            let stricter = (!old.wifiOnly && new.wifiOnly) || (!old.chargingOnly && new.chargingOnly)
+            interruptRun(cancelRemaining: stricter)
+        }
+        let coverageChanged = !old.enabled || old.scope != new.scope
+        if coverageChanged {
+            if old.enabled, canRun { BackgroundUploads.cancelJobsOutside(new.scope) }
+            reconcileHolds(runContext)
+        }
         Task {
-            if coverageChanged {
-                reconcileHolds()
-                await scanLibrary()
-            }
-            // Switched off and straight back on: the run told to stop is still
-            // finishing the files it had in flight, and `start()` now would only
-            // join it on its way out. Let it go first.
-            if canceled, let runTask { await runTask.value }
-            // For every change, not only those: turning off "Wi-Fi Only" on
-            // cellular, or "Only While Charging" on battery, should start what
-            // was waiting on it.
+            if coverageChanged { await scanLibrary() }
+            else { await scanChain?.value }
+            if canceled { await runTask?.value }
+            guard revision == settingsRevision, canRun else { return }
             await start()
         }
     }
 
-    /// Asks iOS for the first window, and starts watching the library.
+    private var canRun: Bool { settings.enabled && !isPaused && !retired }
+
+    func pause() {
+        guard canRun else { return }
+        restartForSettings = false
+        isPaused = true
+        let now = ContinuousClock.now
+        Diagnostics.shared.log(.backup, "paused with \(activeUploads.count) files in flight")
+        interruptRun(cancelRemaining: true, pausedAt: now)
+        BackupScheduler.cancel()
+        reportBackupState(force: true)
+        BackgroundUploads.sync(settings: settings, session: session)
+    }
+
+    /// Also used by Focused Backup, which explicitly asks to send again.
+    func resumeByUser() {
+        guard settings.enabled, !retired else { return }
+        if isPaused {
+            isPaused = false
+            Diagnostics.shared.log(.backup, "resumed")
+            enableBackgroundRuns()
+        }
+        userStart?.cancel()
+        userStart = Task {
+            if canceled { await runTask?.value }
+            guard canRun, !Task.isCancelled else { return }
+            await scanLibrary()
+            guard !Task.isCancelled else { return }
+            await start()
+        }
+    }
+
+    /// Keep starts behind cleanup, including starts from the library observer.
+    /// Recheck pause after enumerating tasks so a quick Resume wins the race.
+    private func interruptRun(cancelRemaining: Bool, pausedAt: ContinuousClock.Instant? = nil) {
+        stop()
+        interruptTransfers = true
+        let previous = cleanup
+        let current = runTask
+        cleanup = Task {
+            await previous?.value
+            await current?.value
+            if cancelRemaining, !retired, pausedAt == nil || isPaused {
+                await BackgroundTransfers.shared.cancelBackupChunks {
+                    !self.retired && (pausedAt == nil || self.isPaused)
+                }
+            }
+            if let pausedAt {
+                let elapsed = ContinuousClock.now - pausedAt
+                Diagnostics.shared.log(.backup, "stopped after \(elapsed)")
+            }
+        }
+    }
+
+    /// Keep observing new photos even while uploads are paused.
     func enableBackgroundRuns() {
-        BackupScheduler.schedule(requiresPower: settings.chargingOnly)
+        if canRun {
+            BackupScheduler.schedule(requiresPower: settings.chargingOnly)
+        } else {
+            BackupScheduler.cancel()
+        }
         startObservingLibrary()
-        Task { await BackgroundUploads.sync(settings: settings, session: session) }
+        BackgroundUploads.sync(settings: settings, session: session)
         // So the NAS knows from the start whether this device is one worth
         // waking — see `reportBackupState`.
         reportBackupState(force: true)
@@ -256,7 +348,8 @@ final class BackupEngine {
     /// and claiming it for a window that did nothing is how an app ends up
     /// getting none.
     func runInBackground() async -> Bool {
-        guard settings.enabled else { return false }
+        guard canRun else { return false }
+        if settings.chargingOnly { readPower() }
         let before = progress.done
         // As `resume` does: until the path has reported, "Wi-Fi Only" can only
         // guess, and it must not guess in the direction that spends data.
@@ -265,7 +358,7 @@ final class BackupEngine {
         await start()
         // Chain the next window from the end of this one; iOS only ever honors
         // one pending request at a time.
-        BackupScheduler.schedule(requiresPower: settings.chargingOnly)
+        if canRun { BackupScheduler.schedule(requiresPower: settings.chargingOnly) }
         return progress.done > before
     }
 
@@ -311,11 +404,13 @@ final class BackupEngine {
         let wanted = settings.enabled && settings.chargingOnly
         if wanted, powerObserver == nil {
             UIDevice.current.isBatteryMonitoringEnabled = true
+            readPower()
             powerObserver = NotificationCenter.default.addObserver(
                 forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, self.allowedOnCurrentPower else { return }
+                    guard let self else { return }
+                    guard self.readPower(), self.canRun else { return }
                     Task { await self.start() }
                 }
             }
@@ -337,6 +432,8 @@ final class BackupEngine {
     /// A transfer already on the wire finishes into the library it was going to;
     /// nothing new is claimed.
     func retire() {
+        retired = true
+        isPaused = false
         stop()
         disableBackgroundRuns()
         BackgroundUploads.signedOut()
@@ -410,12 +507,12 @@ final class BackupEngine {
     }
 
     private func performScan() async {
+        guard !retired else { return }
         guard PhotoLibraryScanner.access == .authorized else {
             lastError = "FrameStation needs access to all your photos to back them up."
             return
         }
 
-        statusText = "Scanning library…"
         // Where the library's change history stands before the scan reads it,
         // saved once the scan is done: everything up to here the scan has seen,
         // so the next catch-up need only read what comes after. See `catchUp`.
@@ -434,7 +531,8 @@ final class BackupEngine {
         // which photos backup takes on, and a photo with an edit to send is one
         // it took on already. See `queueEdits`.
         let library = candidates
-        let context = ModelContext(container)
+        guard !retired else { return }
+        let context = runContext ?? ModelContext(container)
 
         let known = (try? context.fetch(FetchDescriptor<BackupItem>())) ?? []
 
@@ -472,15 +570,12 @@ final class BackupEngine {
         // rule is in force.
         let existing = Set(known.map(\.localIdentifier))
 
-        var added = 0
         for candidate in candidates where !existing.contains(candidate.asset.localIdentifier) {
-            added += insertRows(for: candidate, into: context)
+            _ = insertRows(for: candidate, into: context)
         }
 
-        added += backfillLivePhotos(candidates, known: known, context: context)
-        added += queueEdits(library, known: known, context: context)
-        // Whatever "scan and back up all" just stood up again goes through the
-        // same settings as everything else.
+        _ = backfillLivePhotos(candidates, known: known, context: context)
+        _ = queueEdits(library, known: known, context: context)
         reconcileHolds(context)
 
         try? context.save()
@@ -489,7 +584,6 @@ final class BackupEngine {
             BackgroundUploads.caughtUp(to: mark)
         }
         refreshProgress(context)
-        statusText = added > 0 ? "Queued \(added) new item\(added == 1 ? "" : "s")" : "Up to date"
     }
 
     /// Queues what the library gained, or had edited, while the app wasn't
@@ -693,7 +787,6 @@ final class BackupEngine {
 
         try? context.save()
         refreshProgress(context)
-        statusText = "Queued \(added) new item\(added == 1 ? "" : "s")"
         // Before the run rather than after it, and throttled rather than forced.
         // A photograph taken with the app open moves this device from "nothing
         // to wake for" to "something to wake for", and that transition is worth
@@ -705,7 +798,7 @@ final class BackupEngine {
         // photos — until this whole run had finished: three of four new photos
         // didn't even appear in the grid until the first had uploaded. A run
         // already going takes these rows as it claims its next ones.
-        Task { await start() }
+        if canRun { Task { await start() } }
     }
 
     // MARK: - Edits
@@ -833,9 +926,8 @@ final class BackupEngine {
         guard added > 0 else { return }
         try? context.save()
         refreshProgress(context)
-        statusText = "Queued \(added) edit\(added == 1 ? "" : "s")"
         reportBackupState()
-        Task { await start() }
+        if canRun { Task { await start() } }
     }
 
     /// Gives the motion back to Live Photos queued before pairing existed.
@@ -946,7 +1038,7 @@ final class BackupEngine {
     /// "Wi-Fi Only" allows, and power "Only While Charging" allows. Asked before
     /// each file, and while each one is on its way.
     private var maySend: Bool {
-        settings.enabled && allowedOnCurrentNetwork && allowedOnCurrentPower
+        settings.enabled && !isPaused && (!settings.chargingOnly || readPower()) && allowedOnCurrentNetwork
     }
 
     /// Runs the queue, or waits for the run already going.
@@ -959,15 +1051,27 @@ final class BackupEngine {
     /// Checks the backup toggle itself, so nothing that calls this (a
     /// reconnect, a new photo, a wake-up) can send with backup switched off.
     func start() async {
+        guard canRun, !Task.isCancelled else { return }
+        while let pendingCleanup = cleanup {
+            await pendingCleanup.value
+            if cleanup == pendingCleanup { cleanup = nil }
+            guard canRun, !Task.isCancelled else { return }
+        }
+        if settings.chargingOnly { readPower() }
         if let runTask {
             await runTask.value
             return
         }
-        guard settings.enabled else { return }
         guard session.client != nil, settings.targetSpace(in: session.spaces) != nil else {
             lastError = "Not signed in."
             return
         }
+        if restartForSettings {
+            Diagnostics.shared.log(.backup, "restarted for a settings change")
+            restartForSettings = false
+        }
+        interruptTransfers = false
+        canceled = false
         let run = Task {
             await self.run()
             // Cleared by the run itself rather than by whoever started it, so
@@ -980,7 +1084,6 @@ final class BackupEngine {
 
     private func run() async {
         isRunning = true
-        canceled = false
 
         let context = ModelContext(container)
         runContext = context
@@ -1034,7 +1137,6 @@ final class BackupEngine {
         // In full: the lanes kept the byte count by subtraction. See
         // `noteFinished`.
         refreshProgress(context)
-        statusText = progress.summary
         completedRuns += 1
         // The end of a run is the one moment this device knows something the
         // NAS cannot work out for itself: whether there is more to come.
@@ -1043,6 +1145,7 @@ final class BackupEngine {
 
     /// The last backlog reported to the NAS, and when — so a quiet phone is not
     /// re-sending the same number every time a run ends.
+    private var reportTask: Task<Void, Never>?
     private var reportedPending: Int?
     private var reportedAt: Date?
     private static let reportInterval: TimeInterval = 5 * 60
@@ -1059,7 +1162,7 @@ final class BackupEngine {
     /// because the interesting transition is between "some" and "none" rather
     /// than between four thousand and three thousand nine hundred.
     func reportBackupState(force: Bool = false) {
-        let pending = settings.enabled ? progress.pending : 0
+        let pending = canRun ? progress.pending : 0
         if !force, let reportedPending, let reportedAt,
            (reportedPending > 0) == (pending > 0),
            Date().timeIntervalSince(reportedAt) < Self.reportInterval {
@@ -1068,7 +1171,12 @@ final class BackupEngine {
         guard let client = session.client else { return }
         reportedPending = pending
         reportedAt = Date()
-        Task { try? await client.reportBackupState(ReportBackupStateRequest(pending: pending)) }
+        // A slow pre-pause report must not overwrite the zero from Pause.
+        let previous = reportTask
+        reportTask = Task {
+            await previous?.value
+            try? await client.reportBackupState(ReportBackupStateRequest(pending: pending))
+        }
     }
 
     /// One upload lane: claim, send, repeat until the queue is empty, a setting
@@ -1082,15 +1190,7 @@ final class BackupEngine {
             // Re-checked each claim, so a lane also stops if backup is switched
             // off, Wi-Fi drops to cellular, or the phone comes off its charger
             // mid-backup. Whatever starts the next run resumes from exactly here.
-            guard settings.enabled else { break }
-            guard allowedOnCurrentNetwork else {
-                statusText = "Waiting for Wi‑Fi"
-                break
-            }
-            guard allowedOnCurrentPower else {
-                statusText = "Waiting until charging"
-                break
-            }
+            guard maySend else { break }
             guard let item = claimNext(context) else { break }
             let claimedBytes = item.byteSize
             let failure = await upload(
@@ -1118,7 +1218,12 @@ final class BackupEngine {
         }
     }
 
-    func stop() { canceled = true }
+    /// Close the queue without revoking any transfer already handed to iOS.
+    func stop() {
+        userStart?.cancel()
+        userStart = nil
+        canceled = true
+    }
 
     /// Picks backup up when the app comes to the front: the photos taken while
     /// it was closed, and whatever was still queued.
@@ -1135,11 +1240,11 @@ final class BackupEngine {
     /// opening the app doesn't report to the NAS or refresh the grid for no
     /// reason.
     func resume() async {
-        guard settings.enabled else { return }
+        guard settings.enabled, !retired else { return }
         // In front again, so time borrowed for leaving isn't needed.
         endBackgroundTime()
-        await waitForPath()
-        guard connection.hasReportedPath, hasDestination else { return }
+        if !isPaused { await waitForPath() }
+        guard hasDestination, !retired else { return }
         // Queued whatever the network or power, like a photo taken with the app
         // open: on cellular under "Wi-Fi Only", or on battery under "Only While
         // Charging", it waits in the grid as a tile rather than not being known
@@ -1147,12 +1252,13 @@ final class BackupEngine {
         if await catchUp() == .unavailable { await scanLibrary() }
         // Checked after the catch-up, not before it: that suspends, and a run
         // that started meanwhile has lanes holding rows `reclaimInterrupted`
-        // must not touch. From here to `start()` marking itself running there
-        // is no suspension, so nothing can start in between.
-        guard runTask == nil, !isRunning, maySend else { return }
+        // must not touch. Reclaim and refresh before yielding to another caller.
+        guard runTask == nil, !isRunning, !retired else { return }
         let context = ModelContext(container)
         reclaimInterrupted(context)
-        guard nextItem(context) != nil else { return }
+        reconcileHolds(context)
+        refreshProgress(context)
+        guard connection.hasReportedPath, maySend, nextItem(context) != nil else { return }
         await start()
     }
 
@@ -1162,9 +1268,7 @@ final class BackupEngine {
     /// Only that: with nothing waiting, a phone coming home shouldn't run an
     /// empty backup and report to the NAS for it.
     func networkBecameUnmetered() async {
-        guard settings.enabled, settings.wifiOnly else { return }
-        // No suspension from here to `start()` marking itself running, as in
-        // `resume`.
+        guard canRun, settings.wifiOnly else { return }
         guard runTask == nil, !isRunning, maySend, hasDestination else { return }
         let context = ModelContext(container)
         reclaimInterrupted(context)
@@ -1232,14 +1336,16 @@ final class BackupEngine {
         session.client != nil && settings.targetSpace(in: session.spaces) != nil
     }
 
-    /// False when "Only While Charging" is on and the phone isn't. Background
-    /// windows are booked to require power already; this is the same rule for
-    /// a run started because the app was opened.
-    private var allowedOnCurrentPower: Bool {
-        guard settings.chargingOnly else { return true }
-        let device = UIDevice.current
-        device.isBatteryMonitoringEnabled = true
-        return device.batteryState == .charging || device.batteryState == .full
+    /// Only the view reads this snapshot. A suspended app can miss the
+    /// notification, so each send decision asks the device directly.
+    private var onPower = false
+
+    @discardableResult
+    private func readPower() -> Bool {
+        let state = UIDevice.current.batteryState
+        let powered = state == .charging || state == .full
+        if onPower != powered { onPower = powered }
+        return powered
     }
 
     /// Puts back any row a run left marked as in flight.
@@ -1275,11 +1381,25 @@ final class BackupEngine {
     /// before any other lane's `nextItem` runs, and `nextItem` skips anything
     /// already uploading.
     private func claimNext(_ context: ModelContext) -> BackupItem? {
-        guard let item = nextItem(context) else { return nil }
-        item.state = .uploading
-        item.attempts += 1
-        try? context.save()
-        return item
+        // An observer or scan may have saved a row since reconciliation.
+        while let item = nextItem(context) {
+            if includes(item) {
+                item.state = .uploading
+                item.attempts += 1
+                try? context.save()
+                return item
+            }
+            item.state = .held
+            try? context.save()
+        }
+        return nil
+    }
+
+    private func includes(_ item: BackupItem) -> Bool {
+        settings.scope.includes(
+            isVideo: item.mediaTypeRaw == MediaType.video.rawValue,
+            takenAt: item.capturedAt, isEdit: BackupKey.kind(item.localIdentifier) == .edit
+        )
     }
 
     /// The next retryable row, **newest capture first** — so the photo you just
@@ -1372,7 +1492,6 @@ final class BackupEngine {
     ) async -> TransferFailure? {
         // The row is already `.uploading` — `claimNext` marked it so no other
         // lane could take it. Here we only show it and send it.
-        statusText = "Backing up \(item.filename)"
         setActive(ActiveUpload(
             localIdentifier: item.localIdentifier, filename: item.filename,
             byteSize: item.byteSize, sentBytes: 0, isPreparing: true
@@ -1414,6 +1533,9 @@ final class BackupEngine {
 
         do {
             let localIdentifier = item.localIdentifier
+            let isVideo = item.mediaTypeRaw == MediaType.video.rawValue
+            let takenAt = item.capturedAt
+            let isEdit = kind == .edit
             let result = try await AssetUploader.send(
                 asset, descriptor: item.descriptor, to: spaceID, client: client,
                 resource: resource, isAutomaticBackup: true,
@@ -1444,7 +1566,11 @@ final class BackupEngine {
                 // and the phase handler below both had to be written around.
                 shouldContinue: { [weak self] in
                     guard let self else { return false }
-                    return await MainActor.run { self.maySend }
+                    return await MainActor.run {
+                        !self.interruptTransfers && self.maySend && self.settings.scope.includes(
+                            isVideo: isVideo, takenAt: takenAt, isEdit: isEdit
+                        )
+                    }
                 }
             ) { [weak self] phase in
                 Task { @MainActor in
@@ -1509,18 +1635,12 @@ final class BackupEngine {
             // The server answered, which is what this is evidence of.
             connection.noteSuccess()
             return nil
+        } catch where interruptTransfers || !includes(item) {
+            // A second lane sharing the same chunk can see URL cancellation
+            // before its own watcher notices the pause.
+            return refund(item, context: context)
         } catch UploadError.pausedByCaller {
-            // Wi-Fi went away mid-file, or backup was switched off, or the phone
-            // came off its charger. Put the row back exactly as it was found —
-            // including the attempt `claimNext` spent on it, because none of
-            // that is the item's fault and three of these would otherwise
-            // retire a perfectly good photo. `drainLane`'s own check stops the
-            // lane on the next turn of the loop.
-            item.state = .pending
-            item.attempts = max(item.attempts - 1, 0)
-            item.lastError = nil
-            try? context.save()
-            return nil
+            return refund(item, context: context)
         } catch UploadError.noExportableResource {
             item.state = .skipped
             item.lastError = "No exportable resource"
@@ -1542,6 +1662,15 @@ final class BackupEngine {
                 detail: String(reflecting: error), context: context
             )
         }
+    }
+
+    /// A narrowed scope keeps this row out of other lanes' reach immediately.
+    private func refund(_ item: BackupItem, context: ModelContext) -> TransferFailure? {
+        item.state = includes(item) ? .pending : .held
+        item.attempts = max(item.attempts - 1, 0)
+        item.lastError = nil
+        try? context.save()
+        return nil
     }
 
     /// Applies a failure to the queue row.
@@ -1671,7 +1800,6 @@ final class BackupEngine {
     /// sends them after all.
     private func reconcileHolds(_ context: ModelContext? = nil) {
         let context = context ?? ModelContext(container)
-        let scope = settings.scope
         let pending = BackupItem.State.pending.rawValue
         let failed = BackupItem.State.failed.rawValue
         let held = BackupItem.State.held.rawValue
@@ -1682,11 +1810,7 @@ final class BackupEngine {
         ))) ?? []
         var changed = false
         for row in rows {
-            let wanted = scope.includes(
-                isVideo: row.mediaTypeRaw == MediaType.video.rawValue,
-                takenAt: row.capturedAt,
-                isEdit: BackupKey.kind(row.localIdentifier) == .edit
-            )
+            let wanted = includes(row)
             if wanted, row.state == .held {
                 row.state = .pending
                 changed = true
@@ -1701,14 +1825,18 @@ final class BackupEngine {
     }
 
     func retryFailed() async {
-        let context = ModelContext(container)
+        let context = runContext ?? ModelContext(container)
         for item in (try? context.fetch(FetchDescriptor<BackupItem>())) ?? []
         where item.state == .failed {
             item.attempts = 0
             item.state = .pending
         }
         try? context.save()
+        reconcileHolds(context)
         refreshProgress(context)
+        guard canRun else { return }
+        if canceled { await runTask?.value }
+        await start()
     }
 }
 #endif

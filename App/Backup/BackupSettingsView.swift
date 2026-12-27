@@ -42,6 +42,7 @@ struct BackupSettings: Equatable {
     }
 
     private enum Key {
+        static let paused = "backup.paused"
         static let enabled = "backup.enabled"
         static let wifiOnly = "backup.wifiOnly"
         static let chargingOnly = "backup.chargingOnly"
@@ -49,6 +50,12 @@ struct BackupSettings: Equatable {
         static let target = "backup.targetSpaceID"
         static let rule = "backup.rule"
         static let cutoff = "backup.futureCutoff"
+    }
+
+    // Separate from the values copied into views and written by save().
+    static var pauseRequested: Bool {
+        get { UserDefaults.standard.bool(forKey: Key.paused) }
+        set { UserDefaults.standard.set(newValue, forKey: Key.paused) }
     }
 
     static func load() -> BackupSettings {
@@ -70,7 +77,7 @@ struct BackupSettings: Equatable {
     static func reset() {
         let defaults = UserDefaults.standard
         for key in [
-            Key.enabled, Key.wifiOnly, Key.chargingOnly, Key.includeVideos,
+            Key.paused, Key.enabled, Key.wifiOnly, Key.chargingOnly, Key.includeVideos,
             Key.target, Key.rule, Key.cutoff,
         ] {
             defaults.removeObject(forKey: key)
@@ -128,6 +135,7 @@ struct BackupSettingsView: View {
             Section("Backup Rule") {
                 ForEach(BackupRule.allCases) { rule in
                     Button {
+                        guard settings.rule != rule else { return }
                         settings.rule = rule
                         // Only meaningful for the rule that draws a line
                         // under now; stale on the other two.
@@ -196,14 +204,6 @@ struct BackupSettingsView: View {
         .onChange(of: settings) { _, new in
             new.save()
             engine.update(settings: new)
-            // Asking iOS for background time only makes sense while backup
-            // is actually on; leaving a request pending after it's switched
-            // off wakes the app to do nothing.
-            if new.enabled {
-                engine.enableBackgroundRuns()
-            } else {
-                engine.disableBackgroundRuns()
-            }
         }
         .task {
             access = PhotoLibraryScanner.access
@@ -305,26 +305,18 @@ struct BackupSettingsView: View {
             if engine.progress.bytesRemaining > 0 {
                 LabeledContent("To upload", value: Self.bytes(engine.progress.bytesRemaining))
             }
-            if let throughput = engine.throughput, throughput.bytesPerSecond > 0 {
+            if engine.status == .backingUp, let throughput = engine.throughput, throughput.bytesPerSecond > 0 {
                 LabeledContent("Speed", value: throughput.speed)
             }
             // Said as soon as there's something to wait for, and filled in
             // once the run has sent enough to judge by. See `measureThroughput`.
-            if engine.isRunning, engine.progress.bytesRemaining > 0 {
+            if engine.status == .backingUp, engine.progress.bytesRemaining > 0 {
                 LabeledContent("Time left", value: engine.throughput?.timeLeft() ?? "Estimating…")
             }
 
-            if engine.isRunning {
-                Button("Pause") { engine.stop() }
-            } else if access == .authorized, settings.enabled {
-                // Only with backup on: the engine won't send with it off, so
-                // the button would do nothing.
-                Button("Back Up Now") {
-                    Task {
-                        await engine.scanLibrary()
-                        await engine.start()
-                    }
-                }
+            Text(engine.status.title)
+            if access == .authorized {
+                BackupAction(engine: engine, allowRescan: true)
             }
 
             if let error = engine.lastError {
@@ -343,6 +335,67 @@ struct BackupSettingsView: View {
         var amount = Double(value), unit = 0
         while amount >= 1024, unit < units.count - 1 { amount /= 1024; unit += 1 }
         return String(format: unit <= 1 ? "%.0f %@" : "%.1f %@", amount, units[unit])
+    }
+}
+
+extension BackupStatus {
+    var title: String {
+        switch self {
+        case .off: "Photo Backup Off"
+        case .paused: "Backup Paused"
+        case .complete: "Photo Backup Complete"
+        case .backingUp: "Backing Up"
+        case .waitingForWiFi: "Waiting for Wi-Fi"
+        case .waitingForCharger: "Waiting for Charger"
+        case .unreachable: "Can't Reach the NAS"
+        case .waiting: "Waiting to Back Up"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .off: "icloud.slash"
+        case .paused: "pause.circle"
+        case .complete: "checkmark.icloud"
+        case .backingUp: "icloud.and.arrow.up"
+        case .waitingForWiFi: "wifi"
+        case .waitingForCharger: "battery.25"
+        case .unreachable: "exclamationmark.icloud"
+        case .waiting: "clock"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .off, .unreachable: .orange
+        case .complete: .green
+        case .backingUp: .accentColor
+        default: .secondary
+        }
+    }
+}
+
+struct BackupAction: View {
+    let engine: BackupEngine
+    var allowRescan = false
+
+    var body: some View {
+        switch engine.status {
+        case .backingUp:
+            Button("Pause") { engine.pause() }
+        case .paused:
+            Button("Resume") { engine.resumeByUser() }
+        case .waiting,
+             .complete where allowRescan:
+            Button("Back Up Now") {
+                Task {
+                    await engine.scanLibrary()
+                    await engine.start()
+                }
+            }
+        default:
+            EmptyView()
+        }
     }
 }
 #endif

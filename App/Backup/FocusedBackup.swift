@@ -62,10 +62,7 @@ final class FocusedBackupSession {
         brightnessBefore = UIScreen.main.brightness
         dimSoon()
 
-        Task { [weak engine] in
-            await engine?.scanLibrary()
-            await engine?.start()
-        }
+        engine?.resumeByUser()
     }
 
     /// Brings the screen back up to show how it's going, then dark again.
@@ -156,7 +153,7 @@ struct FocusedBackupView: View {
                     .foregroundStyle(.tint)
                     .padding(.bottom, 28)
 
-                Text(waiting > 0 ? "Backing up…" : "All backed up")
+                Text(engine.status.title)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.white)
 
@@ -170,7 +167,7 @@ struct FocusedBackupView: View {
                 // phone on the charger for a large backup actually wants to know.
                 // "Estimating time…" until the run has sent enough to say,
                 // rather than a first guess that's off by days.
-                if waiting > 0, engine.isRunning {
+                if engine.status == .backingUp {
                     let speed = engine.throughput.flatMap { $0.bytesPerSecond > 0 ? $0.speed : nil }
                     Text(
                         [speed, engine.throughput?.timeLeft(remaining: true) ?? "Estimating time…"]
@@ -282,13 +279,12 @@ struct FocusedBackupView: View {
     }
 
     private var footnote: String {
-        if session?.isDimmed == true {
-            return "The screen is dark to save battery. Backup is still running. Tap to check on it."
-        }
-        if countdown > 0 {
+        if session?.isDimmed != true, countdown > 0 {
             return "The screen will turn dark in \(countdown) second\(countdown == 1 ? "" : "s")."
         }
-        return "The screen is dark to save battery. Backup is still running. Tap to check on it."
+        return engine.status == .backingUp
+            ? "The screen is dark to save battery. Backup is still running. Tap to check on it."
+            : "The screen is dark to save battery. Tap to check on it."
     }
 
     private func condition(_ symbol: String, _ text: String) -> some View {
