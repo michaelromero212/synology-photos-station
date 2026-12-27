@@ -255,7 +255,7 @@ struct YearlyPatterns {
 
     static func plan(
         days: LibraryDays, years: [Int], today: Date,
-        holidays: [String: String], calendar: [String: String],
+        holidays: [String: String], rescued: Set<String>, calendar: [String: String],
         named: [String: String], annual: [String: String],
         events: [String: CurationVocabulary.Event],
         evidence: [String: CollectionsController.DayEvidence],
@@ -318,6 +318,7 @@ struct YearlyPatterns {
             let confirmed = Set(runs.filter { run in
                 run.contains { number in
                     let stamp = CivilDay.stamp(number)
+                    if rescued.contains(stamp) { return true }
                     return holidays[stamp].map { confirms($0, on: stamp, by: evidence) } ?? false
                 }
             }.map(season(of:)))

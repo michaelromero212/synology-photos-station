@@ -115,8 +115,8 @@ struct CollectionsController: RouteCollection {
         // a holiday the devices have looked at has to look like itself.
         let years = try await libraryYears(spaceID: spaceID, on: req.sql)
         let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
-        let holidays = Self.evidenced(calendar, by: evidence)
-        let events = Self.events(in: evidence, excluding: holidays)
+        let primaryHolidays = Self.evidenced(calendar, by: evidence)
+        let events = Self.events(in: evidence, excluding: primaryHolidays)
 
         let onThisDay = try await onThisDayCollections(
             spaceID: spaceID, today: today, userID: device.userID, on: req.sql
@@ -134,7 +134,7 @@ struct CollectionsController: RouteCollection {
         // A trip over a holiday a family travels for is that holiday's,
         // tree or not: Christmas at the beach has none, and is still what the
         // family calls "Christmas in Clearwater Beach" (his word, 2026-11-10).
-        let tripHolidays = holidays.merging(
+        let tripHolidays = primaryHolidays.merging(
             calendar.filter { YearlyPatterns.gatherings.contains(YearlyPatterns.family(of: $0.value)) },
             uniquingKeysWith: { evidenced, _ in evidenced }
         )
@@ -172,6 +172,30 @@ struct CollectionsController: RouteCollection {
             )
             : EventScope()
 
+        // Events and trips keep the primary reading. For holidays alone, the
+        // NAS can independently confirm a date the devices ruled out.
+        var holidays = primaryHolidays
+        var rescued = Set<String>()
+        if curation.enabled, curation.holidays, curation.isPersonal,
+           curation.source == .devices, curation.nas != "off" {
+            let rejected = calendar.filter { day, name in
+                primaryHolidays[day] == nil && events[day] == nil &&
+                    (evidence[day]?.total ?? 0) > 0 && CurationVocabulary.clearHolidayEvidence[name] != nil
+            }
+            if !rejected.isEmpty {
+                let nas = try await dayEvidence(
+                    spaceID: spaceID, userID: device.userID, source: .nas,
+                    days: Array(rejected.keys), on: req.sql
+                )
+                for (day, name) in rejected {
+                    guard let rules = CurationVocabulary.clearHolidayEvidence[name],
+                          nas[day]?.meets(rules) == true else { continue }
+                    holidays[day] = name
+                    rescued.insert(day)
+                }
+            }
+        }
+
         // What comes round every year, planned from the library's calendar
         // before the occasions query, so that query brings back every year of
         // each. See `YearlyPatterns`.
@@ -179,7 +203,7 @@ struct CollectionsController: RouteCollection {
         let annual = try await annualNames(spaceID: spaceID, userID: device.userID, on: req.sql)
         let yearly = YearlyPatterns.plan(
             days: library, years: years, today: today,
-            holidays: holidays, calendar: calendar, named: named, annual: annual,
+            holidays: holidays, rescued: rescued, calendar: calendar, named: named, annual: annual,
             events: events, evidence: evidence, claimed: claimed, personal: curation.isPersonal
         )
         var cardHolidays = holidays
@@ -2487,6 +2511,11 @@ struct CollectionsController: RouteCollection {
         func share(_ tag: String) -> Double {
             usable > 0 ? Double(count(tag)) / Double(usable) : 0
         }
+
+        func meets(_ rules: [CurationVocabulary.Evidence]) -> Bool? {
+            guard isAnalyzed else { return nil }
+            return rules.contains { count($0.tag) >= $0.minPhotos && share($0.tag) >= $0.minShare }
+        }
     }
 
     /// Every day of the library that the person's devices have seen any of.
@@ -2602,10 +2631,7 @@ struct CollectionsController: RouteCollection {
         _ name: String, on day: String, by evidence: [String: DayEvidence]
     ) -> Bool? {
         guard let rules = CurationVocabulary.holidayEvidence[name] else { return true }
-        guard let seen = evidence[day], seen.isAnalyzed else { return nil }
-        return rules.contains { rule in
-            seen.count(rule.tag) >= rule.minPhotos && seen.share(rule.tag) >= rule.minShare
-        }
+        return evidence[day]?.meets(rules)
     }
 
     /// The days whose photographs show an occasion, and which: the first in

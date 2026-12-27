@@ -548,6 +548,10 @@ When you leave an album, its section goes away.
 Eve or Day. Your album keeps its name and opens both days. Family Shared
 adds its photos to that album without a second card for the same day.
 
+**December 26, 2026.** When the NAS sees clear signs of a holiday your
+devices missed in your photos, your own album can include that day.
+Copies in a shared album no longer give you a second holiday card.
+
 ### 12.2 Design
 
 **A. The NAS reads the family's photos.** `AnalysisWorker` takes files from

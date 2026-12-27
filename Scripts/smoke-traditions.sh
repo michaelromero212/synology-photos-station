@@ -118,6 +118,8 @@ elif what == 'titles': print('|'.join(t['title'] for t in ts or []))
 elif what == 'field': print(by.get(args[0], {}).get(args[1]))
 elif what == 'years': print('|'.join(y['title'] for y in by.get(args[0], {}).get('years', [])))
 elif what == 'keys': print('|'.join(y['key'] for y in by.get(args[0], {}).get('years', [])))
+elif what == 'occasion':
+    print('|'.join(c['title'] for c in d.get('allOccasions') or [] if c['key'] == args[0]))
 elif what == 'holidaykeys':
     print('|'.join(c['key'] for c in d.get('allOccasions') or [] if args[0] in c['key'] or args[1] in c['key']))
 elif what == 'oldest': print(all(a['key'] < b['key'] for a, b in zip(by[args[0]]['years'], by[args[0]]['years'][1:])))
@@ -469,6 +471,53 @@ for d in 2026-12-31 2027-01-03 2027-01-08; do
   check "$d: New Year's leads Christmas" "New Year's|Christmas|Asheville Trip" "$(first_three "$d")"
 done
 check "after fourteen days Christmas falls back" "New Year's|Asheville Trip|Ski day" "$(first_three 2027-01-09)"
+
+echo "A second reading of a holiday"
+# nas_day <day> <tag> <how many> [how many analyzed]. Count from the
+# other end of the day so a single sign in each reading is on different photos.
+nas_day(){ q "WITH seen AS (
+    SELECT sha256, row_number() OVER (ORDER BY local_captured_at DESC, id DESC) AS n
+    FROM assets WHERE local_captured_at::date = '$1'
+  ), made AS (
+    INSERT INTO nas_analysis (user_id, sha256, analyzer_version, models, status)
+    SELECT '$USER_ID', sha256, 1, 'smoke', 'done' FROM seen WHERE n <= ${4:-100}
+    RETURNING user_id, sha256)
+  INSERT INTO nas_observations (user_id, sha256, labels, tags, vocabulary_version, scoring)
+  SELECT user_id, sha256, '[]', CASE WHEN n <= $3 THEN ARRAY['$2'] ELSE '{}'::text[] END, 6, 'smoke'
+  FROM made JOIN seen USING (sha256)" >/dev/null; }
+for y in 2027 2028 2029; do
+  photos "$y-12-25" 6; observe "$y-12-25" 1 "$TREE"
+done
+nas_day 2027-12-25 christmas 3
+nas_day 2028-12-25 christmas 1
+nas_day 2029-12-25 christmas 2 2
+photos 2027-06-20 6; observe 2027-06-20 0; nas_day 2027-06-20 gathering 6
+# The phone already found a birthday on Christmas Eve.
+nas_day 2026-12-24 christmas 3
+page 2029-12-26
+check "NAS off leaves the phone's decision alone" "" "$(T occasion 2027-12-25)"
+
+# A weekday trip over Halloween, first seen in shadow mode.
+for d in 2028-10-30 2028-10-31 2028-11-01; do photos "$d" 5 "$ASHEVILLE"; done
+observe 2028-10-31 0; nas_day 2028-10-31 halloween 3
+q "UPDATE users SET nas_analysis = 'shadow' WHERE id = '$USER_ID'"
+page 2029-12-26
+check "the NAS alone clears both bars" "Christmas 2027" "$(T occasion 2027-12-25)"
+check "one tree each doesn't make two" "" "$(T occasion 2028-12-25)"
+check "the NAS hasn't seen half the day" "" "$(T occasion 2029-12-25)"
+check "a gathering alone doesn't make Father's Day" "" "$(T occasion 2027-06-20)"
+has "the phone's birthday stays a birthday" "Birthday party" "$(T occasion 2026-12-24)"
+has "the NAS doesn't rename the trip for Halloween" "Asheville Trip 2028" "$(T trips)"
+saved_year(){ q "SELECT id, updated_at FROM curated_albums
+  WHERE space_id = '$SPACE' AND key = '2027-12-25' AND is_holiday AND NOT provisional"; }
+YEAR_ROW=$(saved_year)
+check "saved once as a confirmed holiday" 1 "$(echo "$YEAR_ROW" | grep -c '|')"
+page 2029-12-26
+check "still there on the next visit" "Christmas 2027" "$(T occasion 2027-12-25)"
+check "the saved year hasn't been rewritten" "$YEAR_ROW" "$(saved_year)"
+q "UPDATE users SET nas_analysis = 'on' WHERE id = '$USER_ID'"
+page 2029-12-26
+check "NAS on still counts its own gathering" "Father's Day 2027" "$(T occasion 2027-06-20)"
 
 echo "Someone else"
 R=$(redeem Neighbor); OTHER_AUTH="Authorization: Bearer $(echo "$R" | jq '["token"]')"

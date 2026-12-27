@@ -514,6 +514,12 @@ enum CurationVocabulary {
         ]
     }()
 
+    /// Only these signs can establish a holiday the devices ruled out.
+    static let clearHolidayEvidence = holidayEvidence.compactMapValues { rules in
+        let clear = rules.filter { $0.tag != "gathering" && $0.tag != "meal" }
+        return clear.isEmpty ? nil : clear
+    }
+
     // MARK: - Keeping stored tags current
 
     /// Photos re-derived per statement, and so per commit.

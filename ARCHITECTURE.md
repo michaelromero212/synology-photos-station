@@ -1718,6 +1718,11 @@ show something else the crowd was there for: a Memorial Day volleyball
 tournament, a birthday party on Mother's Day. A wedding or a graduation that
 falls on a date is never a year of that date's pattern.
 
+**December 26, 2026.** In shadow mode, the NAS can confirm a holiday
+your devices ruled out. Its reading must meet the same thresholds on its
+own. A gathering or meal alone doesn't qualify. The year counts toward
+a tradition. Events your devices found and trip names stay the same.
+
 **Each card once.** A card in Holidays & Occasions that is a year of a tradition
 carries that tradition's id (`CollectionSummary.tradition`), and an app showing
 Over the Years leaves it out there: Christmas 2023 is under Christmas, and
