@@ -619,6 +619,14 @@ first, saying so. Covers must be a photo the album actually contains, or the
 cover field becomes a way to display an arbitrary asset.
 `Scripts/smoke-family-albums.sh` checks every role against both kinds.
 
+As of December 26, 2026, albums shared with people or in a shared library
+show the most recent addition, preferring ready thumbnails, then photos
+over videos. Personal albums keep their saved cover, including imported
+covers. Stacked items still count and can stay on the cover. If the saved
+cover becomes unavailable, the first accessible item in album order
+takes its place until it returns. The server chooses from visible items
+on each read and leaves the saved cover alone. Empty albums have no cover.
+
 
 ### The File Station tree
 

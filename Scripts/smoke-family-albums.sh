@@ -190,8 +190,83 @@ check "nobody can put one in a library they're not in" "404" "$(attempt "$AX" "$
 check "and a personal library has none" "400" "$(attempt "$AO" "$OP")"
 check "a member can" "200" "$(attempt "$AM" "$FAMILY")"
 
+echo "Album covers"
+# Let the worker finish before setting thumbnail readiness in the scratch database.
+for _ in $(seq 1 60); do
+  [ "$(q "SELECT count(*) FROM derivation_jobs WHERE state IN ('pending', 'running')")" = "0" ] && break
+  sleep 1
+done
+asset(){ q "SELECT upper(asset_id::text) FROM space_assets WHERE id = '$1'"; }
+# A shared copy can have its own asset ID. Find it by the original's content.
+copy_in_album(){ q "SELECT upper(a.id::text) FROM album_assets aa
+  JOIN space_assets sa ON sa.id = aa.space_asset_id JOIN assets a ON a.id = sa.asset_id
+  WHERE aa.album_id = '$1' AND a.sha256 = (SELECT sha256 FROM assets WHERE id = '$2')"; }
+# card <auth> <album> → cover and thumbnail version on the Albums page
+card(){ curl -s "$API/v1/albums?shared=true&people=true" -H "$1" | python3 -c "
+import sys, json
+a = next(a for a in json.load(sys.stdin)['albums'] if a['id'] == '$2')
+print(a.get('coverAssetID'), a.get('coverVersion'))"; }
+FIRST=$(asset "$F1"); SECOND=$(asset "$F2"); THIRD=$(asset "$F3")
+ORIGINAL=$(asset "$OP1")
+q "UPDATE assets SET derived_at = now() WHERE id IN ('$FIRST','$SECOND','$THIRD','$ORIGINAL','$(asset "$OP2")')"
+q "UPDATE assets SET captured_at = '2025-06-01', thumb_version = 5 WHERE id = '$FIRST'"
+q "UPDATE assets SET captured_at = '2000-01-01', thumb_version = 7 WHERE id = '$SECOND'"
+
+check "a personal album keeps its first cover after an addition" "$ORIGINAL" "$(field "$AO" "$MINE" coverAssetID)"
+q "UPDATE assets SET stacked_under = '$(asset "$OP2")' WHERE id = '$ORIGINAL'"
+check "a personal album still counts a stacked item" "2" "$(field "$AO" "$MINE" itemCount)"
+check "a stacked personal cover stays put" "$ORIGINAL" "$(field "$AO" "$MINE" coverAssetID)"
+q "UPDATE assets SET stacked_under = NULL WHERE id = '$ORIGINAL'"
+q "UPDATE space_assets SET deleted_at = now() WHERE id = '$OP1'"
+check "a deleted personal cover falls back to the first live photo" "$SECOND 7" "$(card "$AO" "$MINE")"
+q "UPDATE space_assets SET deleted_at = NULL WHERE id = '$OP1'"
+check "restoring the photo restores its cover" "$ORIGINAL" "$(field "$AO" "$MINE" coverAssetID)"
+
+check "add an older photo to the library album" "200" "$(add "$AM" "$BEACH" "$F2")"
+for auth in "$AO" "$AM" "$AV"; do
+  check "every member sees the latest addition in detail" "$SECOND" "$(field "$auth" "$BEACH" coverAssetID)"
+  check "and the same cover and version on the card" "$SECOND 7" "$(card "$auth" "$BEACH")"
+done
+q "UPDATE assets SET media_type = 'video' WHERE id = '$THIRD'"
+check "add a video last" "200" "$(add "$AM" "$BEACH" "$F3")"
+check "a video doesn't displace a photo" "$SECOND" "$(field "$AV" "$BEACH" coverAssetID)"
+q "UPDATE assets SET media_type = 'photo', derived_at = NULL WHERE id = '$THIRD'"
+check "a photo still waiting for a thumbnail doesn't take over" "$SECOND" "$(field "$AV" "$BEACH" coverAssetID)"
+q "UPDATE assets SET derived_at = now() WHERE id = '$THIRD'"
+check "the ready photo takes over without another edit" "$THIRD" "$(field "$AV" "$BEACH" coverAssetID)"
+q "UPDATE assets SET stacked_under = '$FIRST' WHERE id = '$THIRD'"
+check "a hidden stack member can't be the cover" "$SECOND" "$(field "$AV" "$BEACH" coverAssetID)"
+check "the count excludes the same hidden item" "2" "$(field "$AV" "$BEACH" itemCount)"
+q "UPDATE assets SET stacked_under = NULL WHERE id = '$THIRD'"
+check "remove the newest" "204" "$(take "$AM" "$BEACH" "$F3")"
+check "the previous addition returns" "$SECOND" "$(field "$AV" "$BEACH" coverAssetID)"
+q "UPDATE space_assets SET deleted_at = now() WHERE id = '$F2'"
+check "deleting the newest also falls back" "$FIRST 5" "$(card "$AM" "$BEACH")"
+q "UPDATE space_assets SET deleted_at = now() WHERE id = '$F1'"
+# Even a misplaced row must not expose another library's photo to a member.
+q "INSERT INTO album_assets (album_id, space_asset_id, added_by) VALUES ('$BEACH','$OP2','$O')"
+check "a member can't see a cover from outside the album's library" "None" "$(field "$AM" "$BEACH" coverAssetID)"
+check "no visible items means no cover or version" "None None" "$(card "$AO" "$BEACH")"
+q "DELETE FROM album_assets WHERE album_id = '$BEACH' AND space_asset_id = '$OP2'"
+q "UPDATE space_assets SET deleted_at = NULL WHERE id IN ('$F1','$F2')"
+
+SHARED_COVER=$(curl -s -X PUT "$API/v1/albums/$MINE/people" -H "$AO" -H 'Content-Type: application/json' \
+  -d "{\"memberIDs\":[\"$M\",\"$V\"]}" | jq '["coverAssetID"]')
+check "sharing a personal album switches to its latest addition" "$(copy_in_album "$MINE" "$SECOND")" "$SHARED_COVER"
+check "add to the album shared with people" "200" "$(add "$AO" "$MINE" "$OP2")"
+LATEST=$(copy_in_album "$MINE" "$(asset "$OP2")")
+for auth in "$AO" "$AM" "$AV"; do
+  check "everyone sharing the album sees the new cover" "$LATEST" "$(field "$auth" "$MINE" coverAssetID)"
+done
+check "the album is still private to its members" "404" "$(code "$API/v1/albums/$MINE" -H "$AX")"
+
+PRIVATE=$(create "$AM" "{\"name\":\"Private\",\"spaceAssetIDs\":[\"$F1\"]}" | jq '["id"]')
+check "add a personal photo after a library cover" "200" "$(add "$AM" "$PRIVATE" "$MP1")"
+check "the library photo is the personal cover" "$FIRST" "$(field "$AM" "$PRIVATE" coverAssetID)"
+
 echo "Leaving the library"
 check "leaving" "204" "$(code -X DELETE "$API/v1/spaces/$FAMILY/members/$M" -H "$AM")"
+check "leaving hides that cover and falls back to your own photo" "$(asset "$MP1")" "$(field "$AM" "$PRIVATE" coverAssetID)"
 lacks "takes its albums off your list" "Beach Week" "$(names "$AM" shared)"
 check "and out of reach" "404" "$(code "$API/v1/albums/$BEACH" -H "$AM")"
 has "they stay for everyone still in it" "Beach Week" "$(names "$AO" shared)"

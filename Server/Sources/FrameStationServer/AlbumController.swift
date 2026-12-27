@@ -387,6 +387,7 @@ struct AlbumController: RouteCollection {
         if let cover = input.coverAssetID {
             // The cover has to be something the album actually contains,
             // otherwise it becomes a way to display an arbitrary asset.
+            // Keep storing the choice, but reads ignore it while the album is shared.
             guard try await req.sql.raw("""
                 SELECT sa.id FROM album_assets aa
                 JOIN space_assets sa ON sa.id = aa.space_asset_id
@@ -909,27 +910,39 @@ struct AlbumController: RouteCollection {
         }
     }
 
-    /// An album, the caller's role in its library, and its count. The count
-    /// re-checks membership: a personal album's against its owner's libraries,
-    /// so its badge never promises photos they can no longer reach, and a
-    /// family album's against its own library.
+    /// Count and pick the cover in one pass over the album's visible placements.
+    /// The window count runs before LIMIT, so even a large album needs only a
+    /// top-one sort. A missing personal cover falls back without overwriting it.
     private static func albumSelect(caller: UUID) -> SQLQueryString {
         """
         SELECT a.id, a.name, a.space_id AS "spaceID", a.owner_user_id AS "ownerUserID",
-               a.cover_asset_id AS "coverAssetID",
+               live.asset_id AS "coverAssetID",
                a.created_at AS "createdAt", a.updated_at AS "updatedAt",
                m.role, sp.kind AS "spaceKind",
-               (SELECT count(*) FROM album_assets aa
-                JOIN space_assets sa ON sa.id = aa.space_asset_id
-                WHERE aa.album_id = a.id AND sa.deleted_at IS NULL
-                  AND CASE WHEN a.space_id IS NULL
-                           THEN EXISTS (SELECT 1 FROM space_members m2
-                                        WHERE m2.space_id = sa.space_id
-                                          AND m2.user_id = a.owner_user_id)
-                           ELSE sa.space_id = a.space_id END)::int AS "itemCount"
+               COALESCE(live.total, 0) AS "itemCount"
         FROM albums a
         LEFT JOIN space_members m ON m.space_id = a.space_id AND m.user_id = \(bind: caller)
         LEFT JOIN spaces sp ON sp.id = a.space_id
+        LEFT JOIN LATERAL (
+            SELECT sa.asset_id, (count(*) OVER ())::int AS total
+            FROM album_assets aa
+            JOIN space_assets sa ON sa.id = aa.space_asset_id
+            JOIN assets asset ON asset.id = sa.asset_id
+            WHERE aa.album_id = a.id AND sa.deleted_at IS NULL
+              AND (a.space_id IS NULL OR \(unsafeRaw: TimelineController.visible(asset: "asset")))
+              AND CASE WHEN a.space_id IS NULL
+                       THEN EXISTS (SELECT 1 FROM space_members m2
+                                    WHERE m2.space_id = sa.space_id AND m2.user_id = \(bind: caller))
+                       ELSE sa.space_id = a.space_id AND m.user_id IS NOT NULL END
+            ORDER BY
+                CASE WHEN a.space_id IS NULL THEN sa.asset_id = a.cover_asset_id END DESC,
+                CASE WHEN a.space_id IS NULL THEN aa.position END,
+                CASE WHEN a.space_id IS NULL THEN aa.added_at END,
+                CASE WHEN a.space_id IS NOT NULL THEN asset.derived_at IS NOT NULL END DESC,
+                CASE WHEN a.space_id IS NOT NULL THEN asset.media_type = 'photo' END DESC,
+                aa.added_at DESC, asset.captured_at DESC NULLS LAST, asset.id DESC
+            LIMIT 1
+        ) live ON true
         """
     }
 }
