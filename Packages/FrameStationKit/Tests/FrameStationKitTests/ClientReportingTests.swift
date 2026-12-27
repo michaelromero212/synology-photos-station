@@ -2,10 +2,9 @@ import Foundation
 import Testing
 @testable import FrameStationKit
 
-/// Answers every request with an empty 200, except a path containing "hang",
-/// which it never answers at all: a request that can only end by being called
-/// off, and a playback link, which gets one. Kept apart from `StubServer`,
-/// whose queued answers other suites share.
+/// Answers most requests with an empty 200. A path containing "hang"
+/// can only end by being called off. Social pending simulates an older server.
+/// Kept apart from `StubServer`, whose queued answers other suites share.
 final class ReportingStub: URLProtocol {
     struct Request {
         let url: URL
@@ -34,10 +33,13 @@ final class ReportingStub: URLProtocol {
         Self.lock.withLock { Self.asked.append(sent) }
         guard !url.path.contains("hang") else { return }
         let response = HTTPURLResponse(
-            url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil
+            url: url, statusCode: url.path.hasSuffix("/social/pending") ? 404 : 200,
+            httpVersion: "HTTP/1.1", headerFields: nil
         )!
         let body: Data
-        if url.path.hasSuffix("/playback") {
+        if url.path.hasSuffix("/curation/social") || url.path.hasSuffix("/social/exclusions") {
+            body = Data(#"{"accepted":1}"#.utf8)
+        } else if url.path.hasSuffix("/playback") {
             body = Data(#"{"url":"https://nas.test/v1/stream/x","expiresAt":"2030-01-01T00:00:00Z","kind":"direct"}"#.utf8)
         } else if url.path.hasSuffix("/deleted/restore") || url.path.hasSuffix("/deleted/purge") {
             // As many as were asked for, as the NAS answers when all of them
@@ -106,6 +108,28 @@ struct ClientReportingTests {
         await client.observeWrites { heard.write($0) }
         await client.observeOutcomes { heard.outcome($0) }
         return client
+    }
+
+    @Test("Social Media uses the personal space and tolerates a server before screenshot readings")
+    func socialRequests() async throws {
+        let client = await client(heard: Heard())
+        let space = UUID()
+        let photo = UUID()
+        let pending = try await client.pendingSocial(spaceID: space, readingVersion: 3, limit: 12)
+        #expect(pending == nil)
+        let submitted = try await client.submitSocial(
+            spaceID: space, .init(readingVersion: 3, photos: [.init(assetID: photo, platform: "x")])
+        )
+        let excluded = try await client.setSocialExclusions(
+            spaceID: space, .init(assetIDs: [photo], excluded: true)
+        )
+        #expect(submitted.accepted == 1)
+        #expect(excluded.accepted == 1)
+        let requests = ReportingStub.requests.filter { $0.url.path.contains(space.uuidString) }
+        let path = "/v1/spaces/\(space)/curation/social"
+        #expect(requests.map(\.method) == ["GET", "POST", "POST"])
+        #expect(requests.map(\.url.path) == [path + "/pending", path, path + "/exclusions"])
+        #expect(requests.first?.url.query == "readingVersion=3&limit=12")
     }
 
     /// New apps ask for the family's photos on the Albums page, inside an

@@ -300,7 +300,7 @@ struct CollectionsController: RouteCollection {
         )
         let anniversaries = Self.anniversaries(of: trips, today: today)
         let types = try await mediaTypes(
-            spaceID: spaceID, userID: device.userID, on: req.sql
+            spaceID: spaceID, userID: device.userID, curation: curation, on: req.sql
         )
         let comingUp = Self.comingUp(occasions, today: today)
 
@@ -3495,7 +3495,7 @@ struct CollectionsController: RouteCollection {
     /// A type with nothing in it is absent rather than shown as zero, which is
     /// the same rule the rest of the page follows.
     private func mediaTypes(
-        spaceID: UUID, userID: UUID, on sql: any SQLDatabase
+        spaceID: UUID, userID: UUID, curation: CurationController.Context, on sql: any SQLDatabase
     ) async throws -> [CollectionSummary] {
         // (key, title, predicate)
         var kinds: [(String, String, SQLQueryString)] = [
@@ -3510,6 +3510,9 @@ struct CollectionsController: RouteCollection {
             .slomo, .timelapse, .screenRecording, .cinematic,
         ] {
             kinds.append((subtype.rawValue, subtype.title, Self.subtypeFilter(subtype)))
+            if subtype == .screenshot, curation.isPersonal {
+                kinds.append(("social", "Social Media", Self.socialFilter(userID: userID, enabled: curation.enabled)))
+            }
         }
         kinds.append(("raw", "RAW", "a.is_raw"))
 
@@ -3581,8 +3584,35 @@ struct CollectionsController: RouteCollection {
         }
     }
 
+    /// Both the card and the opened album use this. A download still
+    /// identifies itself when the person switches off analysis.
+    static func socialFilter(userID: UUID, enabled: Bool) -> SQLQueryString {
+        let reading: SQLQueryString = enabled ? """
+            OR (\(subtypeFilter(.screenshot)) AND EXISTS (
+                SELECT 1 FROM media_observations r
+                WHERE r.user_id = \(bind: userID) AND r.sha256 = a.sha256
+                  AND r.social IS NOT NULL AND r.social_version IS NOT NULL
+                  AND r.social = ANY(\(bind: SocialPlatform.allCases.map(\.rawValue)))
+            ))
+            """ : ""
+        return """
+            \(unsafeRaw: TimelineController.visible)
+            AND (a.saved_from IS NOT NULL \(reading))
+            AND NOT EXISTS (
+                SELECT 1 FROM social_exclusions e
+                WHERE e.user_id = \(bind: userID) AND e.sha256 = a.sha256
+            )
+            """
+    }
+
     /// The `WHERE` clause behind one media type, for opening it.
-    static func mediaTypeFilter(_ key: String) -> SQLQueryString? {
+    static func mediaTypeFilter(
+        _ key: String, userID: UUID, curation: CurationController.Context?
+    ) -> SQLQueryString? {
+        if key == "social" {
+            guard let curation, curation.isPersonal else { return nil }
+            return "AND \(socialFilter(userID: userID, enabled: curation.enabled))"
+        }
         if let subtype = MediaSubtype(rawValue: key) {
             return "AND \(subtypeFilter(subtype))"
         }
@@ -3918,7 +3948,10 @@ struct CollectionsController: RouteCollection {
             // everything from somewhere, whenever that was.
             filter = "AND \(unsafeRaw: TimelineController.placeName) = \(bind: key)"
         case .mediaType:
-            guard let predicate = Self.mediaTypeFilter(key) else {
+            let context = key == "social"
+                ? try await CurationController.context(userID: device.userID, spaceID: spaceID, on: req.sql)
+                : nil
+            guard let predicate = Self.mediaTypeFilter(key, userID: device.userID, curation: context) else {
                 throw Abort(.badRequest, reason: "No such media type.")
             }
             filter = predicate
@@ -3993,9 +4026,11 @@ struct CollectionsController: RouteCollection {
         let opened = fromFamily.own.map { own -> SQLQueryString in
             "AND sa.id = ANY(\(bind: own)::uuid[])"
         } ?? filter
-        let byPage = kind == .person || kind == .together
+        let people = kind == .person || kind == .together
+        let social = kind == .mediaType && key == "social"
+        let byPage = people || social
 
-        if let wanted = req.query[Int.self, at: "highlights"],
+        if !social, let wanted = req.query[Int.self, at: "highlights"],
            let best = try await highlights(
                of: opened, count: min(max(wanted, 10), 100),
                spaceID: spaceID, userID: device.userID, on: req.sql
@@ -4007,8 +4042,8 @@ struct CollectionsController: RouteCollection {
                 : SearchResults(items: best.items, total: best.total + taken.count, nextOffset: best.nextOffset)
         }
 
-        // Someone can be in thousands of photos, where a trip is a few
-        // hundred: a person's come newest first, a page at a time, with
+        // A person or Social Media can have thousands of photos. Both
+        // come newest first, a page at a time, with
         // `nextOffset` saying there's more. Every other kind is one answer in
         // the order things happened, as it always was.
         let offset = byPage ? max(0, req.query[Int.self, at: "offset"] ?? 0) : 0
@@ -4017,7 +4052,7 @@ struct CollectionsController: RouteCollection {
         // that asks (`family=1`) from their own page, as People counts them:
         // the kids in the photos their grandparents took. See
         // `PeopleController.Viewer`.
-        if byPage, req.query[String.self, at: "family"] == "1" {
+        if people, req.query[String.self, at: "family"] == "1" {
             let mine = try await FamilyAlbums.libraries(of: device.userID, on: req.sql)
             if mine.personal == spaceID, mine.all.count > 1 {
                 return try await Self.personItems(

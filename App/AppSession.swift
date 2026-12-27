@@ -659,6 +659,8 @@ final class AppSession {
         let landed = path.contains("/v1/uploads/") && path.hasSuffix("/commit")
         let changesLibrary = (path.contains("/v1/spaces") && !path.contains("/curation/")
                 && !(path.contains("/people/") && path.hasSuffix("/suggestions")))
+            // An exclusion is a hand edit, unlike the automatic readings.
+            || path.hasSuffix("/curation/social/exclusions")
             || path.contains("/v1/albums")
             || landed
         guard changesLibrary else { return }

@@ -31,6 +31,8 @@ struct CurationSettingsView: View {
                     "This iPhone looks at your photos to find birthdays, beach days, "
                     + "games and holidays for the Albums page. Only what it recognizes, "
                     + "such as \u{201C}beach\u{201D} or \u{201C}cake,\u{201D} goes to your NAS. "
+                    + "This iPhone reads the text in your screenshots to find social media posts "
+                    + "and sends only the app’s name to your NAS, never the text. "
                     + "Your photos aren't sent anywhere for this, and nothing goes "
                     + "anywhere but your NAS."
                 )

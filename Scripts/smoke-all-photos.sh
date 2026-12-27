@@ -531,7 +531,7 @@ else
   check "no item on an old route names other libraries" "0" \
     "$(curl -s "$API/v1/spaces/$FS/timeline/2025-06-01?zoom=day" -H "$AP" | grep -c otherLibraries)"
   old_health=$(curl -s "$OLD_API/health" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['status'],d['database'],d['migrationsApplied'],[c for c in d['capabilities'] if c not in ('account-deletion','report-and-block')])")
-  new_health=$(curl -s "$API/health" | python3 -c "import sys,json;d=json.load(sys.stdin);c=d['capabilities'];c.remove('all-libraries');print(d['status'],d['database'],d['migrationsApplied'],c)")
+  new_health=$(curl -s "$API/health" | python3 -c "import sys,json;d=json.load(sys.stdin);c=d['capabilities'];c.remove('all-libraries');c.remove('social-media');print(d['status'],d['database'],d['migrationsApplied'],c)")
   check "/health agrees after accounting for added and retired capabilities" "$old_health" "$new_health"
   kill $OLD 2>/dev/null; wait $OLD 2>/dev/null; OLD=
 fi

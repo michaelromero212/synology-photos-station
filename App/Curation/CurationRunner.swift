@@ -22,6 +22,9 @@ import Observation
 /// NAS calls a birthday are read for the age written in them, a few at a time
 /// (`readWriting`). Whole numbers leave the phone, never the writing.
 ///
+/// Last come screenshots. With or without People, only the name of the
+/// app a post came from, if any, leaves the phone.
+///
 /// Nothing about what a photo showed is logged. The diagnostics export gets
 /// counts and durations only, because that file gets shared.
 @Observable
@@ -149,6 +152,8 @@ final class CurationRunner {
         var sent = 0
         var reading: TimeInterval = 0
         var read = 0
+        var screenshots = 0
+        var screening: TimeInterval = 0
         pass: while !Task.isCancelled {
             // Looked at again while the app stays open, so a backup finishing
             // or the phone cooling down picks this up without anyone having to
@@ -172,7 +177,7 @@ final class CurationRunner {
             // Caught up. Then the birthday photos' writing, a batch at a time,
             // with the library looked at again between batches in case backup
             // has added photos. Photos keep arriving while the app is open, so
-            // once both are done, look again now and then rather than stopping.
+            // once all three are done, look again now and then rather than stopping.
             guard !page.items.isEmpty else {
                 let started = Date()
                 switch await readWriting(spaceID: space.id, client: client, analyzer: analyzer) {
@@ -180,8 +185,20 @@ final class CurationRunner {
                     read += count
                     reading += Date().timeIntervalSince(started)
                 case .caughtUp:
-                    state = .finished
-                    try? await Task.sleep(for: Self.caughtUpDelay)
+                    let start = Date()
+                    switch await readSocial(spaceID: space.id, client: client, analyzer: analyzer) {
+                    case .read(let count):
+                        screenshots += count
+                        screening += Date().timeIntervalSince(start)
+                    case .caughtUp:
+                        state = .finished
+                        try? await Task.sleep(for: Self.caughtUpDelay)
+                    case .stopped:
+                        break
+                    case .unreachable:
+                        state = .waiting("Can't reach your NAS")
+                        break pass
+                    }
                 case .stopped:
                     break
                 case .unreachable:
@@ -207,7 +224,7 @@ final class CurationRunner {
                 // is reported as showing nothing so it isn't offered forever.
                 // Never sent anywhere else to be read instead.
                 var seen = PhotoAnalyzer.Observation.nothing
-                if let data = thumbnails[item.assetID] {
+                if let data = thumbnails.data[item.assetID] {
                     seen = (try? await Task.detached(priority: .utility) {
                         try await analyzer.analyze(imageData: data)
                     }.value) ?? .nothing
@@ -260,6 +277,12 @@ final class CurationRunner {
             )
         }
         // A count and a duration. Never what any photo said.
+        if screenshots > 0 {
+            Diagnostics.shared.log(
+                .measurement,
+                "Curation: read \(screenshots) screenshots in \(Int(screening.rounded())) s"
+            )
+        }
         if read > 0 {
             Diagnostics.shared.log(
                 .measurement,
@@ -337,15 +360,79 @@ final class CurationRunner {
         }
     }
 
+    /// A preview makes work and a permanent file on the NAS. Most screenshots
+    /// can be decided from the thumbnail it already has.
+    @available(iOS 18.0, *)
+    private func readSocial(
+        spaceID: UUID, client: FrameStationClient, analyzer: PhotoAnalyzer
+    ) async -> Reading {
+        guard !Task.isCancelled, holdBack == nil else { return .stopped }
+        let version = PhotoAnalyzer.socialReadingVersion
+        do {
+            guard let page = try await client.pendingSocial(
+                spaceID: spaceID, readingVersion: version, limit: Self.batchSize
+            ), !page.items.isEmpty else { return .caughtUp }
+            guard !Task.isCancelled, holdBack == nil else { return .stopped }
+            state = .analyzing
+            guard let thumbnails = await fetchThumbnails(
+                page.items, client: client, skipTemporaryFailures: true
+            ) else { return .unreachable }
+
+            func read(_ data: Data) async -> PhotoAnalyzer.SocialResult {
+                await Task.detached(priority: .utility) {
+                    (try? await analyzer.readSocial(imageData: data)) ?? .notSocial
+                }.value
+            }
+
+            var photos: [SocialReading] = []
+            for item in page.items {
+                guard !Task.isCancelled, holdBack == nil else { return .stopped }
+                if thumbnails.retry.contains(item.assetID) { continue }
+                var result = PhotoAnalyzer.SocialResult.notSocial
+                if let data = thumbnails.data[item.assetID] {
+                    result = await read(data)
+                    if result == .unsure {
+                        guard !Task.isCancelled, holdBack == nil else { return .stopped }
+                        do {
+                            let preview = try await client.previewData(assetID: item.assetID)
+                            guard !Task.isCancelled, holdBack == nil else { return .stopped }
+                            result = await read(preview)
+                        } catch FrameStationClientError.http(status: let status, reason: _) {
+                            if status != 404 && status != 410 { continue }
+                        }
+                    }
+                }
+                let platform: String?
+                if case .post(let app) = result { platform = app.rawValue } else { platform = nil }
+                photos.append(SocialReading(assetID: item.assetID, platform: platform))
+            }
+            guard !Task.isCancelled, holdBack == nil else { return .stopped }
+            guard !photos.isEmpty else { return .caughtUp }
+            let response = try await client.submitSocial(
+                spaceID: spaceID, SubmitSocialReadingsRequest(readingVersion: version, photos: photos)
+            )
+            return response.accepted == 0 ? .caughtUp : .read(response.accepted)
+        } catch {
+            return .unreachable
+        }
+    }
+
+    private enum FetchFailure { case temporary, unreachable }
+
+    private struct Thumbnails {
+        var data: [UUID: Data] = [:]
+        var retry: Set<UUID> = []
+    }
+
     /// The batch's thumbnails, a few at a time. A thumbnail the NAS no longer
     /// has is simply missing from the answer. Nil when the NAS couldn't be
     /// reached at all, which ends the pass rather than reporting a batch of
     /// photos as showing nothing.
     private func fetchThumbnails(
-        _ items: [PendingAnalysisItem], client: FrameStationClient
-    ) async -> [UUID: Data]? {
-        await withTaskGroup(of: (UUID, Data?, Bool).self) { group in
-            var results: [UUID: Data] = [:]
+        _ items: [PendingAnalysisItem], client: FrameStationClient, skipTemporaryFailures: Bool = false
+    ) async -> Thumbnails? {
+        await withTaskGroup(of: (UUID, Data?, FetchFailure?).self) { group in
+            var results = Thumbnails()
             var unreachable = false
             var next = items.makeIterator()
             func add(_ item: PendingAnalysisItem) {
@@ -354,12 +441,14 @@ final class CurationRunner {
                         let data = try await client.thumbnailData(
                             assetID: item.assetID, size: 512, version: item.thumbVersion
                         )
-                        return (item.assetID, data, false)
+                        return (item.assetID, data, nil)
                     } catch FrameStationClientError.http(status: let status, reason: _)
                         where status == 404 || status == 410 {
-                        return (item.assetID, nil, false)
+                        return (item.assetID, nil, nil)
+                    } catch FrameStationClientError.http(status: _, reason: _) {
+                        return (item.assetID, nil, .temporary)
                     } catch {
-                        return (item.assetID, nil, true)
+                        return (item.assetID, nil, .unreachable)
                     }
                 }
             }
@@ -367,9 +456,13 @@ final class CurationRunner {
                 if let item = next.next() { add(item) }
             }
             while let (id, data, failed) = await group.next() {
-                if let data { results[id] = data }
-                if failed { unreachable = true }
-                if !unreachable, let item = next.next() { add(item) }
+                if let data { results.data[id] = data }
+                if failed == .temporary && skipTemporaryFailures {
+                    results.retry.insert(id)
+                } else if failed != nil {
+                    unreachable = true
+                }
+                if !Task.isCancelled, !unreachable, let item = next.next() { add(item) }
             }
             return unreachable ? nil : results
         }

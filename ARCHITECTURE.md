@@ -1245,6 +1245,14 @@ Two things worth remembering:
 string literals, so renaming a case silently empties an album rather than
 failing to build. `MediaSubtypeTests` pins them.
 
+**Social Media** (2026-12-27) appears after Screenshots in your own library.
+Migration 0047 recognizes TikTok videos and Facebook photos by the start of
+an entry's value in the metadata dump, including when an import or upload
+copies that dump. These stay in the album with curation off. With it on,
+the album also includes screenshots your phone recognized as posts. The
+card and its pages use the same test. “Not Social Media” hides the file by
+hash for you alone and survives Delete AI Data, which clears the readings.
+
 ### Search v1 — place, built
 
 Metadata only, and it's nearly free. **Place is done**; date ranges,
@@ -1454,10 +1462,20 @@ whether Christmas looked like Christmas.
 
 **Inference happens on the family's own devices and NAS, never in a cloud.**
 The phone runs Apple's Vision framework on each photo's 512-pixel thumbnail and
-sends back what Vision named, with confidences: `birthday_cake 0.92`. It sends
-nothing else, except one number from the few photos the NAS calls a birthday:
-the age written in them (below). Apple's Private Cloud Compute model, new in the iOS 27 SDK, is
-remote inference and is never used.
+sends back what Vision named, with confidences: `birthday_cake 0.92`. For the
+few photos the NAS calls a birthday it can also send one number, the age
+written in them (below). Apple's Private Cloud Compute model, new in the
+iOS 27 SDK, is remote inference and is never used.
+
+On 2026-12-27 Mike approved reading the text in your own screenshots on
+your iPhone to tell whether each is a social media post. The phone reader
+(step 2) uses Vision on the 512-pixel thumbnail first. Only an unsure answer
+warrants making a full-screen preview on the NAS. Still unsure counts as
+“not social”. Two signs have to agree, one specific to the platform, and
+signs of private content such as a conversation rule the screenshot out.
+Only the platform name or “not social” goes back for each id. The text stays
+in memory for the read and is never sent, stored or logged. Curation must
+be on. People can be off.
 
 Since November 2026 the NAS also looks for itself, because faces need more
 pixels than a thumbnail and videos need the file. Pinned open models run in a
@@ -1486,7 +1504,9 @@ albums.
 **What's stored is per person and keyed by the file.** `media_observations` holds
 one row per (person, SHA-256): the labels, an aesthetic score, a utility flag
 for screenshots and documents, people and animal counts, the derived tags, and
-for a birthday photo the age written in it, if any (`written`).
+for a birthday photo the age written in it, if any (`written`). A screenshot
+can carry a platform (`social`). A reading version without a platform
+means the phone read it and found no post.
 The hash survives `rebuild`, which assigns new asset ids. The server reads it
 from the asset row and never accepts one from a client, so a hash is never a
 way to ask whether a photo exists.
@@ -1530,8 +1550,8 @@ analyzes only while the app is open, starting a few seconds after launch. It
 holds back on cellular, in Low Power Mode, while the device runs warm and
 while backup is uploading, and fetches thumbnails outside the image cache so
 browsing never loses its cached tiles to analysis. Once caught up it reads the
-birthday photos' writing, a few at a time, with the library checked again
-between batches. The analyzer itself,
+birthday photos' writing, then screenshots in batches of 24. New photos and
+birthday readings get another turn before each screenshot batch. The analyzer itself,
 `FrameStationAnalysis`, is a package target with no dependency on the
 networking client. `AnalysisBoundaryTests` fails the build if that changes, or
 if the Private Cloud Compute model appears anywhere. The Information panel
@@ -1597,8 +1617,8 @@ An album the page makes has to say what it is, and be worth opening.
     birthday, never a screenshot (`PhotoAnalyzer.readNumbers`). It reads the
     full-screen copy, since a lone "2" candle can't be read at 512 pixels. It
     sends one whole number from 1 to 18 or none, never the writing
-    (`media_observations.written`, with its own version, so only birthday
-    photos are ever read again).
+    (`media_observations.written`, with its own version, so a change to
+    the age rules only rereads birthday photos).
   - *What says nothing:* a photo whose writing might not be about an age says
     nothing at all. That covers another number ("40", "2026", "3:45"), two
     different ages (candles read apart, or two children's cakes), a date, "6

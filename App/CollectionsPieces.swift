@@ -844,6 +844,7 @@ extension CollectionsPill {
         case "live": return "livephoto"
         case "burst": return "square.stack.3d.down.right"
         case "screenshot": return "camera.viewfinder"
+        case "social": return "bubble.left.and.bubble.right"
         case "screenRecording": return "record.circle"
         case "panorama": return "pano"
         case "slomo": return "slowmo"

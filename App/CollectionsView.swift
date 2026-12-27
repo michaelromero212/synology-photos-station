@@ -618,7 +618,7 @@ extension CollectionsResponse {
         for card in featured ?? hero.map({ [$0] }) ?? [] { add(card.covers) }
         add(favorites?.covers)
         add(recentlyAdded?.covers)
-        for type in mediaTypes where type.key == "video" || type.key == "screenshot" {
+        for type in mediaTypes where ["video", "screenshot", "social"].contains(type.key) {
             add(type.covers)
         }
         for trip in (wideTrips ?? trips).prefix(12) { add(trip.covers) }
@@ -1241,6 +1241,48 @@ struct CollectionDetailView: View {
     private let spacing: CGFloat = PhotoGridMetrics.spacing
     private static let highlightCount = 30
 
+    private var isSocial: Bool { collection.kind == .mediaType && collection.key == "social" }
+
+    private var actions: ((TimelineItem) -> AnyView)? {
+        #if !os(tvOS)
+        if isSocial, space.id == session.personalSpace?.id,
+           collection.spaceID == nil || collection.spaceID == space.id,
+           session.supports(SubmitSocialReadingsRequest.capability) {
+            return { item in
+                AnyView(Button("Not Social Media", systemImage: "minus.circle") {
+                    excluding = item
+                })
+            }
+        }
+        #endif
+        return photoActions
+    }
+
+    #if !os(tvOS)
+    @State private var excluding: TimelineItem?
+    @State private var exclusionFailed = false
+
+    private func exclude(_ item: TimelineItem) async {
+        do {
+            guard let client = session.client else { throw URLError(.notConnectedToInternet) }
+            let result = try await client.setSocialExclusions(
+                spaceID: space.id, SocialExclusionsRequest(assetIDs: [item.assetID], excluded: true)
+            )
+            guard result.accepted > 0 else { throw URLError(.resourceUnavailable) }
+            // The write also schedules a refresh through FollowsOwnChanges.
+            // It can beat us back, or the Mac can already be on another row.
+            guard loadedKey == cardID else { return }
+            let before = items.count
+            items.removeAll { $0.assetID == item.assetID }
+            let removed = before - items.count
+            total = max(0, total - removed)
+            if let offset = nextOffset { nextOffset = max(0, offset - removed) }
+        } catch {
+            if loadedKey == cardID { exclusionFailed = true }
+        }
+    }
+    #endif
+
     /// Even an older card with no space of its own belongs to just one page.
     private var cardID: String { "\(space.id)/\(collection.id)" }
 
@@ -1302,11 +1344,31 @@ struct CollectionDetailView: View {
                 ContentUnavailableView(
                     "Can't Open This", systemImage: "wifi.slash", description: Text(failure)
                 )
+            } else if isSocial && items.isEmpty && nextOffset == nil {
+                ContentUnavailableView(
+                    "No Social Media", systemImage: "bubble.left.and.bubble.right",
+                    description: Text("Posts you save or capture in screenshots will appear here.")
+                )
             } else {
                 grid
             }
         }
         .navigationTitle(collection.title)
+        #if !os(tvOS)
+        .alert("Not Social Media?", isPresented: Binding(
+            get: { excluding != nil }, set: { if !$0 { excluding = nil } }
+        ), presenting: excluding) { item in
+            Button("Remove from Album", role: .destructive) { Task { await exclude(item) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This item will leave Social Media for good. It will stay in your library.")
+        }
+        .alert("Couldn’t Remove from Social Media", isPresented: $exclusionFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The item is still in the album. Please try again.")
+        }
+        #endif
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         #if os(iOS)
@@ -1327,6 +1389,10 @@ struct CollectionDetailView: View {
         .modifier(FollowsOwnChanges(session: session) { await load() })
         .id(cardID)
         .onChange(of: cardID) {
+            #if !os(tvOS)
+            excluding = nil
+            exclusionFailed = false
+            #endif
             showAll = false
             highlightsAvailable = false
         }
@@ -1383,7 +1449,7 @@ struct CollectionDetailView: View {
             ) { entry, size in
                 if case .item(let item) = entry {
                     tile(item, size: size)
-                        .modifier(PhotoActions(item: item, actions: photoActions))
+                        .modifier(PhotoActions(item: item, actions: actions))
                 }
             }
             .padding(.horizontal, spacing)

@@ -130,6 +130,49 @@ public struct SubmitWrittenNumbersRequest: Codable, Sendable, Hashable {
     }
 }
 
+// MARK: - Social Media
+
+/// The names the server keeps. The wire carries a string so a newer phone
+/// can add a name without costing an older server the rest of the batch.
+public enum SocialPlatform: String, CaseIterable, Sendable {
+    case x, instagram, facebook, linkedin, tiktok, threads, reddit, youtube, snapchat, pinterest, bluesky
+}
+
+public struct SocialReading: Codable, Sendable, Hashable {
+    public let assetID: UUID
+    /// Nil is a finished read that found no social post.
+    public let platform: String?
+
+    public init(assetID: UUID, platform: String?) {
+        self.assetID = assetID
+        self.platform = platform
+    }
+}
+
+public struct SubmitSocialReadingsRequest: Codable, Sendable, Hashable {
+    public static let capability = "social-media"
+
+    public let readingVersion: Int
+    public let photos: [SocialReading]
+
+    public init(readingVersion: Int, photos: [SocialReading]) {
+        self.readingVersion = readingVersion
+        self.photos = photos
+    }
+}
+
+public struct SocialExclusionsRequest: Codable, Sendable, Hashable {
+    public let assetIDs: [UUID]
+    public let excluded: Bool
+
+    public init(assetIDs: [UUID], excluded: Bool) {
+        self.assetIDs = assetIDs
+        self.excluded = excluded
+    }
+}
+
+// MARK: - Settings
+
 /// A person's curation settings, held on the server so every one of their
 /// devices follows them.
 public struct CurationSettings: Codable, Sendable, Hashable {

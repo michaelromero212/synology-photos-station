@@ -16,11 +16,13 @@ written. Implementation started 2026-10-05, after the answers recorded in §8.
 - No album rows are stored yet. Detected events reuse the existing day and
   trip cards, which keeps every older app able to open them.
 - Saved albums with per-photo edits are the next phase (phase 4).
-- One kind of text is read, since 2026-11-10: the age written in a birthday
+- Since 2026-11-10 the phone reads the age written in a birthday
   photo, a "2" candle or "Happy 2nd Birthday". Only for someone with People
   on, only in the photos the NAS calls a birthday, and only a whole number
   from 1 to 18 reaches the NAS, never the writing. See ARCHITECTURE.md,
   "Every album has a reason".
+- Since 2026-12-27 it also reads your own screenshots for Social Media (§6.5).
+  This needs Curate Albums on and works with People off.
 
 The current design is in ARCHITECTURE.md, "Curated albums". Faces, videos
 and the NAS's own analyzer, in shadow mode since 2026-11-05, are in
@@ -345,8 +347,8 @@ A worker in the style of `DerivationWorker` and `RetentionWorker`.
 
 ### 6.5 Privacy rules (spec §34–40)
 
-- **Pixels:** the phone's own Photos copy, or NAS thumbnails the person can
-  already see. They're decoded in memory and never written out, and no
+- **Pixels:** the phone's own Photos copy, or NAS thumbnails and previews
+  the person can already see. They're decoded in memory and never written out, and no
   originals are downloaded for analysis.
 - **What leaves a device:** observations only, sent to the family's NAS over
   the existing TLS connection with the device token. Nothing goes to any third
@@ -356,6 +358,12 @@ A worker in the style of `DerivationWorker` and `RetentionWorker`.
   still never stored or sent. Since 2026-11-10 a birthday photo's
   observation can hold one whole number from 1 to 18, the age written in it
   (`media_observations.written`).
+- **Social Media (approved by Mike on 2026-12-27):** the iPhone reads
+  your own screenshots after new photos and birthdays. The phone reader
+  (step 2) tries the 512-pixel thumbnail first and asks for the full-screen
+  preview only when unsure. If still unsure it reports “not social”. Only
+  a platform name or “not social” goes to your NAS for each id. The text
+  is never sent, stored or logged.
 - **Logging:** ids, versions, durations and counts. Never labels, titles, places
   or filenames. The in-app diagnostics log is exported as Markdown and shared,
   so anything written to it leaves the house.
@@ -451,7 +459,7 @@ images, and those stay out of the repo and out of CI (spec §53, Q8).
 |---|---|---|---|
 | 1 | Can an original leave? | No. Analysis reads the phone's own Photos copy or NAS thumbnails, and sends only observations to the NAS, which already holds the original. | Network capture during analysis shows only NAS traffic. |
 | 2 | A video frame? | No. Frames are sampled in memory. | Same capture, and a code review of the frame path. |
-| 3 | OCR text? | None leaves the phone. Since 2026-11-10 the phone reads the writing in the photos the NAS calls a birthday, for someone with People on, and sends one whole number from 1 to 18 or none. The writing stays in memory for the read and is never sent, kept or logged. | `PhotoAnalyzer.readNumbers` returns `[Int]` and is the only text-recognition request in the analyzer target. `testWrittenNumbersTravelAsNumbersOnly` holds the wire format to an id and numbers. |
+| 3 | OCR text? | For birthday photos with People on, the phone sends an age from 1 to 18 or none. On 2026-12-27 Mike approved reading your own screenshots for social media posts. The phone reader sends only a platform name or “not social”. Text is never sent, stored or logged. | `testWrittenNumbersTravelAsNumbersOnly` and `testSocialReadingsTravelAsIDsAndPlatformsOnly` pin both wire formats. |
 | 4 | Face information? | Counts only: no landmarks, embeddings or identity. | Schema review. |
 | 5 | GPS? | Observations carry none. Titles use the coarse `place_name` that already exists. | Schema review. |
 | 6 | Embeddings? | None are stored in v1. | Schema review. |

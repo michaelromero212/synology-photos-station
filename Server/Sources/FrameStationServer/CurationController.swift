@@ -5,6 +5,8 @@ import Vapor
 
 extension SubmitObservationsRequest: @retroactive Content {}
 extension SubmitObservationsResponse: @retroactive Content {}
+extension SubmitSocialReadingsRequest: @retroactive Content {}
+extension SocialExclusionsRequest: @retroactive Content {}
 extension SubmitWrittenNumbersRequest: @retroactive Content {}
 extension PendingAnalysisResponse: @retroactive Content {}
 extension CurationSettings: @retroactive Content {}
@@ -35,6 +37,9 @@ struct CurationController: RouteCollection {
         protected.post("spaces", ":spaceID", "curation", "observations", use: submit)
         protected.get("spaces", ":spaceID", "curation", "written", "pending", use: pendingWriting)
         protected.post("spaces", ":spaceID", "curation", "written", use: submitWriting)
+        protected.get("spaces", ":spaceID", "curation", "social", "pending", use: pendingSocial)
+        protected.post("spaces", ":spaceID", "curation", "social", use: submitSocial)
+        protected.post("spaces", ":spaceID", "curation", "social", "exclusions", use: setSocialExclusions)
         protected.get("spaces", ":spaceID", "assets", ":assetID", "observation", use: observation)
         protected.get("spaces", ":spaceID", "assets", ":assetID", "nas-observation", use: nasObservation)
     }
@@ -543,6 +548,111 @@ struct CurationController: RouteCollection {
         }
         req.logger.debug("curation: stored the writing of \(accepted) of \(body.photos.count) photos")
         return SubmitObservationsResponse(accepted: accepted)
+    }
+
+    // MARK: - Social Media
+
+    /// Test the same placement and observation again at write time. A photo
+    /// can have left the library or been read on another device in between.
+    private static func unreadSocial(spaceID: UUID, userID: UUID, version: Int) -> SQLQueryString {
+        """
+        sa.space_id = \(bind: spaceID) AND sa.deleted_at IS NULL
+        AND a.derived_at IS NOT NULL AND \(unsafeRaw: TimelineController.visible)
+        AND \(CollectionsController.subtypeFilter(.screenshot))
+        AND o.user_id = \(bind: userID)
+        AND (o.social_version IS NULL OR o.social_version < \(bind: version))
+        """
+    }
+
+    @Sendable
+    func pendingSocial(req: Request) async throws -> PendingAnalysisResponse {
+        let device = try req.auth.require(AuthenticatedDevice.self)
+        let spaceID = try req.parameters.require("spaceID", as: UUID.self)
+        let context = try await Self.context(userID: device.userID, spaceID: spaceID, on: req.sql)
+        guard context.isPersonal else { throw Abort(.notFound, reason: "No such space.") }
+        guard context.enabled else { return PendingAnalysisResponse(items: [], remaining: 0) }
+
+        let version = min(max(req.query[Int.self, at: "readingVersion"] ?? 1, 1), 1_000)
+        let limit = min(max(req.query[Int.self, at: "limit"] ?? 8, 1), Self.maxBatch)
+        // Count over the same narrow rows we take the newest few from. A
+        // separate count would join the whole screenshot library twice.
+        struct Row: Decodable { let assetID: UUID; let thumbVersion: Int; let remaining: Int }
+        let rows = try await req.sql.raw("""
+            SELECT a.id AS "assetID", a.thumb_version AS "thumbVersion", count(*) OVER () AS remaining
+            FROM space_assets sa
+            JOIN assets a ON a.id = sa.asset_id
+            JOIN media_observations o ON o.sha256 = a.sha256
+            WHERE \(Self.unreadSocial(spaceID: spaceID, userID: device.userID, version: version))
+            ORDER BY \(unsafeRaw: TimelineController.localTime) DESC, a.id
+            LIMIT \(bind: limit)
+            """).all(decoding: Row.self)
+        return PendingAnalysisResponse(
+            items: rows.map { PendingAnalysisItem(assetID: $0.assetID, thumbVersion: $0.thumbVersion) },
+            remaining: rows.first?.remaining ?? 0
+        )
+    }
+
+    @Sendable
+    func submitSocial(req: Request) async throws -> SubmitObservationsResponse {
+        let device = try req.auth.require(AuthenticatedDevice.self)
+        let spaceID = try req.parameters.require("spaceID", as: UUID.self)
+        let context = try await Self.context(userID: device.userID, spaceID: spaceID, on: req.sql)
+        guard context.isPersonal else { throw Abort(.notFound, reason: "No such space.") }
+        let body = try req.content.decode(SubmitSocialReadingsRequest.self)
+        guard body.photos.count <= Self.maxBatch else {
+            throw Abort(.payloadTooLarge, reason: "At most \(Self.maxBatch) photos at a time.")
+        }
+        guard (1...1_000).contains(body.readingVersion) else {
+            throw Abort(.badRequest, reason: "Unrecognized reading version.")
+        }
+        guard context.enabled, !body.photos.isEmpty else { return SubmitObservationsResponse(accepted: 0) }
+
+        // One write for the batch. Only known names reach SQL, with an empty
+        // slot in the parallel array for each negative or unfamiliar answer.
+        var seen = Set<UUID>()
+        let photos = body.photos.filter { seen.insert($0.assetID).inserted }
+        let names = photos.map { $0.platform.flatMap(SocialPlatform.init(rawValue:))?.rawValue ?? "" }
+        let accepted = try await req.sql.raw("""
+            UPDATE media_observations o
+            SET social = NULLIF(p.platform, ''), social_version = \(bind: body.readingVersion)
+            FROM space_assets sa
+            JOIN assets a ON a.id = sa.asset_id
+            JOIN unnest(\(bind: photos.map(\.assetID))::uuid[], \(bind: names)::text[]) p(id, platform)
+              ON p.id = a.id
+            WHERE o.sha256 = a.sha256
+              AND \(Self.unreadSocial(spaceID: spaceID, userID: device.userID, version: body.readingVersion))
+            RETURNING 1
+            """).all().count
+        req.logger.debug("curation: stored \(accepted) of \(body.photos.count) screenshot readings")
+        return SubmitObservationsResponse(accepted: accepted)
+    }
+
+    @Sendable
+    func setSocialExclusions(req: Request) async throws -> SubmitObservationsResponse {
+        let device = try req.auth.require(AuthenticatedDevice.self)
+        let spaceID = try req.parameters.require("spaceID", as: UUID.self)
+        try await requirePersonal(spaceID, userID: device.userID, on: req.sql)
+        let body = try req.content.decode(SocialExclusionsRequest.self)
+        guard body.assetIDs.count <= Self.maxBatch else {
+            throw Abort(.payloadTooLarge, reason: "At most \(Self.maxBatch) photos at a time.")
+        }
+        let hashes = try await Self.hashes(of: body.assetIDs, in: spaceID, on: req.sql)
+        let files = Array(Set(hashes.values))
+        if !files.isEmpty {
+            if body.excluded {
+                try await req.sql.raw("""
+                    INSERT INTO social_exclusions (user_id, sha256)
+                    SELECT \(bind: device.userID), unnest(\(bind: files)::text[])
+                    ON CONFLICT DO NOTHING
+                    """).run()
+            } else {
+                try await req.sql.raw("""
+                    DELETE FROM social_exclusions
+                    WHERE user_id = \(bind: device.userID) AND sha256 = ANY(\(bind: files))
+                    """).run()
+            }
+        }
+        return SubmitObservationsResponse(accepted: files.count)
     }
 
     /// Whole numbers from 1 to 18, each once, smallest first, and no more

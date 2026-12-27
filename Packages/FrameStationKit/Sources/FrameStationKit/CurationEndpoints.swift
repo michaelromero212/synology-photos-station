@@ -73,6 +73,34 @@ extension FrameStationClient {
         try await post("v1/spaces/\(spaceID)/curation/written", body: request)
     }
 
+    /// Unread screenshots, newest first. Nil on a server before Social Media.
+    public func pendingSocial(
+        spaceID: UUID, readingVersion: Int, limit: Int
+    ) async throws -> PendingAnalysisResponse? {
+        do {
+            return try await get(
+                "v1/spaces/\(spaceID)/curation/social/pending"
+                + "?readingVersion=\(readingVersion)&limit=\(limit)"
+            )
+        } catch FrameStationClientError.http(status: 404, reason: _) {
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func submitSocial(
+        spaceID: UUID, _ request: SubmitSocialReadingsRequest
+    ) async throws -> SubmitObservationsResponse {
+        try await post("v1/spaces/\(spaceID)/curation/social", body: request)
+    }
+
+    @discardableResult
+    public func setSocialExclusions(
+        spaceID: UUID, _ request: SocialExclusionsRequest
+    ) async throws -> SubmitObservationsResponse {
+        try await post("v1/spaces/\(spaceID)/curation/social/exclusions", body: request)
+    }
+
     /// One thumbnail's bytes, straight from the NAS.
     ///
     /// Deliberately not through `ThumbnailLoader`. The analyzer looks at each

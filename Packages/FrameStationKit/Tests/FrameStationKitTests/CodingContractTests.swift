@@ -173,6 +173,40 @@ final class CodingContractTests: XCTestCase {
         XCTAssertEqual(decoded, original)
     }
 
+    func testSocialReadingsTravelAsIDsAndPlatformsOnly() throws {
+        let id = UUID()
+        let request = SubmitSocialReadingsRequest(readingVersion: 2, photos: [
+            SocialReading(assetID: id, platform: "instagram"),
+            SocialReading(assetID: UUID(), platform: nil),
+            SocialReading(assetID: UUID(), platform: "future-platform"),
+        ])
+        let data = try FrameStationCoding.encoder.encode(request)
+        XCTAssertEqual(try FrameStationCoding.decoder.decode(SubmitSocialReadingsRequest.self, from: data), request)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["readingVersion", "photos"])
+        let photos = try XCTUnwrap(json["photos"] as? [[String: Any]])
+        XCTAssertEqual(Set(photos[0].keys), ["assetID", "platform"])
+        XCTAssertEqual(photos[0]["assetID"] as? String, id.uuidString)
+        XCTAssertEqual(photos[0]["platform"] as? String, "instagram")
+        XCTAssertEqual(Set(photos[1].keys), ["assetID"])
+        XCTAssertNil(SocialPlatform(rawValue: "future-platform"))
+        XCTAssertEqual(SocialPlatform.allCases.map(\.rawValue), [
+            "x", "instagram", "facebook", "linkedin", "tiktok", "threads",
+            "reddit", "youtube", "snapchat", "pinterest", "bluesky",
+        ])
+        XCTAssertEqual(SubmitSocialReadingsRequest.capability, "social-media")
+    }
+
+    func testSocialExclusionsRoundTrip() throws {
+        for excluded in [true, false] {
+            let request = SocialExclusionsRequest(assetIDs: [UUID()], excluded: excluded)
+            let data = try FrameStationCoding.encoder.encode(request)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(Set(json.keys), ["assetIDs", "excluded"])
+            XCTAssertEqual(try FrameStationCoding.decoder.decode(SocialExclusionsRequest.self, from: data), request)
+        }
+    }
+
     /// What a phone sends about a birthday photo's writing: an id and the
     /// numbers, and no field that could carry the writing itself.
     func testWrittenNumbersTravelAsNumbersOnly() throws {

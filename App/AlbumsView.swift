@@ -1617,9 +1617,9 @@ struct PinnedCards: View {
     /// A place picked from Places' list.
     let onPickPlace: (String) -> Void
 
-    /// Videos and screenshots, the kinds Photos pins.
+    /// The media types pinned to this page, in display order.
     private var kinds: [CollectionSummary] {
-        ["video", "screenshot"].compactMap { key in
+        ["video", "screenshot", "social"].compactMap { key in
             found.mediaTypes.first { $0.spaceID == nil && $0.key == key }
         }
     }

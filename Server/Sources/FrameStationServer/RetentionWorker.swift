@@ -112,13 +112,14 @@ actor RetentionWorker {
         }
 
         // After the purges, so what ran out its window in this pass is
-        // forgotten in this pass too. Both run even when the purges failed,
-        // since they only read what's already marked, and neither needs the
+        // forgotten in this pass too. All run even when the purges failed,
+        // since they only read what's already marked, and none needs the
         // analyzer: it may be stopped, crashing or not set up at all.
         let nas = await forgetting(.nasAnalysis, on: sql)
         let devices = await forgetting(.deviceObservations, on: sql)
-        if nas + devices > 0 {
-            app.logger.info("retention: removed \(devices) device observations and \(nas) NAS analyses of files no longer in their libraries")
+        let exclusions = await forgetting(.socialExclusions, on: sql)
+        if nas + devices + exclusions > 0 {
+            app.logger.info("retention: removed \(devices) device observations and \(nas) NAS analyses, plus \(exclusions) social exclusions of files no longer in their libraries")
         }
 
         do {
@@ -283,6 +284,8 @@ actor RetentionWorker {
         /// shared albums included, because covers there read the caller's own
         /// observations (`CollectionsController.observed(by:)`).
         case deviceObservations
+        /// A personal choice follows the same file through the same libraries.
+        case socialExclusions
         /// What the NAS's analyzer saw (`nas_analysis`, whose faces and scene
         /// labels go with it), and the names given to those faces. It stays
         /// while any library the person is in holds the file, shared
@@ -365,6 +368,9 @@ actor RetentionWorker {
         switch what {
         case .deviceObservations:
             table = "media_observations"
+            along = ""
+        case .socialExclusions:
+            table = "social_exclusions"
             along = ""
         case .nasAnalysis:
             // Its faces and scene labels go with the row, by cascade. The names
