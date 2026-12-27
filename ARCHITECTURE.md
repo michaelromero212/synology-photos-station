@@ -603,12 +603,16 @@ Albums". The app offers a family album only after the server has said it has
 them (`includesFamilyAlbums`), so an older server can't quietly make one
 private.
 
-**Edit** on the Albums page badges every album and shared library card, and
-tapping one opens its settings instead of its photos. An album's settings hold
-its name, who can see it, and Delete, for whoever may change them; anyone else
-is told who can. A library's are the same screen Shared Libraries opens: name
-and people for its owner, Leave for everyone else. Deleting a whole shared
-library isn't offered; it would take a family's photos from everyone at once.
+Choose **Edit** in an album's grid to rename it, change who can see it, or
+delete it. Anyone without permission sees who can make those changes.
+
+On December 26, 2026, at the owner's request, we removed **Manage Shared
+Libraries** from every device. The app no longer creates shared libraries.
+On iPhone, iPad, and Mac, open a shared library and choose **Edit** in its
+grid. The owner can rename the library and manage people and roles. Other
+members can leave. Apple TV no longer offers library management. No device
+offers deletion of a whole shared library because that would take the
+family's photos from everyone at once.
 
 Deleting an album deletes the collection, never the photos, and the app asks
 first, saying so. Covers must be a photo the album actually contains, or the

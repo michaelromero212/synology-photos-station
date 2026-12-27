@@ -3,14 +3,13 @@ import FrameStationKit
 import Observation
 import SwiftUI
 
+#if !os(tvOS)
 @Observable
 @MainActor
 final class SpacesModel {
-    var spaces: [SpaceDTO] = []
     var household: [UserDTO] = []
     var members: SpaceMembersResponse?
     var error: String?
-    var isBusy = false
 
     private let client: FrameStationClient
 
@@ -18,35 +17,33 @@ final class SpacesModel {
         self.client = client
     }
 
-    func loadHousehold() async {
-        do { household = try await client.household().users }
-        catch let failure { error = failure.localizedDescription }
-    }
-
-    func loadMembers(spaceID: UUID) async {
-        members = nil
-        do { members = try await client.members(spaceID: spaceID) }
-        catch let failure { error = failure.localizedDescription }
-    }
-
-    func create(name: String, memberIDs: [UUID]) async -> SpaceDTO? {
-        isBusy = true
-        defer { isBusy = false }
+    @discardableResult
+    private func perform(_ action: () async throws -> Void) async -> Bool {
+        error = nil
         do {
-            return try await client.createSpace(
-                CreateSpaceRequest(name: name, memberIDs: memberIDs)
-            )
-        } catch let failure {
-            error = failure.localizedDescription
-            return nil
+            try await action()
+            return true
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled {
+                self.error = error.localizedDescription
+            }
+            return false
         }
     }
 
+    func loadHousehold() async {
+        await perform { household = try await client.household().users }
+    }
+
+    func loadMembers(spaceID: UUID) async {
+        await perform { members = try await client.members(spaceID: spaceID) }
+    }
+
     func add(_ userID: UUID, to spaceID: UUID, as role: SpaceRole = .contributor) async {
-        do {
+        await perform {
             try await client.addMember(spaceID: spaceID, userID: userID, role: role)
-            await loadMembers(spaceID: spaceID)
-        } catch let failure { error = failure.localizedDescription }
+            members = try await client.members(spaceID: spaceID)
+        }
     }
 
     /// Changing a role and adding a member are the same call.
@@ -59,154 +56,41 @@ final class SpacesModel {
     }
 
     func remove(_ userID: UUID, from spaceID: UUID) async {
-        do {
+        await perform {
             try await client.removeMember(spaceID: spaceID, userID: userID)
-            await loadMembers(spaceID: spaceID)
-        } catch let failure { error = failure.localizedDescription }
+            members = try await client.members(spaceID: spaceID)
+        }
     }
 
     /// Removing yourself. The server allows it without owner rights — see its
     /// `removeMember` — and refuses it for the owner, who has to delete the
     /// space instead.
     func leave(_ spaceID: UUID, as userID: UUID) async -> Bool {
-        do {
+        await perform {
             try await client.removeMember(spaceID: spaceID, userID: userID)
-            return true
-        } catch let failure {
-            error = failure.localizedDescription
-            return false
         }
     }
 
     func rename(_ spaceID: UUID, to name: String) async -> Bool {
-        isBusy = true
-        defer { isBusy = false }
-        do {
+        await perform {
             _ = try await client.renameSpace(spaceID, to: name)
-            return true
-        } catch let failure {
-            error = failure.localizedDescription
-            return false
         }
     }
 }
 
-/// Space management: create a shared space, see who's in it, add and remove.
-struct SpacesView: View {
-    @Bindable var session: AppSession
-    /// Nil when this screen is pushed rather than presented.
-    ///
-    /// Three of the four places that show this were passing `{}` — an empty
-    /// closure — and all three push it, where there is already a back chevron
-    /// doing the job. So "Done" sat in the corner next to it doing nothing at
-    /// all, which is worse than no button: it reads as broken rather than as
-    /// absent. Only the sheet from the grid has somewhere for it to go.
-    var onDone: (() -> Void)?
-
-    @State private var model: SpacesModel?
-    @State private var showCreate = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Your Library") {
-                    ForEach(session.spaces.filter { $0.kind == .personal }) { space in
-                        Label(space.name, systemImage: "person.crop.square")
-                    }
-                }
-
-                Section("Shared") {
-                    let shared = session.spaces.filter { $0.kind == .shared }
-                    if shared.isEmpty {
-                        Text("No shared libraries yet.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(shared) { space in
-                        if let model {
-                            NavigationLink {
-                                SpaceMembersView(
-                                    space: space,
-                                    model: model,
-                                    session: session,
-                                    onMembershipChanged: {
-                                        Task { await session.refreshSpaces() }
-                                    },
-                                    underTabBar: onDone == nil
-                                )
-                            } label: {
-                                Label {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(space.name)
-                                        Text("\(space.memberCount) member\(space.memberCount == 1 ? "" : "s")")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: "person.2")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let error = model?.error {
-                    Section { Text(error).font(.caption).foregroundStyle(.red) }
-                }
-            }
-            .navigationTitle("Shared Libraries")
-            // Pushed from More the floating tab bar is over this; presented as
-            // a sheet from the grid there is no bar, and the room would be a
-            // gap at the bottom of a card. `onDone` already tells the two apart
-            // — it is the Done button the sheet needs and the push does not.
-            .floatingTabBarClearance(when: onDone == nil)
-            #if !os(tvOS)
-            .toolbar {
-                if let onDone {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", action: onDone)
-                    }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { showCreate = true } label: { Image(systemName: "plus") }
-                }
-            }
-            #endif
-            .sheet(isPresented: $showCreate) {
-                if let model {
-                    CreateSpaceView(model: model, currentUserID: session.user?.id) { created in
-                        showCreate = false
-                        Task { await session.refreshSpaces(selecting: created) }
-                    }
-                }
-            }
-            .task {
-                guard let client = session.client else { return }
-                let newModel = SpacesModel(client: client)
-                model = newModel
-                await newModel.loadHousehold()
-            }
-        }
-    }
-}
-
-/// One shared library's settings: its name and people for its owner, Leave for
-/// everyone else. Reached from Shared Libraries and from the Albums page's
-/// Edit mode, so the two can never disagree about what they allow.
+/// Opened from Edit in a shared library. Owners manage the name and people.
+/// Other members can leave.
 struct SpaceMembersView: View {
     let space: SpaceDTO
     let model: SpacesModel
     let session: AppSession
-    /// Leaving takes this screen's own space away, so the list behind it has to
-    /// be told before this pops.
+    let onDone: () -> Void
     let onMembershipChanged: () -> Void
-    /// Whether the floating tab bar is over this. Carried down rather than
-    /// worked out here: this is pushed inside whichever presentation
-    /// `SpacesView` is itself in, and only that screen knows which.
-    let underTabBar: Bool
 
     @Environment(\.dismiss) private var dismiss
     /// The name as it stands, which is not `space.name`.
     ///
-    /// `space` is a value copied when the row was tapped and it never changes
+    /// `space` is a value copied when Edit was tapped and it never changes
     /// again, so renaming left the title showing the old name until you backed
     /// out — and, worse, `commitRename` compared the draft against it, so
     /// renaming A to B and back to A decided nothing had changed and silently
@@ -214,6 +98,7 @@ struct SpaceMembersView: View {
     /// current name, which is what this tracks.
     @State private var currentName = ""
     @State private var draftName = ""
+    @State private var savingName = false
     @State private var confirmingRemoval: SpaceMemberDTO?
     @State private var confirmingLeave = false
     /// Someone about to be added, while that's confirmed.
@@ -228,24 +113,27 @@ struct SpaceMembersView: View {
 
     var body: some View {
         List {
+            if let error = model.error {
+                Section { Text(error).font(.caption).foregroundStyle(.red) }
+            }
             if let members = model.members {
                 if members.callerIsOwner { nameSection }
                 membersSection(members)
                 if members.callerIsOwner { addSection(members) }
                 if !members.callerIsOwner { leaveSection }
-            } else {
+            } else if model.error == nil {
                 ProgressView()
             }
         }
         .navigationTitle(currentName)
-        // A name typed and not submitted is kept as this goes: from a
-        // library's Edit, Done only closed the sheet, and from More › Shared
-        // Libraries, so did going back. Only Return ever saved it, so a new
-        // name for Family Shared was dropped without a word.
-        .onDisappear {
-            if model.members?.callerIsOwner == true { commitRename() }
+        // Keep Edit open until a pending rename succeeds so its error is visible.
+        .interactiveDismissDisabled(savingName || draftName != currentName)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { commitRename(closeOnSuccess: true) }
+                    .disabled(savingName)
+            }
         }
-        .floatingTabBarClearance(when: underTabBar)
         .task {
             currentName = space.name
             draftName = space.name
@@ -256,9 +144,7 @@ struct SpaceMembersView: View {
                 currentName = fresh
                 draftName = fresh
             }
-            // Who could be added. Only More › Shared Libraries ever asked, so
-            // from a library's own Edit the list was empty and the section that
-            // adds people never showed.
+            // Add People needs the whole household, including nonmembers.
             if model.members?.callerIsOwner == true, model.household.isEmpty {
                 loadingHousehold = true
                 await model.loadHousehold()
@@ -319,11 +205,7 @@ struct SpaceMembersView: View {
                 guard let me = currentUserID else { return }
                 Task {
                     if await model.leave(space.id, as: me) {
-                        // Pop first, refresh second. The refresh takes this
-                        // space out of the list this screen was pushed from, and
-                        // pulling a navigation destination's own row out from
-                        // under it while it is still on screen is how SwiftUI is
-                        // made to do something strange.
+                        // Dismiss before the refresh removes this library from Albums.
                         dismiss()
                         onMembershipChanged()
                     }
@@ -340,20 +222,13 @@ struct SpaceMembersView: View {
 
     // MARK: - Sections
 
-    /// Renaming was reachable from the server and the SDK and from nowhere a
-    /// person could touch, so a space was stuck with whatever it was called at
-    /// creation — and the field is pre-filled "Family Shared", which makes a
-    /// typo permanent.
     @ViewBuilder
     private var nameSection: some View {
         Section("Name") {
-            #if os(tvOS)
-            Text(draftName)
-            #else
             TextField("Name", text: $draftName)
+                .disabled(savingName)
                 .submitLabel(.done)
                 .onSubmit { commitRename() }
-            #endif
         }
     }
 
@@ -463,17 +338,22 @@ struct SpaceMembersView: View {
         return base + " The \(count) item\(count == 1 ? "" : "s") they added stay here."
     }
 
-    private func commitRename() {
+    private func commitRename(closeOnSuccess: Bool = false) {
+        guard !savingName else { return }
         let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != currentName else {
+        guard model.members?.callerIsOwner == true, !trimmed.isEmpty, trimmed != currentName else {
             draftName = currentName
+            if closeOnSuccess { onDone() }
             return
         }
+        savingName = true
         Task {
+            defer { savingName = false }
             if await model.rename(space.id, to: trimmed) {
                 currentName = trimmed
                 draftName = trimmed
                 onMembershipChanged()
+                if closeOnSuccess { onDone() }
             } else {
                 // Put the field back rather than leaving a name on screen that
                 // the server rejected.
@@ -482,6 +362,7 @@ struct SpaceMembersView: View {
         }
     }
 }
+#endif
 
 /// One person in the roster.
 ///
@@ -552,71 +433,5 @@ struct MemberRow: View {
                 .foregroundStyle(Color.secondary)
         }
         .accessibilityLabel("Manage \(member.user.displayName)")
-    }
-}
-
-private struct CreateSpaceView: View {
-    let model: SpacesModel
-    /// Excluded from the picker — the creator is always the owner, so offering
-    /// to invite yourself is nonsense even though the server ignores it.
-    let currentUserID: UUID?
-    let onCreated: (SpaceDTO) -> Void
-
-    @State private var name = "Family Shared"
-    @State private var picked: Set<UUID> = []
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Name") {
-                    #if os(tvOS)
-                    Text(name)
-                    #else
-                    TextField("Family Shared", text: $name)
-                    #endif
-                }
-                Section("Invite from household") {
-                    let others = model.household.filter { $0.id != currentUserID }
-                    if others.isEmpty {
-                        Text("No one else has an account yet.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(others) { user in
-                        Button {
-                            if picked.contains(user.id) { picked.remove(user.id) }
-                            else { picked.insert(user.id) }
-                        } label: {
-                            HStack {
-                                Text(user.displayName)
-                                Spacer()
-                                if picked.contains(user.id) {
-                                    Image(systemName: "checkmark").foregroundStyle(.tint)
-                                }
-                            }
-                        }
-                        #if !os(tvOS)
-                        .foregroundStyle(.primary)
-                        #endif
-                    }
-                }
-            }
-            .navigationTitle("New Shared Library")
-            #if !os(tvOS)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        Task {
-                            if let created = await model.create(
-                                name: name, memberIDs: Array(picked)
-                            ) {
-                                onCreated(created)
-                            }
-                        }
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || model.isBusy)
-                }
-            }
-            #endif
-        }
     }
 }

@@ -481,10 +481,6 @@ extension FrameStationClient {
         try await get("v1/household")
     }
 
-    public func createSpace(_ body: CreateSpaceRequest) async throws -> SpaceDTO {
-        try await post("v1/spaces", body: body)
-    }
-
     public func renameSpace(_ spaceID: UUID, to name: String) async throws -> SpaceDTO {
         try await patch("v1/spaces/\(spaceID)", body: RenameSpaceRequest(name: name))
     }

@@ -642,8 +642,8 @@ struct MoreView: View {
             }
             .padding(.vertical, 6)
         }
+        #if os(iOS)
         Section("Library") {
-            #if os(iOS)
             Button {
                 showBackup = true
             } label: {
@@ -655,16 +655,8 @@ struct MoreView: View {
             } label: {
                 Label("Curated Albums", systemImage: "sparkles.rectangle.stack")
             }
-            #endif
-            NavigationLink {
-                // Pushed, so it needs the bar's room; the same screen opened as
-                // a sheet from the grid does not — hence the flag rather than a
-                // modifier on the screen itself.
-                SpacesView(session: session)
-            } label: {
-                Label("Manage Shared Libraries", systemImage: "person.2.badge.gearshape")
-            }
         }
+        #endif
 
         Section {
             AutoPlayToggle()

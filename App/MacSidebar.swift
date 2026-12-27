@@ -198,8 +198,6 @@ struct MacRootView: View {
             Section("Utilities") {
                 Label("Recently Deleted", systemImage: "trash")
                     .tag(MacDestination.recentlyDeleted)
-                Label("Manage Shared Libraries", systemImage: "person.2.badge.gearshape")
-                    .tag(MacDestination.spaces)
             }
         }
         .listStyle(.sidebar)
@@ -349,9 +347,6 @@ struct MacRootView: View {
             } else {
                 ProgressView()
             }
-
-        case .spaces:
-            SpacesView(session: session)
         }
     }
 
@@ -444,7 +439,6 @@ enum MacDestination: Hashable {
     case album(UUID)
     case mediaType(String)
     case recentlyDeleted
-    case spaces
 }
 
 /// A search field for a screen pushed inside the detail pane, searching the

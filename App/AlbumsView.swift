@@ -2695,10 +2695,8 @@ struct AlbumSettingsSheet: View {
     }
 }
 
-/// A shared library's settings, from the Edit button in its own grid: the same
-/// screen Shared Libraries opens, so renaming it (and its folder in everyone's
-/// File Station), its people, and leaving it work one way wherever they're
-/// reached.
+#if !os(tvOS)
+/// Settings opened from Edit in a shared library's grid.
 struct LibrarySettingsSheet: View {
     @Bindable var session: AppSession
     let space: SpaceDTO
@@ -2708,21 +2706,18 @@ struct LibrarySettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let model {
-                    SpaceMembersView(
-                        space: space, model: model, session: session,
-                        onMembershipChanged: { Task { await session.refreshSpaces() } },
-                        underTabBar: false
-                    )
-                } else {
-                    ProgressView()
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDone)
-                }
+            if let model {
+                SpaceMembersView(
+                    space: space, model: model, session: session, onDone: onDone,
+                    onMembershipChanged: { Task { await session.refreshSpaces() } }
+                )
+            } else {
+                ProgressView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done", action: onDone)
+                        }
+                    }
             }
         }
         .macSheetSize()
@@ -2733,6 +2728,7 @@ struct LibrarySettingsSheet: View {
         }
     }
 }
+#endif
 
 extension View {
     /// The size of a list sheet on a Mac: a library's or an album's Edit, and

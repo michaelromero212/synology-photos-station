@@ -221,7 +221,6 @@ struct TimelineView: View {
     private var columns: Int { (store?.zoom ?? .day).columns }
     @State private var activity: ActivityStore?
     @State private var showActivity = false
-    @State private var showSpaces = false
     #if os(macOS)
     /// Files on their way up from this Mac. No automatic backup and no Focused
     /// Backup here — a Mac is not suspended out from under a transfer, and it
@@ -490,9 +489,6 @@ struct TimelineView: View {
         // bar is carrying the count and the way out.
         .toolbar(tabBarVisibility, for: .tabBar)
         #endif
-        .sheet(isPresented: $showSpaces) {
-            SpacesView(session: session) { showSpaces = false }
-        }
         // Outside the iOS block: correcting a date is one of the few edits
         // macOS can do too, and it is the same sheet either way. Not tvOS —
         // nobody is fixing a timestamp with a remote.

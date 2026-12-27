@@ -569,15 +569,12 @@ final class AppSession {
         }
     }
 
-    /// Re-reads /me so a newly created space appears in the switcher.
-    func refreshSpaces(selecting space: SpaceDTO? = nil) async {
+    /// Refresh library names and membership from /me.
+    func refreshSpaces() async {
         guard let client else { return }
         do {
             let me = try await client.me()
             spaces = me.spaces
-            if let space, let match = me.spaces.first(where: { $0.id == space.id }) {
-                selectedSpace = match
-            }
         } catch {
             // Leave the existing list alone — a transient failure shouldn't
             // empty the switcher.
