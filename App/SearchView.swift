@@ -743,6 +743,9 @@ struct AllPlacesView: View {
 
     private var list: some View {
         List {
+            #if os(tvOS)
+            TVScreenTitle().listRowBackground(Color.clear)
+            #endif
             ForEach(sections, id: \.letter) { section in
                 Section {
                     ForEach(section.places) { place in

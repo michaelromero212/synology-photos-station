@@ -161,7 +161,7 @@ struct AlbumDetailView: View {
             }
             #else
             ScrollView {
-                section(width: proxy.size.width)
+                section(width: proxy.size.width).underScreenTitle()
             }
             .refreshable { await load() }
             #endif

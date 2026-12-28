@@ -462,6 +462,7 @@ struct PeopleListView: View {
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+                .underScreenTitle()
             }
         }
         .screenTitle(title)

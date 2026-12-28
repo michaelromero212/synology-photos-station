@@ -28,6 +28,9 @@ struct CacheManagementView: View {
 
     var body: some View {
         List {
+            #if os(tvOS)
+            TVScreenTitle().listRowBackground(Color.clear)
+            #endif
             Section("Usage") {
                 HStack {
                     Text("Used Cache Size")

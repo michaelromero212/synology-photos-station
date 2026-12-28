@@ -1169,6 +1169,7 @@ struct CollectionListView: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
+                .underScreenTitle()
             }
         }
         .screenTitle(title)
@@ -1410,7 +1411,7 @@ struct CollectionDetailView: View {
             }
             #else
             ScrollView {
-                stack(width: proxy.size.width)
+                stack(width: proxy.size.width).underScreenTitle()
             }
             #endif
         }
@@ -1971,7 +1972,7 @@ struct RecentlyDeletedView: View {
             }
             #else
             ScrollView {
-                stack(width: proxy.size.width)
+                stack(width: proxy.size.width).underScreenTitle()
             }
             #endif
         }
@@ -2660,6 +2661,7 @@ struct MediaTypesView: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
+                .underScreenTitle()
             }
         }
         .screenTitle("Media Types")

@@ -1205,7 +1205,7 @@ ThumbHash decoding. XcodeGen project layout, same as ReelStation.
 | iOS | Full — backup, browse, upload, share, free up space |
 | iPadOS | Full, sidebar layout |
 | macOS | **View-only.** Same sidebar layout as iPadOS. No Photos backup. |
-| tvOS | View-only, 10-foot layout. The library runs newest first, left and right turn the photos, and signing in is laid out like ReelStation's (`TVSignInView`). Focus is drawn by `contentButton` in `TVFocus`. No slideshow yet. |
+| tvOS | View-only, 10-foot layout. The library runs in the same order as on the phone, oldest at the top and open on the newest, and photos and page titles scroll off the top of the screen (`tvGrid`, `underScreenTitle`). Left and right turn the photos, and signing in is laid out like ReelStation's (`TVSignInView`). Focus is drawn by `contentButton` in `TVFocus`. No slideshow yet. |
 
 ### Grid performance
 
@@ -2029,7 +2029,7 @@ Adopted from Synology, with the gaps filled:
 | Sort order | Ascending/descending by date taken |
 | Show dates and locations | Overlay toggle for full-screen browsing |
 | Playback quality ✅ | Auto / Quality first / Speed first, Synology's words. Auto plays the original at home and the stream ladder away; Speed first holds the ladder to 720p |
-| **Auto Play Next Video** ✅ | When a clip ends, continue to the next video from the same day. Replaced a "Play All Videos" slideshow mode — watching a day's clips isn't a mode you pick up front, it's what you want after tapping the first one |
+| **Auto Play Next Video** ✅ | When a clip ends, continue to the next video, into the next day too, so a trip plays through (`daysThroughNextVideo`; since 12-28, before that it stopped at the end of the day). Replaced a "Play All Videos" slideshow mode — watching a day's clips isn't a mode you pick up front, it's what you want after tapping the first one |
 | Cache management ✅ | Size readout, cap (250 MB / 500 MB / 1 GB / 2 GB, default 500), clear. Backs the bounded LRU disk cache. No "unlimited" option: that is the bug it exists to close, not a preference |
 | Deletion settings | See below — **two axes, not one** |
 

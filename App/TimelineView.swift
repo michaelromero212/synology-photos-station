@@ -220,6 +220,12 @@ struct TimelineView: View {
     /// Follows the zoom — see TimelineZoom.columns.
     private var columns: Int { (store?.zoom ?? .day).columns }
     @State private var activity: ActivityStore?
+    #if os(tvOS)
+    /// The remote is on the newest photo: where a shared library or album
+    /// starts, which has no tab bar for it to be on first.
+    @FocusState private var tvOnNewest: Bool
+    @State private var tvHasStarted = false
+    #endif
     @State private var showActivity = false
     #if os(macOS)
     /// Files on their way up from this Mac. No automatic backup and no Focused
@@ -930,7 +936,7 @@ struct TimelineView: View {
             // Zoom In / Zoom Out are in the toolbar's View Options menu
             // (`zoomMenu`), where Photos keeps them.
             #else
-            grid(store)
+            tvGrid(store)
             #endif
         }
     }
@@ -1070,6 +1076,7 @@ struct TimelineView: View {
                 // time rather than handed over here: this is built with every
                 // tile, and the list is every photo loaded.
                 .paging(tvPagedItems) { item in loadDays(around: item) }
+                .continuing(daysThroughNextVideo(after:))
         } label: {
             PhotoCell(item: item, loader: session.loader, size: size)
         }
@@ -1095,6 +1102,7 @@ struct TimelineView: View {
             session: session,
             uploads: macUploads,
             libraryOf: { library(of: $0) },
+            followingDays: { await daysThroughNextVideo(after: $0) },
             onReturn: { macReturn(to: $0) }
         )
     }
@@ -1821,6 +1829,7 @@ struct TimelineView: View {
         case .placeholder:
             Rectangle().fill(.quaternary)
                 .frame(width: size.width, height: size.height)
+                .remoteStop()
         #if os(iOS)
         case .pending(let localIdentifier, let state):
             PendingTile(localIdentifier: localIdentifier, state: state, size: size)
@@ -1869,6 +1878,7 @@ struct TimelineView: View {
         // Each photo in its own library as the viewer pages through, which in
         // All Photos isn't always this grid's.
         .spaces(library(of:))
+        .continuing(daysThroughNextVideo(after:))
         .staged(on: viewerStage)
     }
 
@@ -2072,7 +2082,7 @@ struct TimelineView: View {
         Task {
             await store.setZoom(newZoom)
             #if os(tvOS)
-            // The button is above the newest day, and so is the remote. A jump
+            // The button is under the newest day, and so is the remote. A jump
             // would take the screen away from both.
             return
             #else
@@ -2282,16 +2292,40 @@ struct TimelineView: View {
     }
     #endif
 
+    /// A clip's day and the ones after it, through the next with a video,
+    /// loading any the grid hasn't. Every day between is there, so the viewer
+    /// never skips one. Empty when there's no video in the next two weeks of
+    /// days with photos, or a day couldn't be fetched.
+    private func daysThroughNextVideo(after item: TimelineItem) async -> [TimelineItem] {
+        guard let store else { return [] }
+        let days = store.buckets.map(\.key)
+        guard let start = days.firstIndex(where: { key in
+            store.items[key]?.contains { $0.id == item.id } == true
+        }) else { return [] }
+        var run = store.items[days[start]] ?? []
+        if let position = run.firstIndex(where: { $0.id == item.id }),
+           run[(position + 1)...].contains(where: { $0.mediaType == .video }) {
+            return run
+        }
+        for day in days[(start + 1)...].prefix(14) {
+            // More than one try, since a day the grid is already fetching
+            // returns at once with nothing.
+            for _ in 0..<20 where store.items[day] == nil {
+                await store.loadBucket(day)
+                guard !Task.isCancelled else { return [] }
+                if store.items[day] == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            }
+            guard let items = store.items[day] else { return [] }
+            run += items
+            if items.contains(where: { $0.mediaType == .video }) { return run }
+        }
+        return []
+    }
+
     /// The sections to draw. Only iOS has a local backup queue to merge in.
     private func sections(_ store: TimelineStore) -> [TimelineBucket] {
         #if os(iOS)
         return Self.mergedBuckets(store, queued: queuedByDay)
-        #elseif os(tvOS)
-        // Newest first, on a television alone. Its tab bar lives above the
-        // first row, and Back goes there by scrolling the grid all the way up:
-        // with the oldest day first, that was the far end of the library, and
-        // the way back to this week was thousands of photos down.
-        return store.buckets.reversed()
         #else
         return store.buckets
         #endif
@@ -2302,6 +2336,24 @@ struct TimelineView: View {
     private func tvPagedItems() -> [TimelineItem] {
         guard let store else { return [] }
         return sections(store).flatMap { store.items[$0.key] ?? [] }
+    }
+
+    /// Fetches the days a remote could reach next, before it gets there.
+    ///
+    /// The remote can only stop on a photo, and it goes up the library as fast
+    /// as somebody swipes. Among days still on their way it had nothing to hold
+    /// and was put back at the end of the grid. A day that has arrived is also
+    /// the right height already, so the photos below it stay where they are.
+    /// Nearest first, and those already here cost nothing.
+    private func loadDaysAhead(of key: String, in store: TimelineStore) async {
+        let days = store.buckets.map(\.key)
+        guard let index = days.firstIndex(of: key) else { return }
+        for distance in 1...8 {
+            for near in [index - distance, index + distance] where days.indices.contains(near) {
+                guard !Task.isCancelled else { return }
+                await store.loadBucket(days[near])
+            }
+        }
     }
 
     /// Fetches the days either side of the photo the viewer is on.
@@ -2316,12 +2368,17 @@ struct TimelineView: View {
         }
     }
 
-    /// How many photos, and the grid's two buttons, above the newest day.
+    /// How many photos, and the grid's two buttons, under the newest day,
+    /// where the grid opens: one press down from the last photo.
     ///
     /// They were a pill floating over the bottom of the photos and a bell in
     /// the corner, and the remote had to cross the whole grid to reach the one.
-    private func tvTopRow(_ store: TimelineStore) -> some View {
-        HStack(spacing: 24) {
+    /// A shared library or album says its name here too, since the top of the
+    /// page is its oldest day.
+    private func tvEndRow(_ store: TimelineStore) -> some View {
+        HStack(alignment: .center, spacing: 24) {
+            // The row has its own margin already.
+            TVScreenTitle().padding(.leading, -14)
             Text("\(store.total.formatted(.number)) \(store.total == 1 ? "Item" : "Items")")
                 .font(.headline)
                 .monospacedDigit()
@@ -2760,6 +2817,138 @@ struct TimelineView: View {
     }
     #endif
 
+    #if os(tvOS)
+    /// The library on a television: the phone's order, oldest at the top and
+    /// open on the newest, so a trip runs forward from day to day.
+    ///
+    /// Drawn upside down, with everything in it turned the right way up again,
+    /// so the end it opens on is the end the stack is laid out from. Laid out
+    /// from the oldest day and scrolled to the newest, the stack had only
+    /// guessed at everything above. Swiping up through that right after
+    /// opening left the remote on a row that was never built, with nothing
+    /// lit and nowhere to go. This way older days are only ever added past
+    /// the far end, and nothing on screen moves as they arrive.
+    private func tvGrid(_ store: TimelineStore) -> some View {
+        GeometryReader { proxy in
+            ScrollViewReader { scroller in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    tvEndRow(store).upsideDown().id(Self.tvEnd)
+                    ForEach(store.buckets.reversed()) { bucket in
+                        let items = store.items[bucket.key] ?? []
+                        let all = entries(for: bucket, items: items)
+                        ForEach(tvRows(of: bucket, entries: all, width: proxy.size.width, zoom: store.zoom)) { row in
+                            tvRow(
+                                row, entries: all, dayItems: items,
+                                isNewest: row.isLast && bucket.key == store.buckets.last?.key
+                            )
+                                .upsideDown()
+                                .task {
+                                    await store.loadBucket(bucket.key)
+                                    if isPushed, !tvHasStarted, bucket.key == store.buckets.last?.key {
+                                        tvHasStarted = true
+                                        // Asked again until its photo is there to
+                                        // take it: the first ask can come before.
+                                        // Never after, or it would pull the
+                                        // remote back from where it went next.
+                                        Task {
+                                            for _ in 0..<10 {
+                                                tvOnNewest = true
+                                                try? await Task.sleep(for: .milliseconds(50))
+                                                if tvOnNewest { break }
+                                            }
+                                        }
+                                    }
+                                    if row.isLast { await prefetchThumbnails(for: bucket.key, in: store) }
+                                    await loadDaysAhead(of: bucket.key, in: store)
+                                }
+                        }
+                        header(bucket).upsideDown()
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            // To the edges of the screen whether the tab bar is there or not.
+            // Its coming and going changes the safe area, which moved every
+            // photo as the remote set off. These are what keep the first and
+            // last rows clear of the bar and the edge of the picture.
+            .contentMargins(.top, 60, for: .scrollContent)
+            .contentMargins(.bottom, isPushed ? 60 : 150, for: .scrollContent)
+            .ignoresSafeArea(edges: .vertical)
+            .upsideDown()
+            // Back goes to where the page opens, as it does all over a
+            // television, and here that's the newest. The top, since this is
+            // upside down.
+            .tabBarStaysInReach { scroller.scrollTo(Self.tvEnd, anchor: .top) }
+            }
+        }
+    }
+
+    private static let tvEnd = "end"
+
+    /// One row of a day's photos, from its newest up.
+    private struct TVRow: Identifiable {
+        /// Its day, and where it starts among the day's photos. The stack
+        /// takes every day's rows as one list, so a number alone was the same
+        /// row over again and only the first was drawn.
+        let id: String
+        let range: Range<Int>
+        let height: CGFloat
+        /// The place it opens, for a day spent in more than one.
+        let area: String?
+        let isLast: Bool
+    }
+
+    /// A day's rows, last first: the order the upside-down stack takes them.
+    private func tvRows(
+        of bucket: TimelineBucket, entries: [GridEntry], width: CGFloat, zoom: TimelineZoom
+    ) -> [TVRow] {
+        return Self.areaRuns(for: bucket, entries: entries).flatMap { run in
+            JustifiedLayout.rows(
+                aspectRatios: entries[run.start..<(run.start + run.count)].map(\.aspectRatio),
+                width: Double(width),
+                targetHeight: Double(PhotoGridMetrics.targetRowHeight(for: zoom)),
+                spacing: Double(spacing)
+            ).map { row in
+                let range = (run.start + row.range.lowerBound)..<(run.start + row.range.upperBound)
+                return TVRow(
+                    id: "\(bucket.key)#\(range.lowerBound)", range: range, height: CGFloat(row.height),
+                    area: run.start > 0 && row.range.lowerBound == 0 ? run.name : nil,
+                    isLast: range.upperBound == entries.count
+                )
+            }
+        }
+        .reversed()
+    }
+
+    private func tvRow(
+        _ row: TVRow, entries: [GridEntry], dayItems: [TimelineItem], isNewest: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let area = row.area { areaHeader(area) }
+            HStack(spacing: spacing) {
+                ForEach(entries[row.range]) { entry in
+                    cell(
+                        entry,
+                        size: CGSize(
+                            width: JustifiedLayout.width(forRatio: entry.aspectRatio, height: row.height),
+                            height: row.height
+                        ),
+                        dayItems: dayItems, badges: familyBadges
+                    )
+                    .modifier(HoldsNewest(
+                        focus: $tvOnNewest, isNewest: isNewest && entry.id == entries.last?.id
+                    ))
+                }
+            }
+            // A row is somewhere for the remote to go from anywhere above or
+            // below it. See `PhotoGridSection`.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .focusSection()
+            .padding(.bottom, row.isLast ? 0 : spacing)
+        }
+    }
+    #else
     private func grid(_ store: TimelineStore) -> some View {
         GeometryReader { proxy in
             ScrollViewReader { scroller in
@@ -2790,13 +2979,9 @@ struct TimelineView: View {
                     // and opens on the newest, so you meet this only by scrolling
                     // all the way back. `store.total` is the manifest's own
                     // count, known before any bucket loads.
-                    #if os(tvOS)
-                    tvTopRow(store)
-                    #else
                     if store.total > 0 {
                         gridFooter(store.total)
                     }
-                    #endif
 
                     ForEach(sections(store)) { bucket in
                         Section {
@@ -2884,11 +3069,7 @@ struct TimelineView: View {
             // the last day's real heights land. Proven in an isolated repro
             // before it went in: it holds through placeholder→real resizing and
             // clamps at both ends without the overscroll void.
-            //
-            // A television has its newest at the top. See `sections`.
-            #if !os(tvOS)
             .defaultScrollAnchor(.bottom)
-            #endif
             // The grid has its own scrubber (`FastScroller` below), so the
             // system indicator is the second bar that showed on the right while
             // scrolling. Hidden here, leaving only the scrubber — the way Photos
@@ -2955,9 +3136,11 @@ struct TimelineView: View {
             // consumes the inset rather than converting it, so the pinned date
             // came up level with the clock.
             //
-            // macOS and tvOS keep the trim. Neither has the fade, and neither
-            // wants photos over its window chrome.
-            #if !os(iOS)
+            // macOS keeps the trim: it has no fade, and wants no photos over
+            // its window's toolbar. A television has nothing up there once its
+            // tab bar has gone, and trimming the photos a safe area short of
+            // the screen's edge cut them off in mid-air.
+            #if os(macOS)
             // The top edge only. `.clipped()` did all four, and the bottom one
             // was the price: see `TopEdgeClip`.
             .clipShape(TopEdgeClip())
@@ -3094,6 +3277,7 @@ struct TimelineView: View {
             }
         }
     }
+    #endif
 
 
     #if os(iOS)
@@ -3549,7 +3733,7 @@ struct TimelineView: View {
     #endif
 
     /// Not on a television, which has its two buttons over the grid: see
-    /// `tvTopRow`.
+    /// `tvEndRow`.
     #if !os(tvOS)
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
@@ -3787,7 +3971,23 @@ struct TimelineView: View {
     private static let dayDisplay = keyDisplay("MMM d")
 }
 
-#if !os(iOS)
+#if os(tvOS)
+/// Marks the one photo `tvOnNewest` is about.
+private struct HoldsNewest: ViewModifier {
+    let focus: FocusState<Bool>.Binding
+    let isNewest: Bool
+
+    func body(content: Content) -> some View {
+        if isNewest {
+            content.focused(focus)
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+#if os(macOS)
 /// Trims the grid at the top edge and lets it run off the bottom.
 ///
 /// The grid used to be `.clipped()`, which trims all four. The top edge is the
@@ -3803,8 +4003,9 @@ struct TimelineView: View {
 ///
 /// iPhone and iPad no longer use this. There the row above the frame is wanted
 /// — it is the library reaching the top of the display — and `TopEdgeFade`
-/// covers that strip rather than a clip removing it. The Mac and the TV have no
-/// such fade, and neither wants photographs over its own window chrome.
+/// covers that strip rather than a clip removing it. Nor does a television,
+/// where photographs run off the top of the screen. The Mac has no such fade,
+/// and doesn't want them over its window's toolbar.
 private struct TopEdgeClip: Shape {
     func path(in rect: CGRect) -> Path {
         Path(CGRect(
@@ -4096,6 +4297,8 @@ private struct MacTimelineChrome: ViewModifier {
     let uploads: MacUploads
     /// The library each photo is in. See `TimelineView.library(of:)`.
     let libraryOf: (TimelineItem) -> SpaceDTO
+    /// See `TimelineView.daysThroughNextVideo`.
+    let followingDays: (TimelineItem) async -> [TimelineItem]
     /// The viewer closed on this photo. See `TimelineView.macReturn`.
     let onReturn: (TimelineItem) -> Void
     /// The photo the open viewer is showing.
@@ -4112,6 +4315,7 @@ private struct MacTimelineChrome: ViewModifier {
                 )
                 // Each photo in its own library as the viewer pages through.
                 .spaces(libraryOf)
+                .continuing(followingDays)
             }
             .onChange(of: openItem) { old, new in
                 if let new {

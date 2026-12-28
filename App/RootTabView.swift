@@ -664,8 +664,8 @@ struct MoreView: View {
             // picker. As the section's footer it came last, below the quality
             // line, and read as though it described that.
             Text(
-                "When a video ends, continue to the next video from the "
-                + "same day. Turn this off to play only the video you opened."
+                "When a video ends, continue to the next one, even on "
+                + "another day. Turn this off to play only the video you opened."
             )
             .font(.caption)
             .foregroundStyle(.secondary)

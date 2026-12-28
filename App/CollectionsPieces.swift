@@ -808,6 +808,7 @@ struct CollectionsSectionScreen<Cards: View>: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
+                .underScreenTitle()
             }
         }
         .screenTitle(title)

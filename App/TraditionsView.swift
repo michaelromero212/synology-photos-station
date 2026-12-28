@@ -37,6 +37,7 @@ struct TraditionListView: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
+                .underScreenTitle()
             }
         }
         .screenTitle("Over the Years")
@@ -142,6 +143,7 @@ struct TraditionView: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
+                .underScreenTitle()
             }
         }
     }

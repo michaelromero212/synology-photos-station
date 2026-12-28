@@ -39,9 +39,12 @@ extension View {
     ///
     /// A television draws a navigation title over the top of the screen and
     /// leaves it there while the page scrolls underneath, so it lands on top of
-    /// photos and names. There it takes a line of its own above the page
-    /// instead; nil says this is a tab, which the tab bar already names, and
-    /// an empty one that the page names itself.
+    /// photos and names. There the page draws the title itself, as the first
+    /// thing in what scrolls (see `underScreenTitle`), so it goes away with the
+    /// page and photos run off the top of the screen, as in Apple's own apps.
+    /// Given a band of its own above the page, it cut them off in mid-air. Nil
+    /// says this is a tab, which the tab bar already names, and an empty title
+    /// that the page names itself.
     ///
     /// A titled screen there is a pushed one, and hides the tab bar. Left up,
     /// the bar took the remote while the page was still loading and had nothing
@@ -49,20 +52,25 @@ extension View {
     @ViewBuilder
     func screenTitle(_ title: String, onTV tvTitle: String?) -> some View {
         #if os(tvOS)
-        VStack(alignment: .leading, spacing: 12) {
-            if let tvTitle, !tvTitle.isEmpty {
-                Text(tvTitle)
-                    .font(.title2.weight(.bold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            self.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .toolbar(.hidden, for: .navigationBar)
-        .modifier(CoversTabBar(covers: tvTitle != nil))
+        environment(\.tvScreenTitle, tvTitle ?? "")
+            .toolbar(.hidden, for: .navigationBar)
+            .modifier(CoversTabBar(covers: tvTitle != nil))
         #else
         navigationTitle(title)
+        #endif
+    }
+
+    /// What scrolls on a titled screen: on a television, the title and then
+    /// this. Goes on what's directly inside the `ScrollView`.
+    @ViewBuilder
+    func underScreenTitle() -> some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 12) {
+            TVScreenTitle()
+            self
+        }
+        #else
+        self
         #endif
     }
 
@@ -115,6 +123,34 @@ extension View {
 }
 
 #if os(tvOS)
+private struct TVScreenTitleKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    /// Set by `screenTitle`, for the page to draw where it scrolls.
+    fileprivate var tvScreenTitle: String {
+        get { self[TVScreenTitleKey.self] }
+        set { self[TVScreenTitleKey.self] = newValue }
+    }
+}
+
+/// The screen's title, as the first line of its page. Nothing where the screen
+/// has none.
+struct TVScreenTitle: View {
+    @Environment(\.tvScreenTitle) private var title
+
+    var body: some View {
+        if !title.isEmpty {
+            Text(title)
+                .font(.title2.weight(.bold))
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+}
+
 private struct CoversTabBar: ViewModifier {
     let covers: Bool
 
@@ -208,6 +244,109 @@ private struct TVFocusStyle: ButtonStyle {
                     }
                     .environment(\.colorScheme, isFocused ? .light : scheme)
             }
+        }
+    }
+}
+#endif
+
+#if os(tvOS)
+import UIKit
+
+extension View {
+    /// Keeps the tab bar within reach of a grid that opens at its far end.
+    ///
+    /// A television ties its tab bar to the page's scroll view: the bar sits
+    /// above the first row, and Back reaches it by scrolling all the way up.
+    /// The library's first row is its oldest day, so the bar was off the
+    /// screen from the start, holding a remote that then did nothing, and Back
+    /// would have left this week for the far end of the library.
+    ///
+    /// Here the bar follows a scroll view of its own, with nothing in it: away
+    /// while the remote is on the page, and back over the photos on Back, when
+    /// `onBack` takes the grid to where it opened.
+    func tabBarStaysInReach(onBack: @escaping () -> Void) -> some View {
+        background { TabBarReach(onBack: onBack).accessibilityHidden(true) }
+    }
+
+    /// Turned over, top to bottom. See `TimelineView.tvGrid`.
+    func upsideDown() -> some View {
+        scaleEffect(x: 1, y: -1)
+    }
+}
+
+private struct TabBarReach: UIViewControllerRepresentable {
+    let onBack: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.onBack = onBack
+        controller.claim()
+    }
+
+    final class Controller: UIViewController {
+        /// What the tab bar follows. At the top the bar shows; scrolled, it's
+        /// away. The system scrolls it back up itself on Back.
+        private let stand = UIScrollView()
+        private var isOnPage = false
+        var onBack: () -> Void = {}
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isUserInteractionEnabled = false
+            stand.contentInsetAdjustmentBehavior = .never
+            stand.isHidden = true
+            view.addSubview(stand)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(focusMoved),
+                name: UIFocusSystem.didUpdateNotification, object: nil
+            )
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            stand.frame = view.bounds
+            stand.contentSize = CGSize(width: view.bounds.width, height: view.bounds.height * 3)
+            claim()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            claim()
+        }
+
+        /// On every controller between here and the tab bar, since which of
+        /// them it asks is the system's business.
+        func claim() {
+            var above = parent
+            while let controller = above, !(controller is UITabBarController) {
+                if controller.contentScrollView(for: .top) !== stand {
+                    controller.setContentScrollView(stand, for: .top)
+                }
+                above = controller.parent
+            }
+        }
+
+        @objc private func focusMoved(_ note: Notification) {
+            guard view.window != nil, let bar = tabBarController?.tabBar,
+                  let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey]
+                    as? UIFocusUpdateContext,
+                  let next = context.nextFocusedItem else { return }
+            claim()
+            let onBar = (next as? UIView)?.isDescendant(of: bar) ?? false
+            if onBar, isOnPage { onBack() }
+            isOnPage = !onBar
+            move(barShown: onBar)
+        }
+
+        private func move(barShown: Bool) {
+            let target = CGPoint(x: 0, y: barShown ? 0 : view.bounds.height)
+            guard stand.contentOffset != target else { return }
+            // Stops the system's own scroll first. A click on the tab sends the
+            // remote back into the page while Back is still bringing the bar
+            // down, and the bar stayed there over the photos.
+            stand.setContentOffset(stand.contentOffset, animated: false)
+            UIView.animate(withDuration: 0.3) { [stand] in stand.contentOffset = target }
         }
     }
 }

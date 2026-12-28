@@ -31,8 +31,8 @@ struct MacSettingsView: View {
                 VideoQualityPicker()
             } footer: {
                 Text(
-                    "When a video ends, continue to the next video from the "
-                    + "same day. Turn this off to play only the video you opened."
+                    "When a video ends, continue to the next one, even on "
+                    + "another day. Turn this off to play only the video you opened."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)

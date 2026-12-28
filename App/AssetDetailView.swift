@@ -277,6 +277,17 @@ struct AssetDetailView: View {
     /// through. It runs past the end of a day on purpose: a photo shouldn't
     /// feel like the last one in the library just because midnight happened.
     var pageItems: [TimelineItem] = []
+    /// The days after a clip's own, through the next one with a video in it,
+    /// for a grid that hasn't loaded them all. See `joinNextDays`. Nil where
+    /// `pageItems` is everything there is.
+    private var followingDays: ((TimelineItem) async -> [TimelineItem])?
+    /// Every photo of the days a run of clips has been through or is about to
+    /// go into, with no day missing between them.
+    @State private var joinedIDs: Set<UUID> = []
+    /// `pageItems` with those days filled in. Empty until there are some.
+    @State private var joinedPages: [TimelineItem] = []
+    /// The wait for the next day at the end of the last clip of this one.
+    @State private var rollOn: Task<Void, Never>?
     /// Set by "Get Info" in the grid, which means "open this showing its
     /// details" rather than "open this".
     var showsInfoInitially = false
@@ -450,6 +461,80 @@ struct AssetDetailView: View {
         return copy
     }
 
+    /// This viewer over a grid that loads its days as they're needed, so clips
+    /// can play on past the ones it has. See `followingDays`.
+    func continuing(_ days: @escaping (TimelineItem) async -> [TimelineItem]) -> Self {
+        var copy = self
+        copy.followingDays = days
+        return copy
+    }
+
+    // MARK: - From one clip to the next
+
+    /// The next video, or the one before, skipping the photos between.
+    ///
+    /// Into the next day as well, so a trip plays through. A grid holds only
+    /// the days somebody has looked at, and the day after this one in its list
+    /// can be from months later, so there it goes no further than the days
+    /// `joinNextDays` has made sure of. A list with everything in it goes on as
+    /// long as that is forward in time: in one that runs newest first, the day
+    /// after this one in the list is yesterday.
+    private func video(
+        from item: TimelineItem, in pages: [TimelineItem], forward: Bool
+    ) -> TimelineItem? {
+        guard let position = pages.firstIndex(where: { $0.id == item.id }) else { return nil }
+        let found = forward
+            ? pages[(position + 1)...].first { $0.mediaType == .video }
+            : pages[..<position].last { $0.mediaType == .video }
+        guard let found else { return nil }
+        if isSameDay(found, item) { return found }
+        if followingDays != nil {
+            return joinedIDs.contains(item.id) && joinedIDs.contains(found.id) ? found : nil
+        }
+        return (forward ? found.capturedAt > item.capturedAt : found.capturedAt < item.capturedAt)
+            ? found : nil
+    }
+
+    /// The grid's own section when it handed one over, which zoomed out is a
+    /// month or a year. Otherwise the date, in UTC: `capturedAt` is the clock
+    /// where the photo was taken, stored as though it were UTC.
+    private func isSameDay(_ a: TimelineItem, _ b: TimelineItem) -> Bool {
+        if dayItems.contains(where: { $0.id == a.id }), dayItems.contains(where: { $0.id == b.id }) {
+            return true
+        }
+        return Self.utc.isDate(a.capturedAt, inSameDayAs: b.capturedAt)
+    }
+
+    private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    /// Fetches the days up to the next video, when the clip on screen is the
+    /// last of its own, and puts them in the pages where they belong.
+    private func joinNextDays() async {
+        #if os(iOS)
+        let item = currentItem, all = pages
+        #elseif os(macOS)
+        let item = displayedItem, all = macPages
+        #else
+        let item = displayedItem, all = tvPages
+        #endif
+        guard let followingDays, PlaybackSettings.autoPlayNextVideo, item.mediaType == .video,
+              video(from: item, in: all, forward: true) == nil else { return }
+        let run = await followingDays(item)
+        guard !Task.isCancelled, run.contains(where: { $0.id == item.id }) else { return }
+        let ids = Set(run.map(\.id))
+        // Carries on from the days before it, so Previous Video still works
+        // from here. Anywhere else in the library, it starts again.
+        joinedIDs = joinedIDs.contains(item.id) ? joinedIDs.union(ids) : ids
+        guard let start = all.firstIndex(where: { ids.contains($0.id) }) else { return }
+        var filled = all.filter { !ids.contains($0.id) }
+        filled.insert(contentsOf: run, at: start)
+        joinedPages = filled
+    }
+
     #if os(iOS)
     /// This viewer as a layer over the grid rather than a pushed screen. See
     /// `stage`.
@@ -561,6 +646,7 @@ struct AssetDetailView: View {
         .onDisappear {
             if turnsByHand { tilt.stop() }
             handoff.cancel()
+            rollOn?.cancel()
             // The slideshow covers the viewer rather than closing it, and it
             // comes back when the slideshow ends: nothing below is true yet.
             guard !showSlideshow else { return }
@@ -657,26 +743,21 @@ struct AssetDetailView: View {
         }
     }
     #else
-    /// The neighbouring video from the same day.
-    ///
-    /// `dayItems` rather than a pager's page list, because there is no pager
-    /// here — this viewer shows one item and the buttons move it.
+    /// The neighbouring video. See `video(from:in:forward:)`.
     private func adjacentVideo(forward: Bool) -> TimelineItem? {
         #if os(tvOS)
-        // The day of the clip on screen, which paging may have moved to, in
-        // the order it was filmed.
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = .gmt
-        let dayItems = tvPages
-            .filter { utc.isDate($0.capturedAt, inSameDayAs: displayedItem.capturedAt) }
-            .sorted { $0.capturedAt < $1.capturedAt }
+        var pages = tvPages
+        // A list that runs newest first: that day's clips, in the order they
+        // were filmed.
+        if livePages == nil, let first = pages.first, let last = pages.last,
+           first.capturedAt > last.capturedAt {
+            pages = pages.filter { isSameDay($0, displayedItem) }
+                .sorted { $0.capturedAt < $1.capturedAt }
+        }
+        #else
+        let pages = macPages
         #endif
-        guard let position = dayItems.firstIndex(where: { $0.id == displayedItem.id })
-        else { return nil }
-        let candidates = forward
-            ? Array(dayItems[dayItems.index(after: position)...])
-            : Array(dayItems[..<position].reversed())
-        return candidates.first { $0.mediaType == .video }
+        return video(from: displayedItem, in: pages, forward: forward)
     }
 
     private func goToAdjacentVideo(forward: Bool) {
@@ -704,17 +785,27 @@ struct AssetDetailView: View {
     }
 
     /// Autoplay's hop to the next clip — the non-iOS twin of the iOS
-    /// `advanceToNextVideo`. Same setting and same day scope (via
+    /// `advanceToNextVideo`. Same setting and same reach (via
     /// `adjacentVideo`), so the feature behaves identically on a Mac or a TV;
     /// only *how* the view moves differs — `displayedItem` here, the pager's
     /// focus there. Guarded on the finished clip still being the one on screen,
     /// so a video that ends after you've already moved on doesn't drag the
-    /// viewer somewhere you didn't ask to go. Returns to nothing at the end of
-    /// the day's clips, leaving the last one where it finished.
+    /// viewer somewhere you didn't ask to go. With no more clips to come, it
+    /// leaves the last one where it finished.
     private func advanceToNextVideo(after finished: TimelineItem) {
         guard PlaybackSettings.autoPlayNextVideo, finished.id == displayedItem.id else { return }
-        guard let next = adjacentVideo(forward: true) else { return }
-        handOver(to: next)
+        if let next = adjacentVideo(forward: true) {
+            handOver(to: next)
+            return
+        }
+        // Usually done while the clip played. See `joinNextDays`.
+        rollOn?.cancel()
+        rollOn = Task {
+            await joinNextDays()
+            guard !Task.isCancelled, finished.id == displayedItem.id,
+                  let next = adjacentVideo(forward: true) else { return }
+            handOver(to: next)
+        }
     }
 
     var body: some View {
@@ -886,6 +977,7 @@ struct AssetDetailView: View {
         else { return }
         let near = pages[max(0, index - 4)...min(pages.count - 1, index + 4)]
         cache.releaseImages(except: Set(near.map(\.id)))
+        await joinNextDays()
         for offset in [1, -1] {
             guard !Task.isCancelled, let next = neighbor(by: offset), next.mediaType != .video
             else { continue }
@@ -1084,7 +1176,7 @@ struct AssetDetailView: View {
     /// What you can swipe between. Falls back through the day to this one photo
     /// so the viewer still opens when it's handed nothing.
     private var pages: [TimelineItem] {
-        for candidate in [pageItems, dayItems]
+        for candidate in [joinedPages, pageItems, dayItems]
         where candidate.contains(where: { $0.id == item.id }) {
             return candidate
         }
@@ -1095,7 +1187,7 @@ struct AssetDetailView: View {
         pages.first { $0.id == currentID } ?? item
     }
 
-    /// Continues to the next video from the same day once one finishes.
+    /// Continues to the next video once one finishes, into the next day too.
     ///
     /// Videos only: skipping the photos in between is the whole point, and it
     /// is what the old "Play All Videos" mode did — just reached by watching
@@ -1106,22 +1198,30 @@ struct AssetDetailView: View {
     /// viewer somewhere you didn't ask to go.
     private func advanceToNextVideo(after finished: TimelineItem) {
         guard PlaybackSettings.autoPlayNextVideo, finished.id == currentID else { return }
-        guard let next = nextVideoID(after: finished.id) else {
-            // Nothing left in this day: close, rather than sit on a frozen last
-            // frame waiting to be dismissed. `onClose` then walks the grid to
-            // this day, so the day you just finished is at the top and the next
-            // one is directly below it — the whole run ends where you would go
-            // next.
+        // Not a slide: a clean cut from this one's last frame to the next clip,
+        // already playing. See `handOver`.
+        if let next = nextVideoID(after: finished.id) {
+            handOver(to: next)
+            return
+        }
+        // Usually done while the clip played. See `joinNextDays`.
+        rollOn?.cancel()
+        rollOn = Task {
+            await joinNextDays()
+            guard !Task.isCancelled, finished.id == currentID else { return }
+            if let next = nextVideoID(after: finished.id) {
+                handOver(to: next)
+                return
+            }
+            // No more clips: close, rather than sit on a frozen last frame
+            // waiting to be dismissed. `onClose` then walks the grid to this
+            // day, so the run ends where you would go next.
             //
             // Only reached with auto-play on, which is the guard above. With it
             // off a clip was opened deliberately and one ending is not a reason
             // to take the viewer away.
             leave()
-            return
         }
-        // Not a slide: a clean cut from this one's last frame to the next clip,
-        // already playing. See `handOver`.
-        handOver(to: next)
     }
 
     /// Goes to another clip the way a player does, rather than the way a
@@ -1142,13 +1242,11 @@ struct AssetDetailView: View {
         }
     }
 
-    /// Stops at the end of the day by returning nil — the last clip stays on
-    /// screen where it finished, rather than rolling into yesterday.
     private func nextVideoID(after id: UUID) -> UUID? {
         videoID(from: id, forward: true)
     }
 
-    /// The neighbouring video in the same day, skipping the photos between.
+    /// The neighbouring video, skipping the photos between.
     ///
     /// Skipping them is the point: the horizontal swipe already walks every
     /// item in order, video to photo to video, and that stays exactly as it
@@ -1156,12 +1254,8 @@ struct AssetDetailView: View {
     /// it — the next *clip*, without scrolling past the thirty stills.
     private func videoID(from id: UUID, forward: Bool) -> UUID? {
         let all = pages
-        guard let position = all.firstIndex(where: { $0.id == id }) else { return nil }
-        let sameDay = sameDayIDs()
-        let candidates = forward
-            ? Array(all[all.index(after: position)...])
-            : Array(all[..<position].reversed())
-        return candidates.first { $0.mediaType == .video && sameDay.contains($0.id) }?.id
+        guard let item = all.first(where: { $0.id == id }) else { return nil }
+        return video(from: item, in: all, forward: forward)?.id
     }
 
     /// Whether there is another clip ahead, so the skip control can stay hidden
@@ -1175,7 +1269,7 @@ struct AssetDetailView: View {
         let linkIsBusy: Bool
     }
 
-    /// Gets the next clip of the day buffering while this one plays.
+    /// Gets the next clip buffering while this one plays.
     ///
     /// The pages either side warm themselves. Auto-play jumps past any
     /// photographs in between, to a page the pager hasn't built, so that clip
@@ -1186,7 +1280,8 @@ struct AssetDetailView: View {
     /// neighbors do, and only with auto-play on: it is a few seconds of video
     /// that nobody may watch.
     private func warmNextVideo() async {
-        guard currentItem.mediaType == .video, !preloader.isLinkBusy,
+        await joinNextDays()
+        guard !Task.isCancelled, currentItem.mediaType == .video, !preloader.isLinkBusy,
               let next = nextVideoID(after: currentID),
               let item = pages.first(where: { $0.id == next })
         else { return }
@@ -1210,18 +1305,6 @@ struct AssetDetailView: View {
         // The skip buttons are the same hop auto-play makes, pressed by hand,
         // so they go the same way — a player's next-track control, not a swipe.
         handOver(to: target)
-    }
-
-    /// `dayItems` when the grid supplied it. The fallback matters for the
-    /// routes that don't — an album, or a viewer opened with only a page list —
-    /// where "the same day" still has an obvious meaning.
-    private func sameDayIDs() -> Set<UUID> {
-        if !dayItems.isEmpty { return Set(dayItems.map(\.id)) }
-        let calendar = Calendar.current
-        let day = calendar.startOfDay(for: currentItem.capturedAt)
-        return Set(
-            pages.filter { calendar.startOfDay(for: $0.capturedAt) == day }.map(\.id)
-        )
     }
 
     private var currentModel: AssetDetailModel {
@@ -1275,7 +1358,7 @@ struct AssetDetailView: View {
         .onChange(of: focus.heading?.id) { _, heading in
             if heading != nil { handoff.cancel() }
         }
-        // The next clip of the day gets ready while this one plays. See
+        // The next clip gets ready while this one plays. See
         // `warmNextVideo`.
         .task(id: NextVideoWarmth(current: currentID, linkIsBusy: preloader.isLinkBusy)) {
             await warmNextVideo()
@@ -1307,7 +1390,7 @@ struct AssetDetailView: View {
     /// through the day to this one photograph. The same rule the phone's pager
     /// uses, so a swipe covers the same run on both.
     private var macPages: [TimelineItem] {
-        for candidate in [pageItems, dayItems]
+        for candidate in [joinedPages, pageItems, dayItems]
         where candidate.contains(where: { $0.id == item.id }) {
             return candidate
         }
@@ -1419,7 +1502,10 @@ struct AssetDetailView: View {
             warmNextVideo()
             pokeControls()
         }
-        .onDisappear { handoff.cancel() }
+        .onDisappear {
+            handoff.cancel()
+            rollOn?.cancel()
+        }
         // The next clip, cutting in over this one as it ends, in the very
         // rectangle the page on screen draws its picture in — which is where
         // the next clip's page will draw it once the pager moves. Worked out
@@ -1488,15 +1574,22 @@ struct AssetDetailView: View {
         }
     }
 
-    /// Gets the next clip of the day buffering while this one plays.
+    /// Gets the next clip buffering while this one plays.
     ///
     /// The pages either side warm themselves, as on the phone. Next Video and
     /// auto-play jump past any photographs in between, to a page the scroll
     /// view hasn't built — so that one is asked for here, and arriving at it
     /// starts from a buffer rather than from a request.
     private func warmNextVideo() {
-        guard displayedItem.mediaType == .video,
-              let next = adjacentVideo(forward: true) else { return }
+        guard displayedItem.mediaType == .video else { return }
+        guard let next = adjacentVideo(forward: true) else {
+            rollOn?.cancel()
+            rollOn = Task {
+                await joinNextDays()
+                if !Task.isCancelled, adjacentVideo(forward: true) != nil { warmNextVideo() }
+            }
+            return
+        }
         preloader.warm(
             assetID: next.assetID, client: session.client,
             quality: PlaybackSettings.resolvedQuality(isLocal: NetworkLocality.shared.isLocal)
@@ -1603,6 +1696,7 @@ struct AssetDetailView: View {
         GridChrome.shared.viewerClosed(tabBarToken)
         focusReport?.cancel()
         handoff.cancel()
+        rollOn?.cancel()
         // Over the grid: the photo flies back into its tile, which the stage
         // asks the grid to bring on screen first. See `ViewerStage.close`.
         if let stage {
