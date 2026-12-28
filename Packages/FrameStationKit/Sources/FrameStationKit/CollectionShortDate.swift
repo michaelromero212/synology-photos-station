@@ -15,11 +15,30 @@ extension CollectionSummary {
     public var shortDate: String? { Self.shortDate(fromSubtitle: subtitle) }
 
     public static func shortDate(fromSubtitle subtitle: String?) -> String? {
-        guard let subtitle else { return nil }
-        for part in subtitle.components(separatedBy: " · ") {
-            if let short = shortDate(part: part) { return short }
-        }
-        return nil
+        datePart(ofSubtitle: subtitle).flatMap(shortDate(part:))
+    }
+
+    /// The card's dates and nothing else: "December 24–25, 2026" out of
+    /// "Jane · December 24–25, 2026 · 9 videos". Dates that run from one
+    /// month into another are written "Aug 31 – Sep 1, 2025", since both
+    /// months in full wrapped to a second line on a phone's card.
+    ///
+    /// What a trip's or an occasion's card says under its name. Where it was,
+    /// who was there and how many videos covered too much of the picture (his
+    /// ask, 2026-12-28); the album still says all of it at the top once it's
+    /// open. Nil where the line has no date, which is where the name already
+    /// is one ("April 5, 2025" over "Saturday").
+    public var dateLine: String? {
+        guard let date = Self.datePart(ofSubtitle: subtitle) else { return nil }
+        guard date.contains(" – ") else { return date }
+        return date.split(separator: " ")
+            .map { Self.months.contains(String($0)) ? $0.prefix(3) : $0 }
+            .joined(separator: " ")
+    }
+
+    /// The first part of the line that is a date and nothing else.
+    static func datePart(ofSubtitle subtitle: String?) -> String? {
+        subtitle?.components(separatedBy: " · ").first { shortDate(part: $0) != nil }
     }
 
     /// One part of the line, shortened, or nil if it holds anything but a

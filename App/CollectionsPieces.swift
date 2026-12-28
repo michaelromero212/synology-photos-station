@@ -351,7 +351,7 @@ struct CollectionTile<Cover: View>: View {
     /// screen draws those cards at this size, and the big card's type covered
     /// most of the picture there.
     var kicker: String?
-    /// The line under the name: a count, dates, who it's shared with.
+    /// The line under the name: dates or a count, or nil for the name alone.
     var detail: String?
     let width: CGFloat
     /// Square unless given.

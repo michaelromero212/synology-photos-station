@@ -1156,8 +1156,7 @@ struct CollectionListView: View {
                             CollectionDetailView(session: session, space: space, collection: row)
                         } label: {
                             CollectionTile(
-                                title: row.title, detail: row.subtitle ?? itemsLine(row.count),
-                                width: side
+                                title: row.title, detail: row.dateLine, width: side
                             ) {
                                 CollectionCover(
                                     covers: row.covers, loader: session.loader, size: 512

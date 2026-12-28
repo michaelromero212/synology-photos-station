@@ -354,8 +354,9 @@ faces are used for anything.
        or "Family" for three or more of the owner's family. Halloween plainly
        one child's is "Thomas's Halloween 2023".
      - Otherwise, one or two people who are the focus (each in a third of
-       the photos) go under the title, by first name: "with Thomas and
-       Grandma". Never three or more.
+       the photos) go in the line under the title, by first name: "with
+       Thomas and Grandma". Never three or more. Since 2026-12-28 that shows
+       in the open album, not on its card.
      - A card shows whoever it names (`showing`, 2026-12-14, after "Greg's
        Birthday" showed two other people and a dog). Its cover is a photo of
        the first person it names, their face big enough to be them (40

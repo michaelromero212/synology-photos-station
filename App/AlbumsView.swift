@@ -1110,7 +1110,7 @@ struct AlbumsView: View {
                     ForEach(rows) { row in
                         CollectionCard(
                             session: session, space: space, collection: row, side: side,
-                            detail: row.subtitle ?? itemsLine(row.count)
+                            detail: row.dateLine
                         )
                         .nameable(row) { naming = $0 }
                     }
@@ -1422,7 +1422,8 @@ struct LiveCounts: ViewModifier {
 /// with its name on the picture like every other card on the page.
 private struct AlbumCard: View {
     let title: String
-    let details: String
+    /// Nil on anything shared: its name, and the badge that says it's shared.
+    let details: String?
     let cover: CoverThumbnail?
     let side: CGFloat
     let loader: ThumbnailLoader?
@@ -1445,30 +1446,23 @@ private struct AlbumCard: View {
 }
 
 extension AlbumCard {
-    /// An album: its count, after who it's shared with if it is — its
-    /// library's name, or its people.
-    init(
-        album: AlbumDTO, side: CGFloat, loader: ThumbnailLoader?, library: String?, me: UUID?
-    ) {
-        let count = itemsLine(album.itemCount)
-        let with = album.isSharedWithPeople
-            ? ShareWording.card(for: album, me: me) : library
+    /// An album: your own with its count, a shared one with just its name.
+    /// How many people and items a shared one has was too many words on the
+    /// picture (his ask, 2026-12-28); its Edit screen says both.
+    init(album: AlbumDTO, side: CGFloat, loader: ThumbnailLoader?, library: String?) {
+        let isShared = album.isSharedWithPeople || library != nil
         self.init(
-            title: album.name, details: with.map { "\($0) · \(count)" } ?? count,
+            title: album.name, details: isShared ? nil : itemsLine(album.itemCount),
             cover: album.cover, side: side, loader: loader,
             placeholder: album.isSharedWithPeople ? "person.2" : "rectangle.stack",
-            badge: with == nil ? nil : "person.2.fill"
+            badge: isShared ? "person.2.fill" : nil
         )
     }
 
-    /// A shared library: who's in it and how much, its most recently added
-    /// photo for a cover. Without a summary from the NAS, just who.
+    /// A shared library: its name, on its most recently added photo.
     init(library space: SpaceDTO, summary: SharedLibrarySummary?, side: CGFloat, loader: ThumbnailLoader?) {
-        let members = summary?.memberCount ?? space.memberCount
-        let people = ShareWording.people(count: members)
         self.init(
-            title: space.name,
-            details: summary.map { "\(people) · \(itemsLine($0.itemCount))" } ?? people,
+            title: space.name, details: nil,
             cover: summary?.cover, side: side, loader: loader,
             placeholder: "person.2", badge: "person.2.fill"
         )
@@ -1536,7 +1530,7 @@ struct MemoryCard: View {
             case .tile(let side):
                 CollectionTile(
                     title: card.title, kicker: card.kickerLine,
-                    detail: card.subtitle ?? itemsLine(card.count), width: side
+                    detail: card.dateLine, width: side
                 ) {
                     CollectionCover(covers: card.covers, loader: session.loader, size: 512)
                 }
@@ -1676,8 +1670,7 @@ struct AlbumCell: View {
     var body: some View {
         let library = album.libraryName(in: session)
         let card = AlbumCard(
-            album: album, side: side, loader: session.loader, library: library,
-            me: session.user?.id
+            album: album, side: side, loader: session.loader, library: library
         )
         Group {
             if let spaceID = album.ownSpace?.id {
@@ -1720,8 +1713,7 @@ struct AlbumCell: View {
 }
 
 /// A shared library as an album card, the same as the albums made in it: its
-/// most recently added photo for a cover, and who's in it and how much. Opens
-/// the whole library.
+/// name on its most recently added photo. Opens the whole library.
 struct LibraryCell: View {
     let session: AppSession
     let space: SpaceDTO
@@ -2253,11 +2245,10 @@ enum ShareWording {
             + "under Shared Albums."
     }
 
-    /// The line on an album's card: how many people are in it, you included —
-    /// "4 people", the way a shared library's card counts its members, so the
-    /// two cards side by side under Shared Albums read alike. It named them
-    /// ("With Lorie and 2 others"), which made one card count people and the
-    /// next one list them.
+    /// An album's line in Add to Album: how many people are in it, you
+    /// included — "4 people", the way a shared library's line there counts its
+    /// members, so the two read alike. It named them ("With Jane and 2
+    /// others"), which made one count people and the next one list them.
     static func card(for album: AlbumDTO, me: UUID?) -> String {
         people(count: (album.people?.count ?? 0) + 1)
     }
