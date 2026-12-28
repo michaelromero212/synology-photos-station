@@ -59,7 +59,9 @@ reachable from the internet, and a lost phone escalating into NAS access. The
 Keychain holds only the FrameStation token, which is scoped to this app and
 revocable server-side without touching the DSM account.
 
-The invite-code flow stays for accounts that have no DSM user.
+The invite-code flow stays on the server, for tests and a demo. The apps'
+sign-in screens dropped it on December 28: a Synology account is the only way
+in from there.
 
 ### Backend language
 

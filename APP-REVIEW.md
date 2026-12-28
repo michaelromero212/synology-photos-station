@@ -1,5 +1,9 @@
 # App Review
 
+> **Out of date since December 28.** The apps no longer have an invite code on
+> their sign-in screens, so a reviewer can't get in with one. Before anything
+> goes to App Review again, a demo needs a Synology account to sign in with.
+
 > **The App Store plan ended on December 26, 2026.** FrameStation is for the
 > family, through TestFlight. This file is kept for reference. Report, Block,
 > Delete Account and the Terms of Use line it mentions are gone from the app

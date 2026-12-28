@@ -36,27 +36,19 @@ struct ConnectionView: View {
             // Synology's own sign-in reads, rather than a stack of separate
             // bordered boxes.
             VStack(spacing: 0) {
-                if session.useDSMLogin {
-                    field("Hostname or IP", text: $session.host, kind: .host)
+                field("Hostname or IP", text: $session.host, kind: .host)
+                Divider().padding(.leading, 2)
+                field("Username", text: $session.dsmUsername, kind: .username)
+                Divider().padding(.leading, 2)
+                secureField("Password", text: $session.dsmPassword)
+                // Appears only after DSM has asked. Two-step is off for
+                // most accounts, and a permanently visible code field reads
+                // as something you've forgotten to fill in.
+                if session.needsTwoFactor {
                     Divider().padding(.leading, 2)
-                    field("Username", text: $session.dsmUsername, kind: .username)
-                    Divider().padding(.leading, 2)
-                    secureField("Password", text: $session.dsmPassword)
-                    // Appears only after DSM has asked. Two-step is off for
-                    // most accounts, and a permanently visible code field reads
-                    // as something you've forgotten to fill in.
-                    if session.needsTwoFactor {
-                        Divider().padding(.leading, 2)
-                        field(
-                            "Six-digit code", text: $session.dsmOTPCode, kind: .otp
-                        )
-                    }
-                } else {
-                    field("Hostname or IP", text: $session.host, kind: .host)
-                    Divider().padding(.leading, 2)
-                    field("Your name", text: $session.displayName, kind: .name)
-                    Divider().padding(.leading, 2)
-                    field("Invite code", text: $session.inviteCode, kind: .code)
+                    field(
+                        "Six-digit code", text: $session.dsmOTPCode, kind: .otp
+                    )
                 }
                 Divider().padding(.leading, 2)
 
@@ -66,7 +58,7 @@ struct ConnectionView: View {
             }
             .frame(maxWidth: 420)
 
-            Button(session.useDSMLogin ? "Sign In" : "Connect") { submit() }
+            Button("Sign In") { submit() }
             .buttonStyle(SignInButtonStyle())
             .frame(maxWidth: 420)
             .disabled(session.phase == .connecting || session.host.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -75,9 +67,8 @@ struct ConnectionView: View {
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Port and the invite-code path live behind the gear rather than on
-        // the front screen: almost nobody changes the port, and a family
-        // member redeeming an invite is the rarer of the two ways in.
+        // The port lives behind the gear rather than on the front screen:
+        // almost nobody changes it.
         .overlay(alignment: .bottomLeading) {
             Button { showAdvanced = true } label: {
                 Image(systemName: "gearshape.fill")
@@ -118,13 +109,10 @@ struct ConnectionView: View {
         guard session.phase != .connecting,
               !session.host.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         focus = nil
-        Task {
-            if session.useDSMLogin { await session.signInWithDSM() }
-            else { await session.connect() }
-        }
+        Task { await session.signInWithDSM() }
     }
 
-    private enum FieldKind { case host, username, password, name, code, otp }
+    private enum FieldKind { case host, username, password, otp }
 
     /// Where typing should start: the first field that's empty.
     private var firstEmptyField: FieldKind {
@@ -132,27 +120,22 @@ struct ConnectionView: View {
             text.trimmingCharacters(in: .whitespaces).isEmpty
         }
         if blank(session.host) { return .host }
-        if session.useDSMLogin {
-            if blank(session.dsmUsername) { return .username }
-            // A code was asked for and the password survived to send with it.
-            if session.needsTwoFactor, !session.dsmPassword.isEmpty { return .otp }
-            return .password
-        }
-        return blank(session.displayName) ? .name : .code
+        if blank(session.dsmUsername) { return .username }
+        // A code was asked for and the password survived to send with it.
+        if session.needsTwoFactor, !session.dsmPassword.isEmpty { return .otp }
+        return .password
     }
 
     /// Return in one field moves to the next, and in the last one signs in.
     private func advance(from kind: FieldKind) {
         switch kind {
         case .host:
-            focus = session.useDSMLogin ? .username : .name
+            focus = .username
         case .username:
             focus = .password
-        case .name:
-            focus = .code
         case .password where session.needsTwoFactor:
             focus = .otp
-        case .password, .code, .otp:
+        case .password, .otp:
             submit()
         }
     }
@@ -164,17 +147,16 @@ struct ConnectionView: View {
         TextField(title, text: text)
             .autocorrectionDisabled()
             .focused($focus, equals: kind)
-            .submitLabel(kind == .code || kind == .otp ? .go : .next)
+            .submitLabel(kind == .otp ? .go : .next)
             .onSubmit { advance(from: kind) }
             .padding(.vertical, 12)
             #if os(iOS)
-            .textInputAutocapitalization(kind == .code ? .characters : (kind == .name ? .words : .never))
+            .textInputAutocapitalization(.never)
             .keyboardType(kind == .host ? .URL : (kind == .otp ? .numberPad : .default))
             // `.oneTimeCode` is what makes iOS offer the code above the
             // keyboard instead of making someone switch apps to read it.
             .textContentType(
-                kind == .username ? .username
-                    : (kind == .name ? .name : (kind == .otp ? .oneTimeCode : nil))
+                kind == .username ? .username : (kind == .otp ? .oneTimeCode : nil)
             )
             #endif
     }
@@ -235,7 +217,7 @@ struct SignInButtonStyle: ButtonStyle {
     }
 }
 
-/// Port, and the other way in.
+/// The port.
 ///
 /// Two layouts rather than one, because the iOS one does not survive the trip.
 /// A `Form` in a `NavigationStack` is right on a phone, where it fills the
@@ -264,22 +246,6 @@ struct AdvancedConnectionSheet: View {
                     Text(
                         "FrameStation listens on port \(String(AppSession.defaultPort)) "
                         + "by default. This is its own port, not DSM's."
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Section {
-                    Picker("Sign in with", selection: $session.useDSMLogin) {
-                        Text("DSM Account").tag(true)
-                        Text("Invite Code").tag(false)
-                    }
-                    .pickerStyle(.radioGroup)
-                } footer: {
-                    Text(
-                        "Family members without a DSM account sign in with an "
-                        + "invite code instead."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -314,15 +280,6 @@ struct AdvancedConnectionSheet: View {
                     }
                 } footer: {
                     Text("FrameStation listens on port \(String(AppSession.defaultPort)) by default. This is its own port, not DSM's.")
-                }
-
-                Section {
-                    Picker("Sign in with", selection: $session.useDSMLogin) {
-                        Text("DSM Account").tag(true)
-                        Text("Invite Code").tag(false)
-                    }
-                } footer: {
-                    Text("Family members without a DSM account sign in with an invite code instead.")
                 }
             }
             .navigationTitle("Connection Settings")

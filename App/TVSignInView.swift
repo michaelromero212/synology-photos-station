@@ -6,8 +6,7 @@ import SwiftUI
 /// right, laid out as ReelStation's is so the two feel like one family.
 ///
 /// Everything but the password is filled in from last time — the address, the
-/// port, HTTPS, the username and which way you sign in. See
-/// `AppSession.rememberSignInFields`.
+/// port, HTTPS and the username. See `AppSession.rememberSignInFields`.
 ///
 /// The fields hold their own text and hand it to the session on Sign In. The
 /// television's keyboard is a screen of its own, and it closes if the view
@@ -18,19 +17,16 @@ struct TVSignInView: View {
     @State private var host = ""
     @State private var port = ""
     @State private var useHTTPS = true
-    @State private var usesInvite = false
     @State private var username = ""
     @State private var password = ""
     @State private var code = ""
-    @State private var name = ""
-    @State private var invite = ""
     @State private var didSeed = false
     /// Somebody has signed in here before, so only the password is missing.
     @State private var isReturning = false
 
     @FocusState private var focus: Field?
     private enum Field: Hashable {
-        case host, port, username, password, code, name, invite, submit
+        case host, port, username, password, code, submit
     }
 
     var body: some View {
@@ -48,7 +44,7 @@ struct TVSignInView: View {
             // As the session does: a refused password is typed again, while
             // one that only needs its code is kept to go with it.
             password = session.dsmPassword
-            focus = asksForCode ? .code : (usesInvite ? .invite : .password)
+            focus = session.needsTwoFactor ? .code : .password
         }
     }
 
@@ -58,11 +54,9 @@ struct TVSignInView: View {
         host = session.host
         port = session.port
         useHTTPS = session.useHTTPS
-        usesInvite = !session.useDSMLogin
         username = session.dsmUsername
-        name = session.displayName
-        isReturning = !host.isEmpty && (usesInvite || !username.isEmpty)
-        focus = isReturning ? (usesInvite ? .invite : .password) : .host
+        isReturning = !host.isEmpty && !username.isEmpty
+        focus = isReturning ? .password : .host
     }
 
     // MARK: Left
@@ -96,9 +90,7 @@ struct TVSignInView: View {
         VStack(alignment: .leading, spacing: 20) {
             Text(isReturning ? "Welcome back" : "Connect your NAS")
                 .font(.system(size: 48, weight: .bold))
-            Text(usesInvite
-                ? "Sign in with your invite code."
-                : "Sign in with your Synology account.")
+            Text("Sign in with your Synology account.")
                 .font(.title3)
                 .foregroundStyle(.white.opacity(0.7))
                 .lineLimit(1)
@@ -109,7 +101,7 @@ struct TVSignInView: View {
 
             // The port did its job if DSM has got as far as asking for a code,
             // and the screen hasn't the height for both.
-            if !asksForCode {
+            if !session.needsTwoFactor {
                 HStack(alignment: .bottom, spacing: 24) {
                     TVField("Port", text: $port, placeholder: "Port")
                         .focused($focus, equals: .port)
@@ -125,25 +117,18 @@ struct TVSignInView: View {
                 }
             }
 
-            if usesInvite {
-                TVField("Your name", text: $name, placeholder: "Your name")
-                    .focused($focus, equals: .name)
-                TVField("Invite code", text: $invite, placeholder: "Invite code")
-                    .focused($focus, equals: .invite)
-            } else {
-                TVField("Username", text: $username, placeholder: "Username")
-                    .textContentType(.username)
-                    .focused($focus, equals: .username)
-                TVField("Password", text: $password, placeholder: "Password", isSecure: true)
-                    .textContentType(.password)
-                    .focused($focus, equals: .password)
-                // Only once DSM has asked, as on the other devices.
-                if asksForCode {
-                    TVField("Two-factor code", text: $code, placeholder: "Two-factor code")
-                        .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                        .focused($focus, equals: .code)
-                }
+            TVField("Username", text: $username, placeholder: "Username")
+                .textContentType(.username)
+                .focused($focus, equals: .username)
+            TVField("Password", text: $password, placeholder: "Password", isSecure: true)
+                .textContentType(.password)
+                .focused($focus, equals: .password)
+            // Only once DSM has asked, as on the other devices.
+            if session.needsTwoFactor {
+                TVField("Two-factor code", text: $code, placeholder: "Two-factor code")
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .focused($focus, equals: .code)
             }
 
             Button(action: submit) {
@@ -157,19 +142,6 @@ struct TVSignInView: View {
             .disabled(!canSubmit)
             .focused($focus, equals: .submit)
             .padding(.top, 8)
-
-            if !asksForCode {
-                Button(usesInvite ? "Use a Synology account" : "Use an invite code") {
-                    usesInvite.toggle()
-                    // To the first thing left to type; the focus otherwise
-                    // went back up to the address.
-                    focus = usesInvite
-                        ? (name.isEmpty ? .name : .invite)
-                        : (username.isEmpty ? .username : .password)
-                }
-                .font(.callout)
-                .disabled(isBusy)
-            }
 
             status
         }
@@ -193,8 +165,6 @@ struct TVSignInView: View {
         }
     }
 
-    private var asksForCode: Bool { session.needsTwoFactor && !usesInvite }
-
     private var isBusy: Bool { session.phase == .connecting }
 
     private var canSubmit: Bool {
@@ -202,9 +172,7 @@ struct TVSignInView: View {
             !text.trimmingCharacters(in: .whitespaces).isEmpty
         }
         guard !isBusy, filled(host) else { return false }
-        return usesInvite
-            ? filled(name) && filled(invite)
-            : filled(username) && !password.isEmpty
+        return filled(username) && !password.isEmpty
     }
 
     private func submit() {
@@ -213,19 +181,10 @@ struct TVSignInView: View {
         let typedPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
         session.port = typedPort.isEmpty ? String(AppSession.defaultPort) : typedPort
         session.useHTTPS = useHTTPS
-        session.useDSMLogin = !usesInvite
-        Task {
-            if usesInvite {
-                session.displayName = name
-                session.inviteCode = invite
-                await session.connect()
-            } else {
-                session.dsmUsername = username
-                session.dsmPassword = password
-                session.dsmOTPCode = code
-                await session.signInWithDSM()
-            }
-        }
+        session.dsmUsername = username
+        session.dsmPassword = password
+        session.dsmOTPCode = code
+        Task { await session.signInWithDSM() }
     }
 }
 

@@ -68,6 +68,8 @@ final class AppSession {
     }
     /// Set when the Keychain refused the token; the session won't outlive the app.
     var keychainWarning: String?
+    /// From a launch argument only, for driving the app against a dev server.
+    /// The sign-in screens take a Synology account and nothing else.
     var inviteCode: String = ""
     /// Shown in every "Added by" row, so it must be a person, not a device.
     var displayName: String = ""
@@ -79,7 +81,6 @@ final class AppSession {
     /// this field to everyone would be a question most people can't answer.
     var dsmOTPCode: String = ""
     var needsTwoFactor = false
-    var useDSMLogin: Bool = true
     private(set) var phase: Phase = .launching
 
     private(set) var user: UserDTO?
@@ -299,10 +300,6 @@ final class AppSession {
         static let port = "signin.port"
         static let useHTTPS = "signin.useHTTPS"
         static let username = "signin.dsmUsername"
-        static let useDSMLogin = "signin.useDSMLogin"
-        /// Only for someone who came in with an invite code: with a DSM
-        /// account the name isn't asked for.
-        static let displayName = "signin.displayName"
     }
 
     /// Called once a sign-in has actually worked, so what gets remembered is
@@ -312,12 +309,10 @@ final class AppSession {
         defaults.set(host, forKey: Remembered.host)
         defaults.set(port, forKey: Remembered.port)
         defaults.set(useHTTPS, forKey: Remembered.useHTTPS)
-        defaults.set(useDSMLogin, forKey: Remembered.useDSMLogin)
         defaults.set(
             dsmUsername.trimmingCharacters(in: .whitespacesAndNewlines),
             forKey: Remembered.username
         )
-        if !useDSMLogin { defaults.set(displayName, forKey: Remembered.displayName) }
     }
 
     fileprivate func loadRememberedSignInFields() {
@@ -328,13 +323,7 @@ final class AppSession {
         if defaults.object(forKey: Remembered.useHTTPS) != nil {
             useHTTPS = defaults.bool(forKey: Remembered.useHTTPS)
         }
-        if defaults.object(forKey: Remembered.useDSMLogin) != nil {
-            useDSMLogin = defaults.bool(forKey: Remembered.useDSMLogin)
-        }
         dsmUsername = defaults.string(forKey: Remembered.username) ?? ""
-        if !useDSMLogin, let name = defaults.string(forKey: Remembered.displayName), !name.isEmpty {
-            displayName = name
-        }
     }
 
     /// The Keychain outlives the app; everything else doesn't.
@@ -422,7 +411,6 @@ final class AppSession {
         inviteCode = ""
         displayName = Self.suggestedName
         UserDefaults.standard.removeObject(forKey: Remembered.username)
-        UserDefaults.standard.removeObject(forKey: Remembered.displayName)
         signedOutNotice = "Your account has been deleted."
     }
 
@@ -561,11 +549,6 @@ final class AppSession {
                         platform: currentPlatform
                     )
                 )
-                // How this account signs in, for the sign-in screen next time
-                // and for what Delete Account says. The form is already set
-                // this way unless the code came from somewhere else, like a
-                // launch argument.
-                useDSMLogin = false
             }
 
             let me = try await client.me()

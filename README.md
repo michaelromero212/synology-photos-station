@@ -540,7 +540,9 @@ in their own home directory.
 An invite-created account has neither, so `BrowseTree.directory` cannot place
 its files: they stay in the content-addressed blob store, `storage_path` stays
 NULL, and that person silently runs the pre-§3a model while everyone else does
-not. Invites remain the fallback for someone with no DSM account at all:
+not. Since December 28 the apps' sign-in screens don't offer an invite code, so
+everyone in the family needs a DSM account. The server still makes and redeems
+codes, for the smoke tests and for driving a debug build by launch argument:
 
 ```bash
 docker compose exec server ./FrameStationServer invite
