@@ -12,6 +12,11 @@
 # and then nobody can say which build has which fix. The Apple TV app joined
 # them on 2026-12-28.
 #
+#   Scripts/ship-testflight.sh tvOS      # only that one, under the same number
+#
+# The last form (iOS, macOS or tvOS) is for one platform whose upload App Store
+# Connect refused while the others went through: fix it, commit, send it again.
+#
 # Builds in a fresh worktree of HEAD, so nothing uncommitted — yours or
 # another session's — ends up in a build, and copies in what a clean checkout
 # lacks: Config/Local.xcconfig (gitignored; the background-upload host) and
@@ -32,6 +37,10 @@ LEDGER="${FS_BUILD_LEDGER_DIR:-$HOME/Library/Application Support/FrameStation-Sh
 
 fail() { echo "✗ $*" >&2; exit 1; }
 
+ONLY="${1:-}"
+case "$ONLY" in ""|iOS|macOS|tvOS) ;; *) fail "Unknown platform $ONLY: iOS, macOS or tvOS, or nothing for all three." ;; esac
+wants() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
+
 # --- What is being shipped -------------------------------------------------
 
 git diff --quiet HEAD -- . ':!Design' || fail "Uncommitted changes. Commit what should ship (the build is made from HEAD alone)."
@@ -42,7 +51,8 @@ BUILD=$(git show HEAD:project.yml | sed -n 's/^[[:space:]]*CURRENT_PROJECT_VERSI
 grep -qE "^$BUILD	" "$LEDGER" 2>/dev/null \
     || fail "Build $BUILD was never claimed. Run Scripts/build-number.sh claim and commit project.yml first."
 
-# Already uploaded from this Mac? Then this number is spent.
+# Already uploaded from this Mac? Then this number is spent. Sending one
+# platform again, only that platform's own uploads count.
 ARCHIVES="$HOME/Library/Developer/Xcode/Archives"
 while IFS= read -r plist; do
     [ "$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$plist" 2>/dev/null)" = "$BUNDLE_ID" ] || continue
@@ -52,9 +62,9 @@ while IFS= read -r plist; do
     if grep -q "uploadedBuildNumber = $BUILD$" <<<"$dist" && grep -q "title = Uploaded to Apple" <<<"$dist"; then
         fail "Build $BUILD has already been uploaded from this Mac (${plist%/Info.plist}). Claim a new number."
     fi
-done < <(find "$ARCHIVES" -maxdepth 3 -name Info.plist -path '*.xcarchive/Info.plist' 2>/dev/null)
+done < <(find "$ARCHIVES" -maxdepth 3 -name Info.plist -path "*${ONLY:+FrameStation-$ONLY-}*.xcarchive/Info.plist" 2>/dev/null)
 
-echo "Shipping build $BUILD from $COMMIT — iPhone, Mac and Apple TV."
+echo "Shipping build $BUILD from $COMMIT — ${ONLY:-iPhone, Mac and Apple TV}."
 
 # --- A clean copy of HEAD --------------------------------------------------
 
@@ -103,9 +113,9 @@ archive() {  # platform scheme destination
     echo "$path"
 }
 
-IOS=$(archive iOS FrameStation-iOS 'generic/platform=iOS' | tail -1)
-MAC=$(archive macOS FrameStation-macOS 'generic/platform=macOS' | tail -1)
-TV=$(archive tvOS FrameStation-tvOS 'generic/platform=tvOS' | tail -1)
+if wants iOS; then IOS=$(archive iOS FrameStation-iOS 'generic/platform=iOS' | tail -1); fi
+if wants macOS; then MAC=$(archive macOS FrameStation-macOS 'generic/platform=macOS' | tail -1); fi
+if wants tvOS; then TV=$(archive tvOS FrameStation-tvOS 'generic/platform=tvOS' | tail -1); fi
 
 check() {  # label info.plist
     local v id
@@ -114,12 +124,14 @@ check() {  # label info.plist
     [ "$v" = "$BUILD" ] || fail "$1 archive says build $v, not $BUILD."
     [ "$id" = "$BUNDLE_ID" ] || fail "$1 archive is $id, not $BUNDLE_ID."
 }
-check iPhone "$IOS/Products/Applications/FrameStation-iOS.app/Info.plist"
-check Mac "$MAC/Products/Applications/FrameStation-macOS.app/Contents/Info.plist"
-check "Apple TV" "$TV/Products/Applications/FrameStation-tvOS.app/Info.plist"
-ls "$IOS/Products/Applications/FrameStation-iOS.app/Extensions/"*.appex >/dev/null 2>&1 \
-    || fail "The background upload extension isn't in the iPhone app's Extensions/."
-echo "✓ All three archives are build $BUILD of $BUNDLE_ID; the iPhone carries its upload extension."
+if wants iOS; then
+    check iPhone "$IOS/Products/Applications/FrameStation-iOS.app/Info.plist"
+    ls "$IOS/Products/Applications/FrameStation-iOS.app/Extensions/"*.appex >/dev/null 2>&1 \
+        || fail "The background upload extension isn't in the iPhone app's Extensions/."
+fi
+if wants macOS; then check Mac "$MAC/Products/Applications/FrameStation-macOS.app/Contents/Info.plist"; fi
+if wants tvOS; then check "Apple TV" "$TV/Products/Applications/FrameStation-tvOS.app/Info.plist"; fi
+echo "✓ Every archive is build $BUILD of $BUNDLE_ID, and the iPhone's carries its upload extension."
 
 upload() {  # platform archive
     echo "→ Uploading $1…"
@@ -137,16 +149,16 @@ upload() {  # platform archive
 }
 
 ok=0
-upload iPhone "$IOS" || ok=1
-upload Mac "$MAC" || ok=1
-upload "Apple TV" "$TV" || ok=1
+if wants iOS; then upload iPhone "$IOS" || ok=1; fi
+if wants macOS; then upload Mac "$MAC" || ok=1; fi
+if wants tvOS; then upload "Apple TV" "$TV" || ok=1; fi
 
 if [ $ok -ne 0 ]; then
     trap - EXIT; cleanup
-    fail "Build $BUILD is NOT on TestFlight for all three apps. Kept for debugging: $WORK (logs, DerivedData) and ${TMPDIR:-/tmp}/FrameStation-*.xcdistributionlogs"
+    fail "Build $BUILD did NOT upload for ${ONLY:-all three apps}. Kept for debugging: $WORK (logs, DerivedData) and ${TMPDIR:-/tmp}/FrameStation-*.xcdistributionlogs"
 fi
 # Success: nothing left to debug, so leave no waste (~310 MB of DerivedData per upload).
 trap - EXIT; cleanup
 find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'FrameStation-*.xcdistributionlogs' -newer "$WORK/.started" -exec rm -rf {} + 2>/dev/null || true
 rm -rf "$WORK"
-echo "✓ Build $BUILD ($COMMIT) is uploaded for the iPhone, the Mac and the Apple TV. Apple processes it next."
+echo "✓ Build $BUILD ($COMMIT) is uploaded for ${ONLY:-the iPhone, the Mac and the Apple TV}. Apple processes it next."

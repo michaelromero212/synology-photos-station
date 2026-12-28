@@ -32,9 +32,10 @@ will take it. The server has its own document — see DEPLOY.md.
    commit under the same number** — even when only one of them changed.
    Shipping one alone left them on different numbers with different code (on
    November 13 the Mac was on 36 and the iPhone on 37), and then nobody can
-   say which build has which fix. If one platform's upload fails, fix it and upload that platform under
-   the same number; if its number is refused, claim a new number and send all
-   three again.
+   say which build has which fix. If one platform's upload is refused and the
+   others went through, fix it, commit, and send that one again under the same
+   number: `Scripts/ship-testflight.sh tvOS` (or `iOS`, `macOS`). If its number
+   is refused, claim a new number and send all three again.
 2. **Ship all three apps: `Scripts/ship-testflight.sh`.** From a clean,
    committed tree, it archives the iPhone, Mac and Apple TV apps from HEAD in a
    fresh worktree (so nothing uncommitted — yours or another session's — gets
@@ -156,7 +157,10 @@ drift from what ships:
 - **App Icon**, 400×240 and 800×480, as a two-layer stack — gradient behind,
   frames in front. The stack is not decoration: it is what lets the focus
   engine part the layers as the remote moves across the row.
-- **App Icon – App Store**, a single 1280×768, same two layers.
+- **App Icon – App Store**, a single 1280×768, same two layers. Its
+  idiom in the catalog is `tv`, like the small one's, though it looks as if it
+  should be `tv-marketing`: that builds without a warning, and the upload is
+  then refused as "missing the App Store Icon asset" (December 28).
 - **Top Shelf Image** at 1920×720, **Top Shelf Image Wide** at 2320×720, each
   with a @2x. These are flat rather than layered, and the mark is kept to about
   half the height — a top shelf is a backdrop, not a poster.
