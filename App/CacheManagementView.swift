@@ -95,7 +95,7 @@ struct CacheManagementView: View {
                 )
             }
         }
-        .navigationTitle("Cache Management")
+        .screenTitle("Cache Management")
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         #if os(iOS)

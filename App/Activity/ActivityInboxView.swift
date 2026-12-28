@@ -90,18 +90,22 @@ struct ActivityInboxView: View {
                         systemImage: "bell.slash",
                         description: Text("When someone adds photos or videos to a shared library or album, it shows up here.")
                     )
+                    .remoteStop()
                 } else {
                     List(store.items) { item in
                         Button { onOpen(item) } label: { row(item) }
-                            .buttonStyle(.plain)
+                            .contentButton(.row)
                     }
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle("Recent Activity")
+            .sheetTitle("Recent Activity")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            // Back closes it on a television, where the two buttons squeezed the
+            // title out and Clear All was what the remote landed on.
+            #if !os(tvOS)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onDone)
@@ -111,6 +115,7 @@ struct ActivityInboxView: View {
                         .disabled(store.unreadCount == 0)
                 }
             }
+            #endif
             // Seen on arrival. The refresh runs first so the count being
             // cleared is the one actually on screen, not a stale one.
             .task {

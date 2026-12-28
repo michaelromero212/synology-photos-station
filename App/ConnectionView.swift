@@ -13,6 +13,15 @@ struct ConnectionView: View {
     #endif
 
     var body: some View {
+        #if os(tvOS)
+        TVSignInView(session: session)
+        #else
+        form
+        #endif
+    }
+
+    #if !os(tvOS)
+    private var form: some View {
         VStack(spacing: 22) {
             VStack(spacing: 8) {
                 AppMark(size: 88)
@@ -23,7 +32,6 @@ struct ConnectionView: View {
                     .foregroundStyle(.secondary)
             }
 
-            #if !os(tvOS)
             // One grouped block of rows with hairlines between them, the way
             // Synology's own sign-in reads, rather than a stack of separate
             // bordered boxes.
@@ -57,22 +65,16 @@ struct ConnectionView: View {
                     .padding(.vertical, 12)
             }
             .frame(maxWidth: 420)
-            #endif
 
             Button(session.useDSMLogin ? "Sign In" : "Connect") { submit() }
-            #if os(tvOS)
-            .buttonStyle(.borderedProminent)
-            #else
             .buttonStyle(SignInButtonStyle())
             .frame(maxWidth: 420)
-            #endif
             .disabled(session.phase == .connecting || session.host.trimmingCharacters(in: .whitespaces).isEmpty)
 
             status.frame(minHeight: 60)
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        #if !os(tvOS)
         // Port and the invite-code path live behind the gear rather than on
         // the front screen: almost nobody changes the port, and a family
         // member redeeming an invite is the rarer of the two ways in.
@@ -109,23 +111,19 @@ struct ConnectionView: View {
         .onChange(of: session.needsTwoFactor) { _, needed in
             if needed { focus = .otp }
         }
-        #endif
     }
 
     /// Signs in, from the button or from Return in the last field.
     private func submit() {
         guard session.phase != .connecting,
               !session.host.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        #if !os(tvOS)
         focus = nil
-        #endif
         Task {
             if session.useDSMLogin { await session.signInWithDSM() }
             else { await session.connect() }
         }
     }
 
-    #if !os(tvOS)
     private enum FieldKind { case host, username, password, name, code, otp }
 
     /// Where typing should start: the first field that's empty.
@@ -191,7 +189,6 @@ struct ConnectionView: View {
             .textContentType(.password)
             #endif
     }
-    #endif
 
     @ViewBuilder
     private var status: some View {
@@ -216,6 +213,7 @@ struct ConnectionView: View {
             }
         }
     }
+    #endif
 }
 
 #if !os(tvOS)

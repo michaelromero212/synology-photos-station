@@ -201,7 +201,7 @@ struct SearchView: View {
 
                 if !suggestions.isEmpty {
                     Section("Try") {
-                        FlowLayout(spacing: 8) {
+                        FlowLayout(spacing: SuggestionChip.gap) {
                             ForEach(suggestions) { suggestion in
                                 SuggestionChip(suggestion: suggestion) {
                                     choose(suggestion.kind == .place
@@ -235,7 +235,7 @@ struct SearchView: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .contentButton(.row)
                     }
                 }
             }
@@ -310,7 +310,7 @@ struct SearchView: View {
                             } label: {
                                 PhotoCell(item: item, loader: session.loader, size: size)
                             }
-                            .buttonStyle(.plain)
+                            .contentButton(.photo)
                         }
                     }
                     .padding(.horizontal, spacing)
@@ -536,7 +536,7 @@ private struct RecentRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .contentButton(.row)
         .accessibilityLabel("Search \(entry.text) again")
     }
 }
@@ -544,6 +544,15 @@ private struct RecentRow: View {
 /// One search to try, as a capsule: a pin, a sparkle or a calendar for what
 /// kind it is, and what it searches for.
 private struct SuggestionChip: View {
+    /// Between two chips, and around the words in one.
+    static var gap: CGFloat {
+        #if os(tvOS)
+        return 18
+        #else
+        return 8
+        #endif
+    }
+
     let suggestion: SearchSuggestion
     let action: () -> Void
 
@@ -557,12 +566,12 @@ private struct SuggestionChip: View {
                     .lineLimit(1)
             }
             .font(.subheadline)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, Self.gap * 1.5)
+            .padding(.vertical, Self.gap)
             .background(Capsule().fill(.quaternary))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .contentButton(.chip)
         .accessibilityLabel("Search \(suggestion.title)")
     }
 
@@ -647,7 +656,7 @@ private struct ThingRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .contentButton(.row)
     }
 }
 
@@ -671,7 +680,7 @@ private struct PlaceRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .contentButton(.row)
     }
 }
 
@@ -707,7 +716,7 @@ struct AllPlacesView: View {
                 list
             }
         }
-        .navigationTitle("All Places")
+        .screenTitle("All Places")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

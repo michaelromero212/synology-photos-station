@@ -1,14 +1,16 @@
 #!/bin/bash
-# Archives and uploads the iPhone AND the Mac app to TestFlight, together,
-# from the commit you are on, under the build number in its project.yml.
+# Archives and uploads the iPhone, Mac and Apple TV apps to TestFlight,
+# together, from the commit you are on, under the build number in its
+# project.yml.
 #
 #   Scripts/build-number.sh claim        # 1. reserve the number
 #   git commit -m "Build N for TestFlight: …" project.yml
-#   Scripts/ship-testflight.sh           # 2. both apps, one number
+#   Scripts/ship-testflight.sh           # 2. all three apps, one number
 #
-# Both, always, from one commit: shipping one platform alone left them on
+# All three, always, from one commit: shipping one platform alone left them on
 # different numbers with different code (Mac 36, iPhone 37 on 2026-11-13),
-# and then nobody can say which build has which fix.
+# and then nobody can say which build has which fix. The Apple TV app joined
+# them on 2026-12-28.
 #
 # Builds in a fresh worktree of HEAD, so nothing uncommitted — yours or
 # another session's — ends up in a build, and copies in what a clean checkout
@@ -52,7 +54,7 @@ while IFS= read -r plist; do
     fi
 done < <(find "$ARCHIVES" -maxdepth 3 -name Info.plist -path '*.xcarchive/Info.plist' 2>/dev/null)
 
-echo "Shipping build $BUILD from $COMMIT — iPhone and Mac."
+echo "Shipping build $BUILD from $COMMIT — iPhone, Mac and Apple TV."
 
 # --- A clean copy of HEAD --------------------------------------------------
 
@@ -87,7 +89,7 @@ cat > "$WORK/ExportOptions.plist" <<PLIST
 </dict></plist>
 PLIST
 
-# --- Archive both, check both, then upload both ----------------------------
+# --- Archive all three, check all three, then upload all three -------------
 
 DAY=$(date +%Y-%m-%d)
 archive() {  # platform scheme destination
@@ -103,6 +105,7 @@ archive() {  # platform scheme destination
 
 IOS=$(archive iOS FrameStation-iOS 'generic/platform=iOS' | tail -1)
 MAC=$(archive macOS FrameStation-macOS 'generic/platform=macOS' | tail -1)
+TV=$(archive tvOS FrameStation-tvOS 'generic/platform=tvOS' | tail -1)
 
 check() {  # label info.plist
     local v id
@@ -113,9 +116,10 @@ check() {  # label info.plist
 }
 check iPhone "$IOS/Products/Applications/FrameStation-iOS.app/Info.plist"
 check Mac "$MAC/Products/Applications/FrameStation-macOS.app/Contents/Info.plist"
+check "Apple TV" "$TV/Products/Applications/FrameStation-tvOS.app/Info.plist"
 ls "$IOS/Products/Applications/FrameStation-iOS.app/Extensions/"*.appex >/dev/null 2>&1 \
     || fail "The background upload extension isn't in the iPhone app's Extensions/."
-echo "✓ Both archives are build $BUILD of $BUNDLE_ID; the iPhone carries its upload extension."
+echo "✓ All three archives are build $BUILD of $BUNDLE_ID; the iPhone carries its upload extension."
 
 upload() {  # platform archive
     echo "→ Uploading $1…"
@@ -127,7 +131,7 @@ upload() {  # platform archive
     fi
     grep -hE "error:|Redundant Binary|Failed to Use Accounts" "$WORK/export-$1.log" | head -5 >&2
     if grep -q "Redundant Binary" "$WORK/export-$1.log"; then
-        echo "  App Store Connect already has build $BUILD. Claim a new number and ship BOTH again." >&2
+        echo "  App Store Connect already has build $BUILD. Claim a new number and ship ALL THREE again." >&2
     fi
     return 1
 }
@@ -135,13 +139,14 @@ upload() {  # platform archive
 ok=0
 upload iPhone "$IOS" || ok=1
 upload Mac "$MAC" || ok=1
+upload "Apple TV" "$TV" || ok=1
 
 if [ $ok -ne 0 ]; then
     trap - EXIT; cleanup
-    fail "Build $BUILD is NOT on TestFlight for both apps. Kept for debugging: $WORK (logs, DerivedData) and ${TMPDIR:-/tmp}/FrameStation-*.xcdistributionlogs"
+    fail "Build $BUILD is NOT on TestFlight for all three apps. Kept for debugging: $WORK (logs, DerivedData) and ${TMPDIR:-/tmp}/FrameStation-*.xcdistributionlogs"
 fi
 # Success: nothing left to debug, so leave no waste (~310 MB of DerivedData per upload).
 trap - EXIT; cleanup
 find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'FrameStation-*.xcdistributionlogs' -newer "$WORK/.started" -exec rm -rf {} + 2>/dev/null || true
 rm -rf "$WORK"
-echo "✓ Build $BUILD ($COMMIT) is uploaded for the iPhone and the Mac. Apple processes it next."
+echo "✓ Build $BUILD ($COMMIT) is uploaded for the iPhone, the Mac and the Apple TV. Apple processes it next."

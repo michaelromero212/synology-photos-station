@@ -1580,7 +1580,9 @@ struct VideoPlayerView: View {
                 }
             }
         }
-        .task {
+        // Per clip. A television keeps one player on screen and hands it the
+        // next clip, and run only once, this left that one on its poster.
+        .task(id: assetID) {
             // On screen: claim the connection before the first request, so the
             // pages either side — built by the pager at the same moment — wait
             // behind this clip rather than racing it. See `VideoPreloader`.

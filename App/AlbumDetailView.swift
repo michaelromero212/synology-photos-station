@@ -46,7 +46,7 @@ struct AlbumDetailView: View {
     var body: some View {
         Group {
             if isLoading && items.isEmpty {
-                ProgressView()
+                ProgressView().remoteStop()
             } else if items.isEmpty {
                 ContentUnavailableView {
                     Label("Empty album", systemImage: "rectangle.stack")
@@ -66,13 +66,15 @@ struct AlbumDetailView: View {
                 grid
             }
         }
-        .navigationTitle(album.name)
+        .screenTitle(album.name)
         .background { DismissCatcher(handle: leave) }
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        // Not on a television, which is for looking.
+        #if !os(tvOS)
         .toolbar {
             // Edit and Add, side by side the way the Albums page pairs its own
             // buttons. Edit is the album's settings — its name, who can see
@@ -92,6 +94,7 @@ struct AlbumDetailView: View {
                 #endif
             }
         }
+        #endif
         .sheet(isPresented: $showSettings, onDismiss: settingsClosed) {
             AlbumSettingsSheet(
                 session: session, album: album, store: store, library: library,
@@ -178,6 +181,7 @@ struct AlbumDetailView: View {
         ) { entry, size in
             if case .item(let item) = entry {
                 tile(item, size: size)
+                    #if !os(tvOS)
                     .contextMenu {
                         // Whose photo it is to take out of a family album
                         // is the NAS's call, and it says why when it's no.
@@ -191,6 +195,7 @@ struct AlbumDetailView: View {
                             }
                         }
                     }
+                    #endif
             }
         }
     }
@@ -220,7 +225,7 @@ struct AlbumDetailView: View {
         } label: {
             PhotoCell(item: item, loader: session.loader, size: size)
         }
-        .buttonStyle(.plain)
+        .contentButton(.photo)
     }
 
     #if os(iOS)

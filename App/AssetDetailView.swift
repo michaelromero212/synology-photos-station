@@ -127,6 +127,16 @@ final class AssetDetailModel {
         fullImage = nil
     }
 
+    /// Forgets the pictures, to be fetched again if the photo comes back.
+    func releaseImages() {
+        guard !isLoadingPreview, !isLoadingSharp else { return }
+        image = nil
+        sharpImage = nil
+        fullImage = nil
+        hasLoaded = false
+        hasLoadedPreview = false
+    }
+
     /// The original sized to this screen, with its own color and its HDR —
     /// what the photo really looks like, over the preview. Held for only the
     /// few pages around the one on screen; see `SharpImageBudget`.
@@ -235,6 +245,13 @@ final class ViewerModelCache {
         let created = AssetDetailModel(item: item, spaceID: spaceID)
         byID[item.id] = created
         return created
+    }
+
+    /// Lets go of the pictures of every photo but these. A television pages
+    /// through an album for as long as somebody holds the remote, and each
+    /// picture is several megabytes of memory it never gave back.
+    func releaseImages(except kept: Set<UUID>) {
+        for (id, model) in byID where !kept.contains(id) { model.releaseImages() }
     }
 }
 
@@ -345,6 +362,16 @@ struct AssetDetailView: View {
     /// next/previous video controls have to be able to move it — there is no
     /// pager on these platforms to do that for them.
     @State private var displayedItem: TimelineItem
+    #if os(tvOS)
+    /// What left and right on the remote go through, asked for on each press,
+    /// for a grid that is still loading. Nil where `pageItems` is everything.
+    private var livePages: (() -> [TimelineItem])?
+    /// Whether the buttons are up over a photo. They go on their own, so the
+    /// photo has the whole screen; Down brings them back.
+    @State private var tvBarShown = true
+    @FocusState private var tvFocus: TVFocus?
+    private enum TVFocus: Hashable { case photo, bar }
+    #endif
     #if os(macOS)
     /// Which page is on screen, for the pages to read — the same object the
     /// phone's pager keeps, so a clip on a Mac starts, stops and hands over to
@@ -635,6 +662,15 @@ struct AssetDetailView: View {
     /// `dayItems` rather than a pager's page list, because there is no pager
     /// here — this viewer shows one item and the buttons move it.
     private func adjacentVideo(forward: Bool) -> TimelineItem? {
+        #if os(tvOS)
+        // The day of the clip on screen, which paging may have moved to, in
+        // the order it was filmed.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let dayItems = tvPages
+            .filter { utc.isDate($0.capturedAt, inSameDayAs: displayedItem.capturedAt) }
+            .sorted { $0.capturedAt < $1.capturedAt }
+        #endif
         guard let position = dayItems.firstIndex(where: { $0.id == displayedItem.id })
         else { return nil }
         let candidates = forward
@@ -723,22 +759,28 @@ struct AssetDetailView: View {
         // a row of buttons, which is exactly what this is.
         ZStack {
             Color.black.ignoresSafeArea()
-            AssetPage(
-                model: cache.model(for: displayedItem, spaceID: space.id),
-                session: session,
-                focus: PagerFocus(currentID: displayedItem.id),
-                preloader: preloader,
-                showsChrome: true,
-                onSingleTap: {},
-                onFinished: { advanceToNextVideo(after: displayedItem) },
-                isZoomed: .constant(false)
-            )
+            page(showing: displayedItem)
+            if displayedItem.mediaType != .video { photoRemote }
         }
         // A video's verbs live in the player's transport bar, so nothing here
-        // takes the remote's focus from it. Photos keep the bar.
-        .safeAreaInset(edge: .bottom) {
-            if displayedItem.mediaType != .video { actionBar }
+        // takes the remote's focus from it.
+        .overlay(alignment: .bottom) {
+            if displayedItem.mediaType != .video, tvBarShown {
+                actionBar.transition(.opacity)
+            }
         }
+        .animation(.easeOut(duration: 0.25), value: tvBarShown)
+        .task(id: BarHide(item: displayedItem.id, focus: tvFocus, shown: tvBarShown, info: showInfo)) {
+            // Only while the photo has the remote. On the buttons, or in the album
+            // menu, it went away from under somebody still choosing.
+            guard tvBarShown, tvFocus == .photo, !showInfo else { return }
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            tvBarShown = false
+        }
+        .task(id: displayedItem.id) { await settle(on: displayedItem) }
+        // The photo has the screen to itself, tabs and all.
+        .toolbar(.hidden, for: .tabBar, .navigationBar)
         .environment(\.tvTransportActions, displayedItem.mediaType == .video ? transportActions : nil)
         .sheet(isPresented: $showInfo) {
             InformationSheet(
@@ -748,6 +790,121 @@ struct AssetDetailView: View {
         }
         #endif
     }
+
+    #if os(tvOS)
+    /// This viewer over a grid that is still loading. See `livePages`.
+    func paging(
+        _ pages: @escaping () -> [TimelineItem], onFocus: @escaping (TimelineItem) -> Void
+    ) -> Self {
+        var copy = self
+        copy.livePages = pages
+        copy.onFocus = onFocus
+        return copy
+    }
+
+    private struct BarHide: Equatable {
+        let item: UUID
+        let focus: TVFocus?
+        let shown: Bool
+        let info: Bool
+    }
+
+    private func page(showing item: TimelineItem) -> some View {
+        AssetPage(
+            model: cache.model(for: item, spaceID: space.id),
+            session: session,
+            focus: PagerFocus(currentID: item.id),
+            preloader: preloader,
+            showsChrome: true,
+            onSingleTap: {},
+            onFinished: { advanceToNextVideo(after: item) },
+            isZoomed: .constant(false)
+        )
+        // A page loads its picture once, as it appears, so each photo is a
+        // page of its own. Clips share one: AVKit's player is handed the
+        // next clip, rather than built again and losing the remote.
+        .id(item.mediaType == .video ? "video" : item.id.uuidString)
+        // Edge to edge, as the clips are.
+        .ignoresSafeArea()
+    }
+
+    /// Takes the remote while a photo is up: left and right turn the page,
+    /// Down goes to the buttons, a click shows or hides them.
+    private var photoRemote: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .focusable()
+            .focused($tvFocus, equals: .photo)
+            .onMoveCommand { direction in
+                switch direction {
+                case .left: step(by: -1)
+                case .right: step(by: 1)
+                case .down:
+                    tvBarShown = true
+                    // Once they're on screen to be landed on.
+                    Task { tvFocus = .bar }
+                default: break
+                }
+            }
+            .onTapGesture { tvBarShown.toggle() }
+            .ignoresSafeArea()
+            .accessibilityLabel(displayedItem.mediaType == .video ? "Video" : "Photo")
+    }
+
+    private var tvPages: [TimelineItem] {
+        for candidate in [livePages?() ?? [], pageItems, dayItems]
+        where candidate.contains(where: { $0.id == displayedItem.id }) {
+            return candidate
+        }
+        return [displayedItem]
+    }
+
+    private func neighbor(by offset: Int) -> TimelineItem? {
+        let pages = tvPages
+        guard let index = pages.firstIndex(where: { $0.id == displayedItem.id }),
+              pages.indices.contains(index + offset) else { return nil }
+        return pages[index + offset]
+    }
+
+    private func step(by offset: Int) {
+        guard let next = neighbor(by: offset) else { return }
+        displayedItem = next
+    }
+
+    /// The photo or clip on screen is the one being looked at now: its details,
+    /// then the pictures either side so the next press finds one ready, and
+    /// the ones well behind let go.
+    private func settle(on item: TimelineItem) async {
+        // Whatever was just left stops, as on the other devices.
+        preloader.playOnly(item.mediaType == .video ? item.assetID : nil)
+        onFocus(item)
+        if item.mediaType != .video, tvFocus == nil { tvFocus = .photo }
+        await cache.model(for: item, spaceID: space(of: item).id)
+            .load(loader: session.loader, client: session.client)
+        let pages = tvPages
+        guard !Task.isCancelled, let index = pages.firstIndex(where: { $0.id == item.id })
+        else { return }
+        let near = pages[max(0, index - 4)...min(pages.count - 1, index + 4)]
+        cache.releaseImages(except: Set(near.map(\.id)))
+        for offset in [1, -1] {
+            guard !Task.isCancelled, let next = neighbor(by: offset), next.mediaType != .video
+            else { continue }
+            let model = cache.model(for: next, spaceID: space(of: next).id)
+            await model.load(loader: session.loader, client: session.client)
+            await model.loadPreview(loader: session.loader)
+        }
+    }
+
+    /// "Saturday, October 31, 2026 at 3:12 PM", by the clock where it was
+    /// taken. In UTC for the reason `macStamp` is.
+    private static let tvStamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = .current
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "EEEE, MMMM d, yyyy 'at' h:mm a"
+        return formatter
+    }()
+    #endif
 
     #if os(macOS)
 
@@ -1701,10 +1858,10 @@ struct AssetDetailView: View {
             isFavorite: model.isFavorite,
             toggleFavorite: { Task { await model.toggleFavorite(session.client) } },
             showInfo: { showInfo = true },
-            previous: adjacentVideo(forward: false) == nil
-                ? nil : { goToAdjacentVideo(forward: false) },
-            next: adjacentVideo(forward: true) == nil
-                ? nil : { goToAdjacentVideo(forward: true) },
+            // Whatever is either side, photo or clip: the player keeps left and
+            // right for skipping, so this is the way on through the album.
+            previous: neighbor(by: -1) == nil ? nil : { step(by: -1) },
+            next: neighbor(by: 1) == nil ? nil : { step(by: 1) },
             spaces: session.sharedSpaces.filter { $0.id != space.id }.map { target in
                 .init(name: target.name) {
                     Task { await model.addTo(target, client: session.client) }
@@ -1716,6 +1873,16 @@ struct AssetDetailView: View {
     #endif
 
     #if !os(iOS)
+    /// White, but on a television whatever the button itself asks for: dark on
+    /// the white one that has the focus.
+    private static var barButton: AnyShapeStyle {
+        #if os(tvOS)
+        AnyShapeStyle(.primary)
+        #else
+        AnyShapeStyle(.white)
+        #endif
+    }
+
     private var actionBar: some View {
         let model = cache.model(for: displayedItem, spaceID: space.id)
         return HStack(spacing: 34) {
@@ -1746,19 +1913,31 @@ struct AssetDetailView: View {
                 #endif
             }
 
-            Button {} label: { Image(systemName: "square.and.arrow.up") }
-                .disabled(true)
+            #if os(tvOS)
+            Text(Self.tvStamp.string(from: displayedItem.capturedAt))
+                .font(.headline)
+                .monospacedDigit()
+                .foregroundStyle(.white)
+            Spacer()
+            #endif
 
             Button {
                 Task { await model.toggleFavorite(session.client) }
             } label: {
                 Image(systemName: model.isFavorite ? "heart.fill" : "heart")
-                    .foregroundStyle(model.isFavorite ? Color.accentColor : .white)
+                    .foregroundStyle(
+                        model.isFavorite ? AnyShapeStyle(Color.accentColor) : Self.barButton
+                    )
             }
+            .accessibilityLabel(model.isFavorite ? "Unfavorite" : "Favorite")
+            #if os(tvOS)
+            .focused($tvFocus, equals: .bar)
+            #endif
 
             Button { showInfo = true } label: {
                 Image(systemName: "info.circle")
             }
+            .accessibilityLabel("Info")
 
             // The action neither reference app has: put this photo in a shared
             // space. A row, not a copy — the bytes are already on the NAS.
@@ -1779,10 +1958,21 @@ struct AssetDetailView: View {
             }
         }
         .font(.title3)
+        #if !os(tvOS)
         .foregroundStyle(.white)
+        #endif
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity)
+        #if os(tvOS)
+        .background {
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -60)
+                .ignoresSafeArea()
+        }
+        .focusSection()
+        #else
         .background(.black.opacity(0.55))
+        #endif
     }
     #endif
 }
@@ -1858,7 +2048,7 @@ private struct AssetPage: View {
                         }
                     }
                     .animation(.easeOut(duration: 0.28), value: model.image == nil)
-            } else {
+            } else if model.imageError == nil {
                 ProgressView().tint(.white)
             }
 
@@ -2212,7 +2402,7 @@ private struct InformationSheet: View {
     private var sheetBody: some View {
         NavigationStack {
             content
-                .navigationTitle("Information")
+                .sheetTitle("Information")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif

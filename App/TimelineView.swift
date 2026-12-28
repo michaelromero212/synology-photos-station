@@ -372,7 +372,7 @@ struct TimelineView: View {
                 if let store {
                     content(store)
                 } else {
-                    ProgressView()
+                    ProgressView().remoteStop()
                 }
             }
             .frame(maxHeight: .infinity)
@@ -418,7 +418,7 @@ struct TimelineView: View {
         // leading slot beside the space name, which left two pieces of text
         // competing for one bar and both of them truncated — "8…" next to
         // "Family Sh…" tells you neither how many nor where.
-        .navigationTitle(selectionTitle)
+        .screenTitle(selectionTitle, onTV: isPushed ? selectionTitle : nil)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         // While you are choosing photographs, the selection bar is the only bar
@@ -441,7 +441,9 @@ struct TimelineView: View {
             scrollProgress.showTopBar()
         }
         #endif
+        #if !os(tvOS)
         .toolbar { toolbar }
+        #endif
         #if os(macOS)
         .modifier(macChrome)
         #endif
@@ -1061,14 +1063,17 @@ struct TimelineView: View {
         NavigationLink {
             AssetDetailView(
                     item: item, space: space, session: session,
-                    // So the next/previous video controls have a day to
-                    // walk. There is no pager on these platforms.
                     dayItems: dayItems
                 )
+                // Left and right on the remote go through the whole grid,
+                // fetching the days ahead as they get near. Asked for each
+                // time rather than handed over here: this is built with every
+                // tile, and the list is every photo loaded.
+                .paging(tvPagedItems) { item in loadDays(around: item) }
         } label: {
             PhotoCell(item: item, loader: session.loader, size: size)
         }
-        .buttonStyle(.plain)
+        .contentButton(.photo)
         #endif
     }
 
@@ -1589,7 +1594,15 @@ struct TimelineView: View {
     /// hundredth, which is where the thumb would start naming a month the grid
     /// does not go to. Declaring it makes the two agree by construction rather
     /// than by luck.
-    private var headerHeight: CGFloat { headerLine + 16 }
+    private var headerHeight: CGFloat {
+        #if os(tvOS)
+        // Its type is twice the size, and read from across the room: at the
+        // phone's height a date touched the photos over and under it.
+        return 84
+        #else
+        return headerLine + 16
+        #endif
+    }
 
     /// A place line's line box, inside a day spent in more than one area.
     /// Scaled for the same reason as `headerLine`.
@@ -1815,15 +1828,7 @@ struct TimelineView: View {
         }
     }
 
-    #if os(tvOS)
-    /// The TV's density control, a pill the remote can reach.
-    private func zoomBar(_ store: TimelineStore) -> some View {
-        ZoomBar(zoom: store.zoom) { newZoom in
-            apply(newZoom)
-        }
-        .padding(.bottom, 6)
-    }
-    #else
+    #if !os(tvOS)
     /// Zoom In / Zoom Out, behind one button at the top of the grid.
     private func zoomMenu<Content: View>(
         _ store: TimelineStore, @ViewBuilder label: @escaping () -> Content
@@ -2066,11 +2071,17 @@ struct TimelineView: View {
         let anchor = store.buckets.bucket(atFraction: scrollProgress.fraction)?.key
         Task {
             await store.setZoom(newZoom)
+            #if os(tvOS)
+            // The button is above the newest day, and so is the remote. A jump
+            // would take the screen away from both.
+            return
+            #else
             guard let anchor, let target = store.buckets.counterpart(of: anchor) else { return }
             // After the grid has settled, not before: the manifest swap needs a
             // beat to lay the new sections out, or `scrollTo` finds no target.
             try? await Task.sleep(nanoseconds: 100_000_000)
             pendingJump = target
+            #endif
         }
     }
 
@@ -2275,10 +2286,65 @@ struct TimelineView: View {
     private func sections(_ store: TimelineStore) -> [TimelineBucket] {
         #if os(iOS)
         return Self.mergedBuckets(store, queued: queuedByDay)
+        #elseif os(tvOS)
+        // Newest first, on a television alone. Its tab bar lives above the
+        // first row, and Back goes there by scrolling the grid all the way up:
+        // with the oldest day first, that was the far end of the library, and
+        // the way back to this week was thousands of photos down.
+        return store.buckets.reversed()
         #else
         return store.buckets
         #endif
     }
+
+    #if os(tvOS)
+    /// What's loaded, in the order it's drawn, for the viewer to page through.
+    private func tvPagedItems() -> [TimelineItem] {
+        guard let store else { return [] }
+        return sections(store).flatMap { store.items[$0.key] ?? [] }
+    }
+
+    /// Fetches the days either side of the photo the viewer is on.
+    private func loadDays(around item: TimelineItem) {
+        guard let store else { return }
+        let days = sections(store).map(\.key)
+        guard let index = days.firstIndex(where: { key in
+            store.items[key]?.contains { $0.id == item.id } == true
+        }) else { return }
+        for near in [index - 1, index + 1] where days.indices.contains(near) {
+            Task { await store.loadBucket(days[near]) }
+        }
+    }
+
+    /// How many photos, and the grid's two buttons, above the newest day.
+    ///
+    /// They were a pill floating over the bottom of the photos and a bell in
+    /// the corner, and the remote had to cross the whole grid to reach the one.
+    private func tvTopRow(_ store: TimelineStore) -> some View {
+        HStack(spacing: 24) {
+            Text("\(store.total.formatted(.number)) \(store.total == 1 ? "Item" : "Items")")
+                .font(.headline)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Spacer()
+            ZoomBar(zoom: store.zoom) { apply($0) }
+            if space.kind == .personal, albumID == nil {
+                let unread = activity?.unreadCount ?? 0
+                Button {
+                    showActivity = true
+                } label: {
+                    Image(systemName: unread > 0 ? "bell.badge.fill" : "bell")
+                }
+                .accessibilityLabel(
+                    unread > 0 ? "Recent activity, \(unread) new" : "Recent activity"
+                )
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 20)
+        .focusSection()
+    }
+    #endif
 
     #if os(iOS)
     /// Server buckets plus any day that so far exists only on this phone.
@@ -2335,14 +2401,13 @@ struct TimelineView: View {
             )
     }
 
-    #if !os(macOS)
+    #if os(iOS)
     /// The bar that takes the bottom of the screen from the tab bar: the
-    /// selection's actions while selecting, a moved batch's review otherwise,
-    /// and on a television the density pill. Shared by both grids — the
-    /// SwiftUI one insets its scroll view by it, the iPhone one measures it.
+    /// selection's actions while selecting, a moved batch's review otherwise.
+    /// Shared by both grids — the SwiftUI one insets its scroll view by it, the
+    /// iPhone one measures it.
     @ViewBuilder
     private func bottomBar(_ store: TimelineStore) -> some View {
-        #if !os(tvOS)
         if selection.isActive {
             SelectionBar(selection: selection) {
                 // Up at once, the originals coming down behind it.
@@ -2411,13 +2476,6 @@ struct TimelineView: View {
             }
             #endif
         }
-        #else
-        // tvOS keeps its pill up. Hiding chrome on scroll is a gesture
-        // idiom; on a remote the bar is somewhere you *navigate* to,
-        // and one that disappears as you move down the grid is one you
-        // can no longer reach.
-        zoomBar(store)
-        #endif
     }
     #endif
 
@@ -2732,9 +2790,13 @@ struct TimelineView: View {
                     // and opens on the newest, so you meet this only by scrolling
                     // all the way back. `store.total` is the manifest's own
                     // count, known before any bucket loads.
+                    #if os(tvOS)
+                    tvTopRow(store)
+                    #else
                     if store.total > 0 {
                         gridFooter(store.total)
                     }
+                    #endif
 
                     ForEach(sections(store)) { bucket in
                         Section {
@@ -2822,7 +2884,11 @@ struct TimelineView: View {
             // the last day's real heights land. Proven in an isolated repro
             // before it went in: it holds through placeholder→real resizing and
             // clamps at both ends without the overscroll void.
+            //
+            // A television has its newest at the top. See `sections`.
+            #if !os(tvOS)
             .defaultScrollAnchor(.bottom)
+            #endif
             // The grid has its own scrubber (`FastScroller` below), so the
             // system indicator is the second bar that showed on the right while
             // scrolling. Hidden here, leaving only the scrubber — the way Photos
@@ -2975,7 +3041,9 @@ struct TimelineView: View {
             // state a tile is in, the way a file in the Finder is. The bar, the
             // "1 item selected" title and the X to escape were a phone's modal
             // selection transplanted; right-click carries these actions there.
-            #if !os(macOS)
+            //
+            // Nor a television, which has nothing to put there.
+            #if os(iOS)
             .safeAreaInset(edge: .bottom) {
                 bottomBar(store)
             }
@@ -3231,7 +3299,11 @@ struct TimelineView: View {
         // "stop the grid lying about how tall it is" that the rows got and the
         // headings did not: a section's rows have always known their own height,
         // and its heading was whatever the type happened to measure.
+        #if os(tvOS)
+        .frame(height: height ?? headerHeight, alignment: .bottom)
+        #else
         .frame(height: height ?? headerHeight)
+        #endif
     }
 
     /// The line that opens each area of a day after its first: where the
@@ -3476,6 +3548,9 @@ struct TimelineView: View {
     }
     #endif
 
+    /// Not on a television, which has its two buttons over the grid: see
+    /// `tvTopRow`.
+    #if !os(tvOS)
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         // Top left, mirroring where Photos and Synology both put activity.
@@ -3575,12 +3650,10 @@ struct TimelineView: View {
         }
         #endif
 
-        #if !os(tvOS)
         // Takes the title's slot, and only while browsing.
         if !isSelecting, let spaceSwitcher {
             ToolbarItem(placement: .principal) { spaceSwitcher }
         }
-        #endif
 
         // The browsing controls, and only while browsing. See the note above.
         if !isSelecting {
@@ -3618,6 +3691,7 @@ struct TimelineView: View {
             #endif
         }
     }
+    #endif
 
     /// Whether a selection is open.
     ///

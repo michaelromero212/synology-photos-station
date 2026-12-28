@@ -148,6 +148,7 @@ final class AppSession {
         let defaults = UserDefaults.standard
         // Before anything reads the Keychain.
         clearCredentialsIfReinstalled()
+        displayName = Self.suggestedName
         loadRememberedSignInFields()
         // Launch arguments win: they exist to override whatever the last run
         // left behind.
@@ -156,7 +157,7 @@ final class AppSession {
             applyAddress(url)
         }
         if let code = defaults.string(forKey: "FSInviteCode") { inviteCode = code }
-        displayName = defaults.string(forKey: "FSDisplayName") ?? Self.suggestedName
+        if let name = defaults.string(forKey: "FSDisplayName") { displayName = name }
     }
 
     var shouldAutoConnect: Bool {
@@ -166,8 +167,8 @@ final class AppSession {
     init() {
         // Before anything reads the Keychain.
         clearCredentialsIfReinstalled()
-        loadRememberedSignInFields()
         displayName = Self.suggestedName
+        loadRememberedSignInFields()
     }
     var shouldAutoConnect: Bool { false }
     #endif
@@ -299,6 +300,9 @@ final class AppSession {
         static let useHTTPS = "signin.useHTTPS"
         static let username = "signin.dsmUsername"
         static let useDSMLogin = "signin.useDSMLogin"
+        /// Only for someone who came in with an invite code: with a DSM
+        /// account the name isn't asked for.
+        static let displayName = "signin.displayName"
     }
 
     /// Called once a sign-in has actually worked, so what gets remembered is
@@ -313,6 +317,7 @@ final class AppSession {
             dsmUsername.trimmingCharacters(in: .whitespacesAndNewlines),
             forKey: Remembered.username
         )
+        if !useDSMLogin { defaults.set(displayName, forKey: Remembered.displayName) }
     }
 
     fileprivate func loadRememberedSignInFields() {
@@ -327,6 +332,9 @@ final class AppSession {
             useDSMLogin = defaults.bool(forKey: Remembered.useDSMLogin)
         }
         dsmUsername = defaults.string(forKey: Remembered.username) ?? ""
+        if !useDSMLogin, let name = defaults.string(forKey: Remembered.displayName), !name.isEmpty {
+            displayName = name
+        }
     }
 
     /// The Keychain outlives the app; everything else doesn't.
@@ -414,6 +422,7 @@ final class AppSession {
         inviteCode = ""
         displayName = Self.suggestedName
         UserDefaults.standard.removeObject(forKey: Remembered.username)
+        UserDefaults.standard.removeObject(forKey: Remembered.displayName)
         signedOutNotice = "Your account has been deleted."
     }
 

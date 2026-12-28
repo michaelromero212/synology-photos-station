@@ -1163,7 +1163,7 @@ struct CollectionListView: View {
                                 )
                             }
                         }
-                        .buttonStyle(.plain)
+                        .contentButton(.card)
                         .nameable(row) { naming = $0 }
                     }
                 }
@@ -1171,7 +1171,7 @@ struct CollectionListView: View {
                 .padding(.vertical, CollectionsLayout.pagePadding)
             }
         }
-        .navigationTitle(title)
+        .screenTitle(title)
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         #if !os(tvOS)
@@ -1333,7 +1333,7 @@ struct CollectionDetailView: View {
     var body: some View {
         Group {
             if loadedKey != cardID || (isLoading && items.isEmpty) {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).remoteStop()
             } else if case .unavailable = failure {
                 ContentUnavailableView(
                     "Album Not Available", systemImage: "photo.on.rectangle",
@@ -1352,7 +1352,8 @@ struct CollectionDetailView: View {
                 grid
             }
         }
-        .navigationTitle(collection.title)
+        // A person's page says their name over its photos already.
+        .screenTitle(collection.title, onTV: header == nil ? collection.title : "")
         #if !os(tvOS)
         .alert("Not Social Media?", isPresented: Binding(
             get: { excluding != nil }, set: { if !$0 { excluding = nil } }
@@ -1491,7 +1492,7 @@ struct CollectionDetailView: View {
         } label: {
             PhotoCell(item: item, loader: session.loader, size: size)
         }
-        .buttonStyle(.plain)
+        .contentButton(.photo)
     }
 
     #if os(iOS)
@@ -1874,7 +1875,7 @@ struct RecentlyDeletedView: View {
 
     var body: some View {
         content
-            .navigationTitle("Recently Deleted")
+            .screenTitle("Recently Deleted")
             #if os(iOS)
             // Large, as Photos titles this room, with the count under it.
             .navigationBarTitleDisplayMode(.large)
@@ -1928,7 +1929,7 @@ struct RecentlyDeletedView: View {
     @ViewBuilder
     private var content: some View {
         if isLoading, items.isEmpty {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).remoteStop()
         } else if let loadError, items.isEmpty {
             // Not "Nothing Removed": an unreachable NAS used to land here as an
             // empty bin, which is a false answer to the question on screen.
@@ -2031,8 +2032,13 @@ struct RecentlyDeletedView: View {
 
     #if os(tvOS)
     private func tile(_ item: TimelineItem, size: CGSize) -> some View {
-        PhotoCell(item: item, loader: session.loader, size: size)
-            .overlay(alignment: .bottomLeading) { daysBadge(item) }
+        // A button that does nothing: the page only scrolls to what the remote
+        // can land on, and with nothing to land on it stopped at one screen.
+        Button {} label: {
+            PhotoCell(item: item, loader: session.loader, size: size)
+                .overlay(alignment: .bottomLeading) { daysBadge(item) }
+        }
+        .contentButton(.photo)
     }
     #else
     /// Photos' tile here: the days left written across the foot of the
@@ -2649,14 +2655,14 @@ struct MediaTypesView: View {
                                 )
                             }
                         }
-                        .buttonStyle(.plain)
+                        .contentButton(.card)
                     }
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
             }
         }
-        .navigationTitle("Media Types")
+        .screenTitle("Media Types")
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         #if os(iOS)

@@ -32,12 +32,14 @@ struct InformationPanel: View {
             VStack(alignment: .leading, spacing: 22) {
                 caption
                 dateBlock
+                    .remoteStop()
                 tagRow
                 // Who's in it, near the top, as Photos has it.
                 if let peopleSection { peopleSection }
                 // Suppressed in a personal space — "added by me" is noise.
                 if detail.isSharedSpace { addedBy }
                 cameraCard
+                    .remoteStop()
                 #if !os(tvOS)
                 if detail.latitude != nil {
                     mapCard
@@ -45,7 +47,11 @@ struct InformationPanel: View {
                     addLocationRow
                 }
                 #endif
+                // A television doesn't hold anyone's photos, so where else this
+                // one is has no answer there.
+                #if !os(tvOS)
                 storageRow
+                #endif
                 // No "Detected on your device" or "Seen by your NAS" since
                 // 12-02: what the analysis recognized ("Clothing 95%") is its
                 // working, not something the family needs to read.
@@ -85,7 +91,7 @@ struct InformationPanel: View {
                                 Text(entry.label)
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 118, alignment: .leading)
+                                    .frame(width: Self.labelWidth, alignment: .leading)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Text(entry.value)
                                     .font(.footnote)
@@ -98,9 +104,18 @@ struct InformationPanel: View {
                         }
                     }
                 }
+                .remoteStop()
             }
         }
         .padding(.top, 2)
+    }
+
+    private static var labelWidth: CGFloat {
+        #if os(tvOS)
+        return 230
+        #else
+        return 118
+        #endif
     }
 
     // MARK: - Caption
@@ -110,9 +125,11 @@ struct InformationPanel: View {
         if let text = detail.description, !text.isEmpty {
             Text(text).font(.body)
         } else {
+            #if !os(tvOS)
             Text("Add a Caption")
                 .font(.body)
                 .foregroundStyle(.tertiary)
+            #endif
         }
     }
 

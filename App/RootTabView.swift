@@ -597,7 +597,7 @@ struct MoreView: View {
 
     var body: some View {
         container
-        .navigationTitle("More")
+        .screenTitle("More", onTV: nil)
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         #if os(iOS)

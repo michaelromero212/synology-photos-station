@@ -191,6 +191,13 @@ struct PhotoGridSection<Cell: View>: View {
                         )
                     }
                 }
+                // Down from the right of a full row to a short one: with only
+                // the photos to land on, the remote skipped whole days until it
+                // found one directly underneath.
+                #if os(tvOS)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .focusSection()
+                #endif
             }
         }
     }

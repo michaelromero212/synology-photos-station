@@ -28,19 +28,20 @@ will take it. The server has its own document — see DEPLOY.md.
    The number lives in `project.yml`, not Xcode's General tab, which XcodeGen
    overwrites on every generate.
 
-   **Every upload is both apps, iPhone and Mac, from the same commit under the
-   same number** — even when only one of them changed. Shipping one alone left
-   them on different numbers with different code (on November 13 the Mac was
-   on 36 and the iPhone on 37), and then nobody can say which build has which
-   fix. If one platform's upload fails, fix it and upload that platform under
-   the same number; if its number is refused, claim a new number and send both
-   again.
-2. **Ship both apps: `Scripts/ship-testflight.sh`.** From a clean, committed
-   tree, it archives the iPhone and the Mac app from HEAD in a fresh worktree
-   (so nothing uncommitted — yours or another session's — gets in), checks
-   both archives carry the claimed number and the iPhone its upload
-   extension, and uploads both. It refuses a number nobody claimed, or one
-   already uploaded from this Mac, and says plainly if either upload failed.
+   **Every upload is all three apps, iPhone, Mac and Apple TV, from the same
+   commit under the same number** — even when only one of them changed.
+   Shipping one alone left them on different numbers with different code (on
+   November 13 the Mac was on 36 and the iPhone on 37), and then nobody can
+   say which build has which fix. If one platform's upload fails, fix it and upload that platform under
+   the same number; if its number is refused, claim a new number and send all
+   three again.
+2. **Ship all three apps: `Scripts/ship-testflight.sh`.** From a clean,
+   committed tree, it archives the iPhone, Mac and Apple TV apps from HEAD in a
+   fresh worktree (so nothing uncommitted — yours or another session's — gets
+   in), checks every archive carries the claimed number and the iPhone its
+   upload extension, and uploads all three. It refuses a number nobody
+   claimed, or one already uploaded from this Mac, and says plainly if any
+   upload failed.
    On success it also deletes its own DerivedData and the `.xcdistributionlogs`
    it wrote (about 310 MB per upload); on failure it keeps them for debugging.
    Afterwards, `Scripts/cleanup.sh` lists the old archives, and
@@ -49,8 +50,8 @@ will take it. The server has its own document — see DEPLOY.md.
 
    By hand, only if the script can't be used: `xcodegen generate`, then in
    Xcode **Product → Archive** for `FrameStation-iOS` on **Any iOS Device** and
-   again for `FrameStation-macOS`, then Organizer → **Distribute App →
-   TestFlight & App Store** for each. If Xcode offers to manage the version and
+   again for `FrameStation-macOS` and `FrameStation-tvOS`, then Organizer →
+   **Distribute App → TestFlight & App Store** for each. If Xcode offers to manage the version and
    build number, turn it off: it renumbers the upload when the number is taken
    and `project.yml` falls behind without a word — an archive of build 2 went
    up as build 3 that way on October 23.
@@ -63,11 +64,11 @@ should change. The build number goes up every single time.
 
 **Once it has processed, every time:**
 
-4. Add it to the **Family Testing** group, iOS and Mac — the same number on
-   both. Who is in the group doesn't change here.
+4. Add it to the **Family Testing** group, iOS, Mac and Apple TV — the same
+   number on all three. Who is in the group doesn't change here.
 5. Fill in **What to Test**: a few plain lines for family on what changed and
    what to try.
-6. **Expire the builds before it**, on both, so no one stays on an old one.
+6. **Expire the builds before it**, on all three, so no one stays on an old one.
 
 ## What the project already satisfies
 
@@ -175,6 +176,7 @@ writes every platform's catalog in one pass, which is the point of it.
   profile carrying the sandbox entitlement. Same account, same first-time
   automatic creation as iOS.
 
-TestFlight covers macOS, so family can test the Mac app the same way. tvOS has
-no TestFlight of its own — testers install it from the App Store tab on the
-Apple TV once they are in a TestFlight group for the app.
+TestFlight covers macOS, so family can test the Mac app the same way. It
+covers tvOS too: testers install the TestFlight app from the App Store on the
+Apple TV itself, signed in with the Apple Account they were invited under, and
+FrameStation is listed there.

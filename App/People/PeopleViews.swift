@@ -438,7 +438,7 @@ struct PeopleListView: View {
                         } label: {
                             MorePeopleRow(session: session, spaceID: space.id, people: more)
                         }
-                        .buttonStyle(.plain)
+                        .contentButton(.card)
                         .padding(.horizontal, layout.margin)
                         .modifier(StandsAsideWhileSelecting(isSelecting: isSelectingNow))
                     }
@@ -454,7 +454,7 @@ struct PeopleListView: View {
                                 count: removed.count == 1 ? "1 person" : "\(removed.count) people"
                             )
                         }
-                        .buttonStyle(.plain)
+                        .contentButton(.pill)
                         .padding(.horizontal, layout.margin)
                         .modifier(StandsAsideWhileSelecting(isSelecting: isSelecting))
                     }
@@ -464,7 +464,7 @@ struct PeopleListView: View {
                 .padding(.bottom, 24)
             }
         }
-        .navigationTitle(title)
+        .screenTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         // While picking, a pill says what's picked where the tab bar was, as
@@ -514,7 +514,7 @@ struct PeopleListView: View {
         } label: {
             PersonTile(session: session, spaceID: space.id, person: person, side: side)
         }
-        .buttonStyle(.plain)
+        .contentButton(.card)
         #else
         if isSelecting {
             let isPicked = picked.contains(person.id)

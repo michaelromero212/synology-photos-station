@@ -1203,7 +1203,7 @@ ThumbHash decoding. XcodeGen project layout, same as ReelStation.
 | iOS | Full — backup, browse, upload, share, free up space |
 | iPadOS | Full, sidebar layout |
 | macOS | **View-only.** Same sidebar layout as iPadOS. No Photos backup. |
-| tvOS | View-only, 10-foot layout, slideshow. Reuse ReelStation's focus handling. |
+| tvOS | View-only, 10-foot layout. The library runs newest first, left and right turn the photos, and signing in is laid out like ReelStation's (`TVSignInView`). Focus is drawn by `contentButton` in `TVFocus`. No slideshow yet. |
 
 ### Grid performance
 
@@ -1979,8 +1979,8 @@ a text field is being edited, and ⌘← and ⌘→ still move between videos.
 On tvOS the clip plays full screen in `AVPlayerViewController` (`TVPlayerView`), so
 the Siri Remote works natively: click or Play/Pause, left and right to skip, swipe to
 scrub, and Menu hides the transport and then leaves. The bottom action bar is hidden
-for video, and its actions (Favorite, Info, Previous and Next Video, Add to Shared
-Space) appear as custom menu items in the transport bar.
+for video, and its actions (Favorite, Info, Previous and Next — the photo or
+clip on either side — and Add to Shared Space) appear as custom menu items in the transport bar.
 
 ### Information panel
 

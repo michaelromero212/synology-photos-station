@@ -571,7 +571,7 @@ struct AlbumsView: View {
                 ProgressView()
             }
         }
-        .navigationTitle("Albums")
+        .screenTitle("Albums", onTV: nil)
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         // No Edit here. An album's settings — its name, who sees it, deleting
@@ -580,6 +580,10 @@ struct AlbumsView: View {
         // at. This page had an Edit mode that badged every card and turned a
         // tap into "settings" instead of "open", which put a second meaning on
         // every card here for the sake of an occasional rename.
+        //
+        // And no New Album on a television, which is for looking: albums are
+        // made on the devices that have the photos and a keyboard.
+        #if !os(tvOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -594,7 +598,6 @@ struct AlbumsView: View {
                 NewAlbumSheet(session: session, store: store) { _ in showCreate = false }
             }
         }
-        #if !os(tvOS)
         .sheet(item: $naming) { collection in
             if let space = session.personalSpace {
                 NameOccasionSheet(
@@ -792,6 +795,9 @@ struct AlbumsView: View {
                     .transition(.opacity)
             }
         }
+        // The remote goes down the page a section at a time: from the far end
+        // of a long row, Down skipped every shorter one below it.
+        .focusBand()
     }
 
     /// The cards the server picked for today, along the top: what's tied to
@@ -898,7 +904,7 @@ struct AlbumsView: View {
                                     session: session, spaceID: space.id, person: person, side: side
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .contentButton(.card)
                             #if !os(tvOS)
                             .modifier(RemovesFromPeople(session: session, spaceID: space.id, person: person))
                             #endif
@@ -1159,7 +1165,7 @@ struct AlbumsView: View {
                             } label: {
                                 TraditionTile(tradition: tradition, side: side, loader: session.loader)
                             }
-                            .buttonStyle(.plain)
+                            .contentButton(.card)
                         }
                     }
                 }
@@ -1194,7 +1200,7 @@ struct AlbumsView: View {
                                 count: type.count
                             )
                         }
-                        .buttonStyle(.plain)
+                        .contentButton(.pill)
                     }
                 }
             }
@@ -1227,14 +1233,14 @@ struct AlbumsView: View {
                         count: found.recentlyDeleted?.count ?? 0
                     )
                 }
-                .buttonStyle(.plain)
+                .contentButton(.pill)
                 if let recent = found.recentlyAdded {
                     NavigationLink {
                         CollectionDetailView(session: session, space: space, collection: recent)
                     } label: {
                         CollectionsPill(title: recent.title, symbol: "clock", count: recent.count)
                     }
-                    .buttonStyle(.plain)
+                    .contentButton(.pill)
                 }
                 if placeTotal > 0 {
                     NavigationLink {
@@ -1242,7 +1248,7 @@ struct AlbumsView: View {
                     } label: {
                         CollectionsPill(title: "Places", symbol: "map", count: placeTotal)
                     }
-                    .buttonStyle(.plain)
+                    .contentButton(.pill)
                 }
             }
         }
@@ -1491,7 +1497,7 @@ struct CollectionCard: View {
                 CollectionCover(covers: collection.covers, loader: session.loader, size: 512)
             }
         }
-        .buttonStyle(.plain)
+        .contentButton(.card)
     }
 }
 
@@ -1508,6 +1514,13 @@ struct MemoryCard: View {
         /// two across a phone covered most of its picture and cut its dates
         /// off.
         case tile(side: CGFloat)
+
+        var focusLook: FocusLook {
+            switch self {
+            case .hero: .hero
+            case .tile: .card
+            }
+        }
     }
 
     let session: AppSession
@@ -1536,7 +1549,7 @@ struct MemoryCard: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .contentButton(look.focusLook)
         .nameable(card, onName: onName)
     }
 }
@@ -1567,7 +1580,7 @@ struct PlacesCard: View {
                 )
             }
         }
-        .buttonStyle(.plain)
+        .contentButton(.card)
     }
 }
 
@@ -1586,7 +1599,7 @@ struct RecentlyDeletedCard: View {
                 SymbolCover(symbol: "trash", colors: [Color(white: 0.45), Color(white: 0.22)])
             }
         }
-        .buttonStyle(.plain)
+        .contentButton(.card)
     }
 }
 
@@ -1687,7 +1700,8 @@ struct AlbumCell: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .contentButton(.card)
+        #if !os(tvOS)
         .contextMenu {
             if album.mayManage {
                 Button(role: .destructive) {
@@ -1697,6 +1711,7 @@ struct AlbumCell: View {
                 }
             }
         }
+        #endif
         // On the card, not the page: where the question appears as a
         // popover, it points at the album it's asking about.
         .confirmationDialog(
@@ -1727,7 +1742,7 @@ struct LibraryCell: View {
                 side: side, loader: session.loader
             )
         }
-        .buttonStyle(.plain)
+        .contentButton(.card)
     }
 }
 
@@ -1763,7 +1778,9 @@ extension CollectionsEmptyCard {
     static func noAlbums(create: (() -> Void)?) -> CollectionsEmptyCard {
         CollectionsEmptyCard(
             symbol: "rectangle.stack", title: "No Albums Yet",
-            message: "Make an album to keep photos together. Only you will see it.",
+            message: create == nil
+                ? "Albums you make on your other devices appear here."
+                : "Make an album to keep photos together. Only you will see it.",
             actionTitle: "Create", action: create
         )
     }
@@ -1773,8 +1790,10 @@ extension CollectionsEmptyCard {
     static func noSharedAlbums(start: (() -> Void)?) -> CollectionsEmptyCard {
         CollectionsEmptyCard(
             symbol: "person.2", title: "No Shared Albums Yet",
-            message: "Share photos and videos with just the people you choose, "
-                + "and let them add their own.",
+            message: start == nil
+                ? "Albums shared with you appear here."
+                : "Share photos and videos with just the people you choose, "
+                    + "and let them add their own.",
             actionTitle: "Start Sharing", action: start
         )
     }

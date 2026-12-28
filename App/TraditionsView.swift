@@ -32,14 +32,14 @@ struct TraditionListView: View {
                         } label: {
                             TraditionTile(tradition: tradition, side: side, loader: session.loader)
                         }
-                        .buttonStyle(.plain)
+                        .contentButton(.card)
                     }
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
             }
         }
-        .navigationTitle("Over the Years")
+        .screenTitle("Over the Years")
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
         // Its covers are the page's, and hold still with them. See
@@ -75,7 +75,7 @@ struct TraditionView: View {
             // Its years' covers are the page's, and hold still with them. See
             // `CollectionsStore.take`.
             .holdsCovers(store)
-            .navigationTitle(tradition.title)
+            .screenTitle(tradition.title)
             // The floating tab bar is drawn over this — see `FloatingTabBar`.
             .floatingTabBarClearance()
             #if os(iOS)
@@ -136,7 +136,7 @@ struct TraditionView: View {
                                     )
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .contentButton(.card)
                         }
                     }
                 }

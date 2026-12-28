@@ -231,7 +231,7 @@ struct CollectionsSectionHeader: View {
                     } label: {
                         heading(chevron: true)
                     }
-                    .buttonStyle(.plain)
+                    .contentButton(.text)
                     #if os(macOS)
                     .help("Show All \(title)")
                     #endif
@@ -239,7 +239,7 @@ struct CollectionsSectionHeader: View {
                     NavigationLink(value: route) {
                         heading(chevron: true)
                     }
-                    .buttonStyle(.plain)
+                    .contentButton(.text)
                     #if os(macOS)
                     .help("Show All \(title)")
                     #endif
@@ -810,7 +810,7 @@ struct CollectionsSectionScreen<Cards: View>: View {
                 .padding(.vertical, CollectionsLayout.pagePadding)
             }
         }
-        .navigationTitle(title)
+        .screenTitle(title)
         // The floating tab bar is drawn over this — see `FloatingTabBar`.
         .floatingTabBarClearance()
     }

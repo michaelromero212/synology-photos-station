@@ -343,6 +343,10 @@ targets:
         NSLocalNetworkUsageDescription: FrameStation connects to your NAS over your home network to browse your family library.
         NSBonjourServices:
           - _framestation._tcp
+        # As on iOS: a NAS at home may answer on plain HTTP, and the sign-in
+        # screen offers it. Cleartext to the internet stays blocked.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.michaelromero.FrameStation

@@ -13,7 +13,7 @@ struct TVTransportActions {
     var isFavorite: Bool
     var toggleFavorite: () -> Void
     var showInfo: () -> Void
-    /// Nil when there is no other video from this day in that direction.
+    /// The photo or clip either side; nil at the end.
     var previous: (() -> Void)?
     var next: (() -> Void)?
     /// Where this clip can be added, and whether it already has been.
@@ -36,8 +36,8 @@ struct TVTransportActions {
             },
         ]
         for (title, image, action) in [
-            ("Previous Video", "backward.end", previous),
-            ("Next Video", "forward.end", next),
+            ("Previous", "backward.end", previous),
+            ("Next", "forward.end", next),
         ] {
             guard let action else { continue }
             items.append(UIAction(title: title, image: UIImage(systemName: image)) { _ in action() })
