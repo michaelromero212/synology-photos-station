@@ -138,16 +138,37 @@ jobs:
   # Every run builds the image and starts it; only main and release tags
   # publish it. The NAS pulls :latest, so nothing reaches it that hasn't
   # migrated a real database, answered /health and taken an upload first.
+  #
+  # It waits for the Mac tests and stops if they fail, but not if GitHub never
+  # had a Mac to run them on: from 2026-12-28 most runs were canceled that way
+  # after fifteen minutes, with nothing published. A job no runner took ends as
+  # "cancelled", and so does one that hung, so the first step tells them apart.
   image:
     name: Container image
     needs: [server-linux, kit-tests]
+    if: ${{ !cancelled() && needs.server-linux.result == 'success' && contains(fromJSON('["success", "cancelled"]'), needs.kit-tests.result) }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       packages: write
     env:
       PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     steps:
+      - name: The Mac tests never started
+        if: needs.kit-tests.result == 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name == "FrameStationKit tests") | .steps | length')
+          if [ "$steps" != 0 ]; then
+            echo "::error::The FrameStationKit tests started and didn't finish, so no image."
+            exit 1
+          fi
+          echo "::warning::GitHub had no Mac for the FrameStationKit tests. This image has only the ones run before the push."
+
       - uses: actions/checkout@v6
 
       - name: Set up Buildx

@@ -58,8 +58,14 @@ an app-only commit (FrameStationKit, `App/`) never busts the compile layer. The
 revision stamp sits in the last layer, so it changes on every commit without
 costing a rebuild.
 
+The run as a whole can say failed and the image still be published: when GitHub
+has no Mac free, the two Mac jobs are canceled after about fifteen minutes
+without starting, and the image goes ahead without them. Mac tests that ran and
+failed still stop it. So look at the **Container image** job, not the run, and
+have run the FrameStationKit tests on this Mac before pushing.
+
 ```bash
-gh run list --limit 1
+gh run view $(gh run list --workflow ci.yml --limit 1 --json databaseId --jq '.[0].databaseId')
 ```
 
 **3. Pull and restart.**
@@ -85,7 +91,11 @@ directory: Operation not permitted`.
 
 ```bash
 cd ~ && R=michaelromero212/synology-photos-station
-want=$(gh run list --repo $R --workflow ci.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
+want=""
+for run in $(gh run list --repo $R --workflow ci.yml --branch main --limit 30 --json databaseId --jq '.[].databaseId'); do
+  want=$(gh run view $run --repo $R --json headSha,jobs --jq 'select(any(.jobs[]; .name == "Container image" and .conclusion == "success")) | .headSha')
+  if [ -n "$want" ]; then break; fi
+done
 want_migrations=$(gh api "repos/$R/contents/Server/Sources/FrameStationServer/Migrations/SQL?ref=$want" --jq '[.[] | select(.name | endswith(".sql"))] | length')
 health=$(ssh -o ConnectTimeout=8 -o LogLevel=ERROR nas 'curl -s http://127.0.0.1:8080/health')
 have=$(printf '%s' "$health" | sed -n 's/.*"revision"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p')
@@ -112,19 +122,19 @@ else
 fi
 ```
 
-It asks GitHub for the newest commit on `main` that passed CI — the image a pull
-fetches — and asks the NAS which commit it is running: `/health` reports it as
-`revision`. The two needn't match for the NAS to be current. Every commit on
-`main` publishes an image, a docs-only one included, so what counts is whether
-anything changed under `Server/`, `Packages/FrameStationAPI/` or
-`docker-compose.yml` in between — the same definition as "Checking what's
-deployed without touching the NAS" below. Only the CI workflow counts: GitHub
-Pages runs `pages-build-deployment` on every push too, and before
-`--workflow ci.yml` its success right after a push named a commit whose image
-CI was still building. It also compares the migrations the
-NAS has applied with the ones in that commit. Tested against the NAS: current,
-a build a week stale (it lists the 19 server files since), and one docs-only
-commit behind (current).
+It asks GitHub for the newest commit on `main` whose **Container image** job
+passed — the image a pull fetches, whatever the rest of its run said — and asks
+the NAS which commit it is running: `/health` reports it as `revision`. The two
+needn't match for the NAS to be current. Every commit on `main` publishes an
+image, a docs-only one included, so what counts is whether anything changed
+under `Server/`, `Packages/FrameStationAPI/` or `docker-compose.yml` in between
+— the same definition as "Checking what's deployed without touching the NAS"
+below. Only the CI workflow counts: GitHub Pages runs `pages-build-deployment`
+on every push too, and before `--workflow ci.yml` its success right after a push
+named a commit whose image CI was still building. It also compares the
+migrations the NAS has applied with the ones in that commit. Tested against the
+NAS: current, a build a week stale (it lists the 19 server files since), and one
+docs-only commit behind (current).
 
 By hand, right after a push, the running commit against the one pushed —
 `/health` answers without SSH or sudo:
