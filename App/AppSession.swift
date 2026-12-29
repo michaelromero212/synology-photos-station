@@ -122,6 +122,13 @@ final class AppSession {
     let pendingUploads = PendingUploads()
     #endif
 
+    #if os(macOS)
+    /// Files on their way in from this Mac. Here rather than in the grid they
+    /// were dropped on, which goes when you look at another library: the queue
+    /// carried on, but how it was doing, and what had failed, went with it.
+    private(set) var macUploads = MacUploads()
+    #endif
+
     var selectedSpace: SpaceDTO?
 
     /// A `-FSServerURL` supplied at launch, if there was one.
@@ -394,6 +401,12 @@ final class AppSession {
         // Which of this phone's photos are which of that account's assets. Of
         // no use to whoever signs in next, and not theirs to hold.
         LocalOriginals.shared.forget()
+        #endif
+        #if os(macOS)
+        // A new one rather than an empty one: a file already being sent when
+        // this happens finishes with the old.
+        macUploads.stop()
+        macUploads = MacUploads()
         #endif
         user = nil
         spaces = []

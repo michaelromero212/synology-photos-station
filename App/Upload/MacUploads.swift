@@ -21,6 +21,12 @@ import UniformTypeIdentifiers
 /// same answers would be a second implementation that could only ever disagree
 /// with the first — and a wrong guess would stick, because the server only
 /// fills blanks and never overwrites.
+///
+/// A dropped connection used to fail every file in the queue, one after the
+/// other, with nothing to do about it but drop them all in again. Now the files
+/// wait and carry on when the NAS answers (`ServerWait`), what really can't be
+/// sent has a Try Again (`AddRetry` decides which is which), and the Mac isn't
+/// left to doze off in the middle of it (`keepAwake`).
 @Observable
 @MainActor
 final class MacUploads {
@@ -29,13 +35,17 @@ final class MacUploads {
         let id = UUID()
         let url: URL
         let filename: String
+        /// The library it goes to.
+        let spaceID: UUID
         /// The album it joins once it's in the library, if any. See
         /// `add(_:to:joining:client:)`.
         var album: UUID?
         var sent: Int64 = 0
         var total: Int64 = 0
-        var failure: String?
-        /// In flight in one of the pool's lanes, so no other lane claims it.
+        /// Taken by one of the pool's lanes, so no other lane claims it.
+        var isClaimed = false
+        /// Being read or sent right now, rather than waiting for the NAS or for
+        /// its next try.
         var isUploading = false
 
         var fraction: Double? {
@@ -60,6 +70,8 @@ final class MacUploads {
         let id: UUID
         let filename: String
         let outcome: Outcome
+        /// Why it failed, if it did.
+        var reason: String?
     }
 
     private(set) var queue: [Item] = []
@@ -71,6 +83,8 @@ final class MacUploads {
     private(set) var skipped = 0
     private(set) var finished: [Finished] = []
     private(set) var lastError: String?
+    /// The NAS can't be reached, and the queue is waiting for it.
+    private(set) var isWaitingForServer = false
 
     /// What a Mac may sensibly send. Anything else the picker or a drag offers
     /// is refused up front rather than uploaded and rejected later.
@@ -96,10 +110,11 @@ final class MacUploads {
         return min(1, (done + partial) / (done + outstanding))
     }
 
-    /// Errors are surfaced but never block the batch, so they are counted
-    /// separately rather than left only in `lastError` where a second failure
-    /// would erase the first.
-    private(set) var failed = 0
+    /// Errors are surfaced but never block the batch, so the files they stopped
+    /// are kept rather than left only in `lastError`, where a second failure
+    /// would erase the first. Kept whole, so that they can be tried again.
+    private(set) var failures: [Item] = []
+    var failed: Int { failures.count }
 
     /// Uploaded photos waiting to join their album, by album.
     ///
@@ -116,15 +131,17 @@ final class MacUploads {
     func reset() {
         guard queue.isEmpty else { return }
         completed = 0
-        failed = 0
+        failures.removeAll()
         skipped = 0
         finished.removeAll()
         lastError = nil
     }
 
     /// Records the fate of a file the queue has finished with, newest first.
-    private func recordFinished(_ item: Item, _ outcome: Outcome) {
-        finished.insert(Finished(id: item.id, filename: item.filename, outcome: outcome), at: 0)
+    private func recordFinished(_ item: Item, _ outcome: Outcome, reason: String? = nil) {
+        finished.insert(
+            Finished(id: item.id, filename: item.filename, outcome: outcome, reason: reason), at: 0
+        )
         if finished.count > 100 { finished.removeLast(finished.count - 100) }
     }
 
@@ -146,15 +163,44 @@ final class MacUploads {
         guard !files.isEmpty else { return }
 
         queue.append(contentsOf: files.map {
-            Item(url: $0, filename: $0.lastPathComponent, album: album)
+            Item(url: $0, filename: $0.lastPathComponent, spaceID: spaceID, album: album)
         })
         guard !isRunning else { return }
-        Task { await run(spaceID: spaceID, client: client) }
+        Task { await run(client: client) }
     }
 
-    private func run(spaceID: UUID, client: FrameStationClient) async {
+    /// Sends the ones that failed once more, from the start of their tries.
+    func tryAgain(client: FrameStationClient) {
+        let again = failures
+        guard !again.isEmpty else { return }
+        failures.removeAll()
+        lastError = nil
+        let ids = Set(again.map(\.id))
+        finished.removeAll { ids.contains($0.id) }
+        queue.append(contentsOf: again)
+        guard !isRunning else { return }
+        Task { await run(client: client) }
+    }
+
+    /// Looks for the NAS now rather than at the next check.
+    func checkNow() { server.checkNow() }
+
+    /// Drops everything, for an account that's signing out. The session starts
+    /// a new one of these for whoever is next (`AppSession.signOut`).
+    func stop() {
+        queue.removeAll()
+        failures.removeAll()
+        awaitingAlbum.removeAll()
+        server.stop()
+        letSleep()
+    }
+
+    private func run(client: FrameStationClient) async {
         isRunning = true
-        defer { isRunning = false }
+        defer {
+            isRunning = false
+            keepAwake()
+        }
 
         // A small pool of lanes rather than one serial pass, matching the backup
         // engine: while one lane holds a big video the others keep photos
@@ -165,22 +211,35 @@ final class MacUploads {
             await withTaskGroup(of: Void.self) { group in
                 for _ in 0..<UploadConcurrency.maxLanes {
                     group.addTask { @MainActor [weak self] in
-                        await self?.drainLane(spaceID: spaceID, client: client)
+                        await self?.drainLane(client: client)
                     }
                 }
             }
             // Inside the loop, so a file dropped while the last few join their
             // album is still picked up by the check below.
             await sendToAlbums(client: client)
-        } while queue.contains { !$0.isUploading }
+        } while queue.contains { !$0.isClaimed }
     }
 
-    /// One upload lane: claim the next waiting file, send it, repeat until there
-    /// is nothing left to claim.
-    private func drainLane(spaceID: UUID, client: FrameStationClient) async {
+    /// One upload lane: claim the next waiting file, see it through, repeat
+    /// until there is nothing left to claim.
+    private func drainLane(client: FrameStationClient) async {
         while let item = claimNext() {
+            await carry(item, client: client)
+            finish(item.id)
+        }
+    }
+
+    /// Sends one file, however many tries and outages that takes, or gives up
+    /// on it. One unreadable file must not strand the rest of a drop.
+    private func carry(_ item: Item, client: FrameStationClient) async {
+        var retry = AddRetry()
+        // Out of the queue only once it's finished with, or when `stop` has
+        // emptied it.
+        while queue.contains(where: { $0.id == item.id }) {
+            mark(item.id, isUploading: true)
             do {
-                let result = try await upload(item, to: spaceID, client: client)
+                let result = try await upload(item, to: item.spaceID, client: client)
                 // `deduplicated` is set only on the `.have` fast path, where the
                 // file was already in this user's library and nothing was sent —
                 // exactly the accidental re-upload to flag as a duplicate.
@@ -199,14 +258,107 @@ final class MacUploads {
                         await sendToAlbums(client: client)
                     }
                 }
+                return
             } catch {
-                // One unreadable file must not strand the rest of a drop.
-                lastError = error.localizedDescription
-                failed += 1
-                recordFinished(item, .failed)
+                let failure = TransferFailure.ofUpload(error)
+                let answers = failure == .authentication ? true : await Self.answers(client)
+                guard let sent = queue.first(where: { $0.id == item.id })?.sent else { return }
+                mark(item.id, isUploading: false)
+                switch retry.failed(failure, serverAnswers: answers, sent: sent) {
+                case .waitForServer:
+                    isWaitingForServer = true
+                    keepAwakeThroughOutage()
+                    await server.untilItAnswers { await Self.answers(client) }
+                    isWaitingForServer = false
+                case .again(let pause):
+                    try? await Task.sleep(for: .seconds(pause))
+                case .signIn:
+                    // Every other file will be told the same, and each is kept
+                    // for Try Again once someone has signed in.
+                    giveUp(item, because: "Sign in again, then try again.")
+                    return
+                case .giveUp:
+                    giveUp(item, because: failure == .unreachable
+                        ? "The connection kept dropping partway." : error.localizedDescription)
+                    return
+                }
             }
-            finish(item.id)
         }
+    }
+
+    private func giveUp(_ item: Item, because reason: String) {
+        lastError = reason
+        var kept = item
+        kept.sent = 0
+        kept.total = 0
+        kept.isClaimed = false
+        kept.isUploading = false
+        failures.append(kept)
+        recordFinished(item, .failed, reason: reason)
+    }
+
+    private let server = ServerWait()
+
+    /// Whether the NAS answers right now. One that answers with a refusal is
+    /// one that answered.
+    private static func answers(_ client: FrameStationClient) async -> Bool {
+        do {
+            _ = try await client.health()
+            return true
+        } catch {
+            return TransferFailure.classify(error) != .unreachable
+        }
+    }
+
+    // MARK: - Staying awake
+
+    /// Held while files are moving, so the Mac doesn't go to sleep under them.
+    ///
+    /// A Mac left alone sleeps after a few minutes, uploads or not, and a drop
+    /// of forty videos is precisely what someone starts and walks away from.
+    /// This is the ordinary way to say work is going on; closing the lid or
+    /// choosing Sleep still sleeps, and the upload carries on after.
+    @ObservationIgnored private var activity: (any NSObjectProtocol)?
+    /// When the outage being waited out began.
+    @ObservationIgnored private var outageAllowance: Task<Void, Never>?
+
+    /// How long a NAS that has gone away keeps the Mac up. Long enough for a
+    /// restart or an update, and not all night for one that's switched off.
+    private static let outageGrace: Duration = .seconds(15 * 60)
+
+    private func keepAwake() {
+        let isBusy = isRunning && queue.contains { $0.isUploading }
+        if isBusy {
+            outageAllowance?.cancel()
+            outageAllowance = nil
+            guard activity == nil else { return }
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiated, reason: "Uploading photos and videos to your NAS"
+            )
+        } else if !isRunning || (outageAllowance == nil && isWaitingForServer) {
+            letSleep()
+        }
+    }
+
+    /// Stays awake for a while in case the NAS is only restarting: the Mac may
+    /// have been left long enough to sleep the moment nothing holds it, and
+    /// then nobody would be there to notice the NAS come back.
+    private func keepAwakeThroughOutage() {
+        guard activity != nil, outageAllowance == nil else { return }
+        outageAllowance = Task { [weak self] in
+            try? await Task.sleep(for: Self.outageGrace)
+            guard !Task.isCancelled, let self else { return }
+            self.outageAllowance = nil
+            self.letSleep()
+        }
+    }
+
+    private func letSleep() {
+        outageAllowance?.cancel()
+        outageAllowance = nil
+        guard let activity else { return }
+        ProcessInfo.processInfo.endActivity(activity)
+        self.activity = nil
     }
 
     /// Puts what's waiting into its albums. Taken out before the request, so
@@ -233,9 +385,15 @@ final class MacUploads {
     /// synchronous on the main actor, so two lanes can never claim the same file
     /// — the mark lands before any other lane's claim runs.
     private func claimNext() -> Item? {
-        guard let index = queue.firstIndex(where: { !$0.isUploading }) else { return nil }
-        queue[index].isUploading = true
+        guard let index = queue.firstIndex(where: { !$0.isClaimed }) else { return nil }
+        queue[index].isClaimed = true
         return queue[index]
+    }
+
+    private func mark(_ id: UUID, isUploading: Bool) {
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue[index].isUploading = isUploading
+        keepAwake()
     }
 
     /// Drops a finished file from the queue — it lives in `finished` now.
@@ -293,7 +451,8 @@ final class MacUploads {
     private func record(_ phase: FileUpload.Phase, for id: UUID) {
         guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
         if case .sending(let sent, let total) = phase {
-            queue[index].sent = sent
+            // Never backwards: a chunk that's sent again starts its count over.
+            queue[index].sent = max(queue[index].sent, sent)
             queue[index].total = total
         }
     }

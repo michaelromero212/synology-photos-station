@@ -50,6 +50,9 @@ enum FileUpload {
         /// Reading the file and hashing it. For a 4 GB video this is not a
         /// brief moment.
         case preparing
+        /// Being fetched from iCloud first, and how far that has got, for a
+        /// photo this phone keeps only a small copy of.
+        case fetching(Double)
         /// `sent` of `total` bytes on the wire.
         case sending(sent: Int64, total: Int64)
     }
@@ -105,7 +108,7 @@ enum FileUpload {
             UploadProbeRequest(
                 spaceID: spaceID, sha256: digest, byteSize: size,
                 filename: descriptor.filename, isAutomaticBackup: isAutomaticBackup,
-                commit: commitRequest
+                commit: commitRequest, chunkSize: await wantedChunkSize(for: size)
             )
         )
 
@@ -191,6 +194,52 @@ enum FileUpload {
                 deduplicated: false, addedToSpace: true, byteSize: size, sha256: digest
             )
         }
+    }
+
+    /// The chunk size to ask the NAS for, or nil for the usual one.
+    ///
+    /// Smaller on cellular or a personal hotspot, where a few megabits a second
+    /// is ordinary and a 16 MB chunk can wait so long for its turn that the
+    /// NAS's proxy gives up on it (`UploadChunkSize.metered`). A file that fits
+    /// in one usual chunk is left as one: it would gain nothing, and photos
+    /// would lose the queue that keeps them ahead of videos
+    /// (`BackgroundTransfers.Lane`).
+    private static func wantedChunkSize(for size: Int64) async -> Int? {
+        #if os(iOS)
+        guard size > Int64(UploadChunkSize.standard) else { return nil }
+        let isMetered = await MainActor.run {
+            BackupRuntime.shared.connection?.isMetered ?? false
+        }
+        return isMetered ? UploadChunkSize.metered : nil
+        #else
+        return nil
+        #endif
+    }
+
+    // MARK: - Sending one chunk again
+
+    /// How many times in a row one chunk is sent before the file is given up
+    /// on for now, with nothing else of the file landing in between.
+    ///
+    /// One refusal used to end the file's whole run. The rest of its chunks
+    /// went on, but the app exported and hashed the video again from the start
+    /// to find that out, minutes of work and gigabytes of disk for one 16 MB
+    /// piece. Now that piece is sent again by itself. The waits between tries
+    /// add up to about half a minute, which covers a proxy that lost patience
+    /// or a connection that blinked; a longer outage is the queue's to wait
+    /// out.
+    private static let chunkTries = 5
+
+    /// Two seconds, then doubling.
+    private static func chunkPause(after tries: Int) -> Duration {
+        .seconds(2 << min(max(tries, 1) - 1, 3))
+    }
+
+    /// Whether a chunk that failed this way may go through if it's just sent
+    /// again. Not one the NAS turned down, and not one that was stopped.
+    private static func isWorthResending(_ error: any Error) -> Bool {
+        if (error as? URLError)?.code == .cancelled || error is CancellationError { return false }
+        return TransferFailure.ofUpload(error) == .unreachable
     }
 
     /// How many of one file's chunks are on the wire at once.
@@ -288,45 +337,64 @@ enum FileUpload {
 
                 group.addTask {
                     defer { try? FileManager.default.removeItem(at: part) }
-                    #if os(iOS)
-                    // Through the background session, so a chunk in flight when
-                    // iOS suspends us still lands.
-                    var request = try await client.chunkUploadRequest(
-                        uploadID: uploadID, index: index
-                    )
-                    if onlyUnmetered { request.restrictToUnmetered() }
-                    let (_, response) = try await BackgroundTransfers.shared.upload(
-                        request, fromFile: part,
-                        tag: ChunkTag(uploadID: uploadID, index: index, deferred: false, backup: true),
-                        shouldContinue: shouldContinue
-                    ) { sentInChunk in
-                        onPhase?(.sending(
-                            sent: progress.sending(index, sent: sentInChunk), total: total
-                        ))
-                    }
-                    guard let http = response as? HTTPURLResponse,
-                          (200..<300).contains(http.statusCode)
-                    else {
-                        throw UploadError.chunkRejected(
-                            (response as? HTTPURLResponse)?.statusCode ?? -1, index
-                        )
+                    var tries = 1
+                    var landedBefore = progress.landed
+                    while true {
+                        do {
+                            try await sendChunk(
+                                part, index: index, uploadID: uploadID, client: client,
+                                total: total, onlyUnmetered: onlyUnmetered, progress: progress,
+                                shouldContinue: shouldContinue, onPhase: onPhase
+                            )
+                            break
+                        } catch where isWorthResending(error) {
+                            if progress.landed > landedBefore {
+                                tries = 1
+                                landedBefore = progress.landed
+                            }
+                            guard tries < chunkTries else { throw error }
+                            _ = progress.sending(index, sent: 0)
+                            try await Task.sleep(for: chunkPause(after: tries))
+                            tries += 1
+                            if let shouldContinue, await !shouldContinue() {
+                                throw UploadError.pausedByCaller
+                            }
+                        }
                     }
                     onPhase?(.sending(sent: progress.finished(index, bytes: sent), total: total))
-                    #else
-                    // No background session to need: a Mac is not suspended out
-                    // from under an upload, so the chunk goes out on the
-                    // ordinary client and progress ticks once per chunk rather
-                    // than continuously.
-                    _ = try await client.uploadChunk(
-                        uploadID: uploadID, index: index, fileURL: part
-                    )
-                    onPhase?(.sending(sent: progress.finished(index, bytes: sent), total: total))
-                    #endif
                 }
                 inFlight += 1
             }
             try await group.waitForAll()
         }
+    }
+
+    /// Sends one chunk from its file and returns when the NAS has it.
+    private static func sendChunk(
+        _ part: URL, index: Int, uploadID: UUID, client: FrameStationClient, total: Int64,
+        onlyUnmetered: Bool, progress: ChunkProgress,
+        shouldContinue: (@Sendable () async -> Bool)?,
+        onPhase: (@Sendable (Phase) -> Void)?
+    ) async throws {
+        #if os(iOS)
+        // Through the background session, so a chunk in flight when iOS
+        // suspends us still lands.
+        var request = try await client.chunkUploadRequest(uploadID: uploadID, index: index)
+        if onlyUnmetered { request.restrictToUnmetered() }
+        let (_, response) = try await BackgroundTransfers.shared.upload(
+            request, fromFile: part,
+            tag: ChunkTag(uploadID: uploadID, index: index, deferred: false, backup: true),
+            shouldContinue: shouldContinue
+        ) { sentInChunk in
+            onPhase?(.sending(sent: progress.sending(index, sent: sentInChunk), total: total))
+        }
+        try checkChunk(response, index: index)
+        #else
+        // No background session to need: a Mac is not suspended out from under
+        // an upload, so the chunk goes out on the ordinary client and progress
+        // ticks once per chunk rather than continuously.
+        _ = try await client.uploadChunk(uploadID: uploadID, index: index, fileURL: part)
+        #endif
     }
 
     #if os(iOS)
@@ -428,16 +496,10 @@ enum FileUpload {
                 for (index, transfer) in adopted {
                     let bytes = length(of: index)
                     group.addTask {
-                        let response = try await transfers.completion(of: transfer) { sent in
-                            onPhase?(.sending(sent: progress.sending(index, sent: sent), total: total))
-                        }
-                        // Finished, so iOS is done with its file — the run that
-                        // wrote it isn't here to clear it up.
-                        try? FileManager.default.removeItem(
-                            at: ChunkTag.fileURL(uploadID: uploadID, index: index)
+                        try await land(
+                            transfer, index: index, bytes: bytes, uploadID: uploadID,
+                            total: total, progress: progress, onPhase: onPhase
                         )
-                        try checkChunk(response, index: index)
-                        onPhase?(.sending(sent: progress.finished(index, bytes: bytes), total: total))
                         return .chunk
                     }
                     traveling += 1
@@ -477,26 +539,10 @@ enum FileUpload {
                         )
                         let bytes = length(of: index)
                         group.addTask {
-                            let response: URLResponse
-                            do {
-                                response = try await transfers.completion(of: transfer) { sent in
-                                    onPhase?(.sending(
-                                        sent: progress.sending(index, sent: sent), total: total
-                                    ))
-                                }
-                            } catch is CancellationError {
-                                // Only the wait ended. iOS is still sending
-                                // this chunk, from this file.
-                                throw CancellationError()
-                            } catch {
-                                try? FileManager.default.removeItem(at: part)
-                                throw error
-                            }
-                            try? FileManager.default.removeItem(at: part)
-                            try checkChunk(response, index: index)
-                            onPhase?(.sending(
-                                sent: progress.finished(index, bytes: bytes), total: total
-                            ))
+                            try await land(
+                                transfer, index: index, bytes: bytes, uploadID: uploadID,
+                                total: total, progress: progress, onPhase: onPhase
+                            )
                             return .chunk
                         }
                         traveling += 1
@@ -526,7 +572,13 @@ enum FileUpload {
                 // later queued them again from the background, where iOS may
                 // hold them for Wi-Fi: the five-hour upload this design exists
                 // to prevent. Left alone they are still queued from the front,
-                // and the next try's probe finds them and waits instead.
+                // and the next try's probe finds them and waits instead. That
+                // refused chunk is sent again on its own these days (`land`),
+                // so getting here with one means that didn't help either.
+                //
+                // The waits end first, so no chunk is about to be sent again
+                // once this file's are stopped. See `resend`.
+                group.cancelAll()
                 switch error {
                 case UploadError.pausedByCaller:
                     await transfers.cancel(uploadID: uploadID, backup: backup)
@@ -539,11 +591,62 @@ enum FileUpload {
                 handOffLog.error(
                     "stopped waiting on \(uploadID.uuidString, privacy: .public): \(Self.describe(error), privacy: .public)"
                 )
-                // The waits end now; the chunks don't.
-                group.cancelAll()
                 throw error
             }
         }
+    }
+
+    /// Waits for one chunk in iOS's hands to land, and sends it again by
+    /// itself if it's refused or dropped. See `chunkTries`.
+    ///
+    /// Its file stays until it has landed, since that's what it would be sent
+    /// again from, and goes when it has or when it's given up on. Not when only
+    /// the wait ended: iOS is still sending the chunk then, from that file.
+    private static func land(
+        _ first: ChunkTransfer, index: Int, bytes: Int64, uploadID: UUID, total: Int64,
+        progress: ChunkProgress, onPhase: (@Sendable (Phase) -> Void)?
+    ) async throws {
+        let transfers = BackgroundTransfers.shared
+        let part = ChunkTag.fileURL(uploadID: uploadID, index: index)
+        var transfer = first
+        var tries = 1
+        var landedBefore = progress.landed
+        while true {
+            do {
+                let response = try await transfers.completion(of: transfer) { sent in
+                    onPhase?(.sending(sent: progress.sending(index, sent: sent), total: total))
+                }
+                try checkChunk(response, index: index)
+                break
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // As long as the file's other chunks keep landing, one that is
+                // turned away again and again is only waiting its turn.
+                if progress.landed > landedBefore {
+                    tries = 1
+                    landedBefore = progress.landed
+                }
+                guard isWorthResending(error), tries < chunkTries,
+                      FileManager.default.fileExists(atPath: part.path)
+                else {
+                    try? FileManager.default.removeItem(at: part)
+                    throw error
+                }
+                handOffLog.notice(
+                    "sending chunk \(index) of \(uploadID.uuidString, privacy: .public) again: \(Self.describe(error), privacy: .public)"
+                )
+                _ = progress.sending(index, sent: 0)
+                try await Task.sleep(for: chunkPause(after: tries))
+                tries += 1
+                guard let again = await transfers.resend(transfer, fromFile: part) else {
+                    throw Task.isCancelled ? CancellationError() : error
+                }
+                transfer = again
+            }
+        }
+        try? FileManager.default.removeItem(at: part)
+        onPhase?(.sending(sent: progress.finished(index, bytes: bytes), total: total))
     }
 
     /// An error's kind and code, without the URL a `URLError` carries.
@@ -588,6 +691,7 @@ enum FileUpload {
         private let alreadySent: Int64
         private let total: Int64
         private var finishedBytes: Int64 = 0
+        private var finishedChunks = 0
         private var traveling: [Int: Int64] = [:]
 
         init(alreadySent: Int64, total: Int64) {
@@ -609,7 +713,15 @@ enum FileUpload {
             defer { lock.unlock() }
             traveling[index] = nil
             finishedBytes += bytes
+            finishedChunks += 1
             return current
+        }
+
+        /// How many chunks have landed.
+        var landed: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return finishedChunks
         }
 
         /// Called with the lock held.

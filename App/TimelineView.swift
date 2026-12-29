@@ -237,7 +237,7 @@ struct TimelineView: View {
     /// Files on their way up from this Mac. No automatic backup and no Focused
     /// Backup here — a Mac is not suspended out from under a transfer, and it
     /// has no photo library of its own to sweep.
-    @State private var macUploads = MacUploads()
+    private var macUploads: MacUploads { session.macUploads }
     @State private var showFileImporter = false
     @State private var isDropTargeted = false
     @State private var showUploadQueue = false
@@ -3876,7 +3876,12 @@ struct TimelineView: View {
         // information.
         if macUploads.pending > 0 || macUploads.completed > 0 || macUploads.failed > 0 {
             ToolbarItem(placement: .primaryAction) {
-                MacUploadStatusButton(uploads: macUploads, isPresented: $showUploadQueue)
+                MacUploadStatusButton(
+                    uploads: macUploads, isPresented: $showUploadQueue,
+                    tryAgain: {
+                        if let client = session.client { macUploads.tryAgain(client: client) }
+                    }
+                )
             }
         }
         // No Select button. Pressing and holding a photo starts a selection

@@ -416,10 +416,14 @@ enum PhotoLibraryScanner {
     /// file-backed, so a `PHAsset` cannot be streamed straight to the network.
     /// `isNetworkAccessAllowed` matters just as much — with Optimize iPhone
     /// Storage on, the local copy may be a thumbnail and the original has to
-    /// come down from iCloud first.
-    static func export(_ resource: PHAssetResource, to url: URL) async throws {
+    /// come down from iCloud first. `onDownload` hears how far that has got.
+    static func export(
+        _ resource: PHAssetResource, to url: URL,
+        onDownload: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
+        options.progressHandler = onDownload
 
         try? FileManager.default.removeItem(at: url)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

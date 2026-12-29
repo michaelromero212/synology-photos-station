@@ -150,6 +150,9 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - com.michaelromero.FrameStation.backup
           - com.michaelromero.FrameStation.refresh
+          # Carrying on with photos just added once the app is put away. iOS
+          # wants these under the app's own bundle id. See AddingTime.
+          - $(PRODUCT_BUNDLE_IDENTIFIER).add
         # What the app shares with its background upload extension, and the
         # address that extension may upload to. See BackgroundUploadShared.
         FSAppGroup: $(APP_GROUP)

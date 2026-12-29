@@ -1576,7 +1576,7 @@ final class BackupEngine {
                 Task { @MainActor in
                     guard let self else { return }
                     switch phase {
-                    case .preparing:
+                    case .preparing, .fetching:
                         self.updateActive(localIdentifier) { $0.isPreparing = true }
                     case .sending(let sent, let total):
                         self.updateActive(localIdentifier) {

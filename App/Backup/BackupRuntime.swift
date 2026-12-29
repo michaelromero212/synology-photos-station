@@ -46,7 +46,9 @@ final class BackupRuntime {
         // background window instead would mean a phone that reconnects on the
         // sofa does nothing until iOS decides to wake us. `start()` checks the
         // settings itself, so this can't send with backup switched off.
-        monitor.onReconnect = { [weak created, weak self] in
+        monitor.onReconnect = { [weak created, weak self, weak session] in
+            // First, since the backup's run is waited for.
+            session?.pendingUploads.checkNow()
             await created?.start()
             await self?.onReconnect?()
         }

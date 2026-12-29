@@ -24,6 +24,12 @@ import SwiftData
 /// One registry for the app rather than one per grid: an upload outlives the
 /// view that started it, and has to be visible from the destination as well as
 /// the source.
+///
+/// A photo stays here until it's on the NAS or can't be sent. Losing the
+/// connection is neither: its tile waits, and it goes when the NAS answers
+/// again (`ServerWait`). One that really can't be sent is kept in `failures`,
+/// for `UploadFailurePill` to say so and offer to try again. See `AddRetry` for
+/// which is which.
 @Observable
 @MainActor
 final class PendingUploads {
@@ -33,9 +39,29 @@ final class PendingUploads {
         let capturedAt: Date
         let spaceID: UUID
         var state: UploadState
+        /// Who else wants to know where it landed, when it's being tried again
+        /// after the batch it came in has been answered: the album it was
+        /// picked for. See `upload`.
+        fileprivate var lateLanding: LateLanding?
     }
 
+    /// Told where photos landed, once they have.
+    typealias LateLanding = @MainActor ([UUID]) -> Void
+
     private(set) var items: [Item] = []
+
+    /// A photo that couldn't be sent, until someone tries it again or lets it
+    /// go. These used to drop out of the grid without a word.
+    struct Failure: Identifiable {
+        let id = UUID()
+        let localIdentifier: String
+        let capturedAt: Date
+        let spaceID: UUID
+        let reason: String
+        fileprivate var lateLanding: LateLanding?
+    }
+
+    private(set) var failures: [Failure] = []
 
     /// A photograph that has just reached the NAS, from this queue or from
     /// backup, held as a tile until the grid has the server's copy of it.
@@ -81,13 +107,24 @@ final class PendingUploads {
     /// does not survive termination, which is exactly where this started.
     private var context: ModelContext?
 
+    private var client: FrameStationClient?
+    /// Moves on when the account signs out, so what was in progress for it is
+    /// left alone when it returns.
+    private var generation = 0
+
     /// Adopts the store and picks up anything a previous run left behind.
     ///
     /// The resume is the whole point. A share of two hundred photos that was
     /// interrupted by iOS reclaiming the app used to leave nothing at all —
     /// no record of what was outstanding, and no way to finish it. Now the
     /// rows are still there and the batch carries on.
-    func attach(container: ModelContainer, client: FrameStationClient) async {
+    ///
+    /// Called at every sign-in, which is also what restarts photos that were
+    /// waiting for one.
+    func attach(container: ModelContainer, client: FrameStationClient) {
+        self.client = client
+        needsSignIn = false
+        defer { startLanes() }
         guard context == nil else { return }
         let context = ModelContext(container)
         self.context = context
@@ -104,9 +141,34 @@ final class PendingUploads {
             Item(localIdentifier: $0.localIdentifier, capturedAt: $0.capturedAt,
                  spaceID: $0.spaceID, state: .pending)
         }
-        for spaceID in Set(items.map(\.spaceID)) {
-            await drain(spaceID: spaceID, client: client)
+        failures = rows.filter { $0.state == .failed }.map {
+            Failure(localIdentifier: $0.localIdentifier, capturedAt: $0.capturedAt,
+                    spaceID: $0.spaceID, reason: $0.lastError ?? "")
         }
+    }
+
+    /// Lets go of everything when its account signs out. What was still to go
+    /// stays written down, for the same person signing back in; for anyone else
+    /// it's cleared (`BackupAccount.adopt`).
+    func detach() {
+        generation += 1
+        lanes = 0
+        claimed.removeAll()
+        sent.removeAll()
+        fractions.removeAll()
+        client = nil
+        context = nil
+        items.removeAll()
+        failures.removeAll()
+        placed.removeAll()
+        gaveUp.removeAll()
+        queuedInRun = 0
+        finishedInRun = 0
+        server.stop()
+        time.finish(success: false)
+        let waiting = watchers
+        watchers.removeAll()
+        for watcher in waiting { watcher.done.resume() }
     }
 
     /// What is still on its way into one space, in capture order.
@@ -142,18 +204,24 @@ final class PendingUploads {
 
     /// Uploads `assets` into `space`, keeping the grid informed as it goes.
     ///
-    /// Runs a bounded pool of `UploadConcurrency.maxLanes` lanes — the same pool
-    /// the backup queue uses now — so a share of several videos moves a few at a
+    /// Runs a bounded pool of `UploadConcurrency.maxLanes` lanes — the same size
+    /// the backup queue uses — so a share of several videos moves a few at a
     /// time instead of single-file, while the bound keeps it from saturating
     /// home wifi for the rest of the house. (It used to be serial "to match the
     /// backup queue"; the backup queue went parallel, so this follows.)
     ///
     /// Returns how many failed, and where the rest landed, for whoever wants
-    /// to say so or to do something with exactly those photos.
+    /// to say so or to do something with exactly those photos. That's when the
+    /// last of them has landed or been given up on, so it can be after an
+    /// outage of any length. One that failed and goes through later, from Try
+    /// Again, is told to `lateLanding` by itself.
     @discardableResult
     func upload(
-        _ assets: [PHAsset], to space: SpaceDTO, client: FrameStationClient
+        _ assets: [PHAsset], to space: SpaceDTO, client: FrameStationClient,
+        lateLanding: LateLanding? = nil
     ) async -> Batch {
+        guard !assets.isEmpty else { return Batch(failed: 0, placements: []) }
+        self.client = client
         let queued = assets.map {
             Item(
                 localIdentifier: $0.localIdentifier,
@@ -162,9 +230,12 @@ final class PendingUploads {
                 state: .pending
             )
         }
-        let keys = queued.map { Self.placementKey($0.localIdentifier, in: $0.spaceID) }
-        awaited.formUnion(keys)
-        items.append(contentsOf: queued)
+        for item in queued {
+            // Picked again after it had failed: this is its new try.
+            failures.removeAll {
+                $0.localIdentifier == item.localIdentifier && $0.spaceID == item.spaceID
+            }
+        }
         // Written down before a byte moves, so an interruption leaves a record
         // rather than a gap.
         if let context {
@@ -179,12 +250,28 @@ final class PendingUploads {
             }
             try? context.save()
         }
+        enqueue(queued)
+        // Not for a photo or two, which are gone before the app could be: the
+        // Lock Screen is for work someone might wonder about.
+        if assets.count > 10 || assets.contains(where: { $0.mediaType == .video }) {
+            time.ask(title: progressTitle, subtitle: progressSubtitle)
+        }
+        startLanes()
 
-        let failed = await drain(spaceID: space.id, client: client)
+        await settled(Set(queued.map(\.id)))
         completedBatches += 1
-        let placements = keys.compactMap { placed.removeValue(forKey: $0) }
-        awaited.subtract(keys)
-        return Batch(failed: failed, placements: placements)
+        let failed = Set(queued.map(\.id)).intersection(gaveUp).count
+        gaveUp.subtract(queued.map(\.id))
+        for item in queued {
+            guard let index = failures.firstIndex(where: {
+                $0.localIdentifier == item.localIdentifier && $0.spaceID == item.spaceID
+            }) else { continue }
+            failures[index].lateLanding = lateLanding
+        }
+        return Batch(
+            failed: failed,
+            placements: queued.compactMap { placed.removeValue(forKey: $0.id) }
+        )
     }
 
     /// What one batch did.
@@ -194,109 +281,346 @@ final class PendingUploads {
         let placements: [UUID]
     }
 
-    /// The photos a running batch is waiting to hear about, and where those
-    /// have landed. Only theirs: a photo resumed at launch has nobody waiting
-    /// for it, and keeping its placement would only grow this.
-    private var awaited: Set<String> = []
-    private var placed: [String: UUID] = [:]
-
-    private static func placementKey(_ localIdentifier: String, in spaceID: UUID) -> String {
-        "\(spaceID.uuidString)/\(localIdentifier)"
+    /// Sends the ones that couldn't be sent once more, from the start of their
+    /// tries.
+    func tryAgain() {
+        let again = failures
+        failures.removeAll()
+        for failure in again {
+            guard let row = row(localIdentifier: failure.localIdentifier, spaceID: failure.spaceID)
+            else { continue }
+            row.attempts = 0
+            row.state = .pending
+        }
+        try? context?.save()
+        enqueue(again.map {
+            Item(localIdentifier: $0.localIdentifier, capturedAt: $0.capturedAt,
+                 spaceID: $0.spaceID, state: .pending, lateLanding: $0.lateLanding)
+        })
+        time.ask(title: progressTitle, subtitle: progressSubtitle)
+        startLanes()
     }
 
-    /// Runs the lanes until this space has nothing outstanding.
-    ///
-    /// Shared by a fresh batch and by the resume at launch, so an interrupted
-    /// share finishes exactly the way it would have if nothing had happened.
-    @discardableResult
-    private func drain(spaceID: UUID, client: FrameStationClient) async -> Int {
-        await withTaskGroup(of: Int.self) { group -> Int in
-            for _ in 0..<UploadConcurrency.maxLanes {
-                group.addTask { @MainActor [weak self] in
-                    await self?.drainBatchLane(spaceID: spaceID, client: client) ?? 0
-                }
-            }
-            return await group.reduce(0, +)
+    /// Forgets the ones that couldn't be sent. They're still in Photos.
+    func dismissFailures() {
+        for failure in failures {
+            forget(localIdentifier: failure.localIdentifier, spaceID: failure.spaceID)
+        }
+        failures.removeAll()
+    }
+
+    // MARK: - While the app comes and goes
+
+    /// Looks for the NAS now rather than at the next check: the network is
+    /// back, or somebody has opened the app.
+    func checkNow() { server.checkNow() }
+
+    func appBecameActive() {
+        time.giveBack()
+        checkNow()
+    }
+
+    func appWentToBackground() {
+        if !items.isEmpty { time.appWentToBackground() }
+    }
+
+    private let server = ServerWait()
+    private let time = AddingTime()
+
+    private func serverAnswers() async -> Bool {
+        if let connection = BackupRuntime.shared.connection {
+            return await connection.confirmReachable()
+        }
+        guard let client else { return false }
+        do {
+            _ = try await client.health()
+            return true
+        } catch {
+            return TransferFailure.classify(error) != .unreachable
         }
     }
 
-    /// One lane: claim the next pending row for this space, send it, repeat.
-    /// Returns how many it failed, which the pool sums into the batch total.
-    private func drainBatchLane(spaceID: UUID, client: FrameStationClient) async -> Int {
-        var failed = 0
-        while let claimed = claimNext(in: spaceID) {
-            // The tile retires either way. A landed photo is now the server's
-            // to draw, and one that has given up has no business sitting in the
-            // grid pretending to be on its way — the picker reports the failure
-            // instead.
-            defer {
-                remove(claimed.id)
-                completedItems += 1
+    // MARK: - Who is waiting for what
+
+    /// Batches waiting for the last of their photos to land or be given up on.
+    @ObservationIgnored private var watchers: [Watcher] = []
+    /// Where the photos of a waiting batch have landed, by item. Only theirs: a
+    /// photo resumed at launch has nobody waiting for it, and keeping its
+    /// placement would only grow this.
+    @ObservationIgnored private var placed: [UUID: UUID] = [:]
+    /// And the ones of theirs that failed.
+    @ObservationIgnored private var gaveUp: Set<UUID> = []
+
+    private struct Watcher {
+        var ids: Set<UUID>
+        let done: CheckedContinuation<Void, Never>
+    }
+
+    private func settled(_ ids: Set<UUID>) async {
+        await withCheckedContinuation { watchers.append(Watcher(ids: ids, done: $0)) }
+    }
+
+    private func isWatched(_ id: UUID) -> Bool {
+        watchers.contains { $0.ids.contains(id) }
+    }
+
+    /// An item is finished with, one way or the other: its tile retires and
+    /// whoever was waiting for it hears.
+    private func settle(_ item: Item) {
+        items.removeAll { $0.id == item.id }
+        claimed.remove(item.id)
+        sent[item.id] = nil
+        fractions[item.id] = nil
+        finishedInRun += 1
+        completedItems += 1
+        for index in watchers.indices { watchers[index].ids.remove(item.id) }
+        let finished = watchers.filter(\.ids.isEmpty)
+        watchers.removeAll(where: \.ids.isEmpty)
+        for watcher in finished { watcher.done.resume() }
+        if items.isEmpty {
+            time.finish()
+            queuedInRun = 0
+            finishedInRun = 0
+        } else {
+            showProgress()
+        }
+    }
+
+    // MARK: - Progress, for the Lock Screen
+
+    /// How many have been queued since there was last nothing to send, and how
+    /// many of those are finished with.
+    @ObservationIgnored private var queuedInRun = 0
+    @ObservationIgnored private var finishedInRun = 0
+    /// How far each file in progress has got. Not observed: it changes many
+    /// times a second, and the grid draws from `items`.
+    @ObservationIgnored private var fractions: [UUID: Double] = [:]
+    /// The most of each file that has gone, for `AddRetry`.
+    @ObservationIgnored private var sent: [UUID: Int64] = [:]
+    @ObservationIgnored private var isWaitingForServer = false
+
+    private func enqueue(_ added: [Item]) {
+        items.append(contentsOf: added)
+        queuedInRun += added.count
+    }
+
+    private var progressTitle: String {
+        queuedInRun == 1 ? "Adding 1 Item" : "Adding \(queuedInRun) Items"
+    }
+
+    private var progressSubtitle: String {
+        if isWaitingForServer { return "Waiting for your NAS" }
+        return finishedInRun == 0 ? "Uploading" : "\(finishedInRun) of \(queuedInRun) added"
+    }
+
+    private func showProgress() {
+        guard queuedInRun > 0 else { return }
+        let done = Double(finishedInRun) + fractions.values.reduce(0, +)
+        time.show(
+            fraction: done / Double(queuedInRun),
+            title: progressTitle, subtitle: progressSubtitle
+        )
+    }
+
+    private func note(_ phase: AssetUploader.Phase, for id: UUID) {
+        guard claimed.contains(id) else { return }
+        // A download from iCloud is the first part of the way for a file that
+        // needs one. Reading and hashing are too short to have a share.
+        let soFar = fractions[id] ?? 0
+        switch phase {
+        case .preparing:
+            return
+        case .fetching(let fetched):
+            fractions[id] = max(soFar, fetched * 0.3)
+        case .sending(let bytes, let total):
+            guard total > 0 else { return }
+            sent[id] = max(sent[id] ?? 0, bytes)
+            fractions[id] = max(soFar, 0.3 + 0.7 * Double(bytes) / Double(total))
+        }
+        showProgress()
+    }
+
+    // MARK: - The lanes
+
+    /// How many lanes are running, for every space together.
+    @ObservationIgnored private var lanes = 0
+    /// The items a lane has taken, whether it's sending or waiting to.
+    @ObservationIgnored private var claimed: Set<UUID> = []
+    /// The NAS turned the sign-in away. Nothing goes until `attach`.
+    @ObservationIgnored private var needsSignIn = false
+
+    /// Brings the pool up to strength. Shared by a fresh batch, Try Again and
+    /// the resume at launch, so an interrupted share finishes exactly the way
+    /// it would have if nothing had happened.
+    private func startLanes() {
+        guard client != nil, !needsSignIn else { return }
+        let waiting = items.lazy.filter { !self.claimed.contains($0.id) }.count
+        for _ in 0..<min(waiting, UploadConcurrency.maxLanes - lanes) {
+            lanes += 1
+            let started = generation
+            Task {
+                while started == generation, let item = claimNext() {
+                    await carry(item)
+                }
+                if started == generation { lanes -= 1 }
             }
-            // Off the main actor. Describing reads the file's details from
-            // Photos, which loads them on demand: on the main thread that was
-            // the "Missing prefetched properties … on the main queue" warning,
-            // and a stall, once per file.
-            let identifier = claimed.localIdentifier
-            let prepared = await Task.detached(priority: .userInitiated) {
-                () -> (PHAsset, UploadDescriptor)? in
-                guard let asset = PhotoLibraryScanner.asset(for: identifier),
-                      let candidate = PhotoLibraryScanner.describe(asset)
-                else { return nil }
-                return (asset, UploadDescriptor(asset: asset, candidate: candidate))
-            }.value
-            guard let prepared else {
-                // Gone from the camera roll between queueing and sending.
-                // Nothing to retry and nothing to report as broken.
-                forget(localIdentifier: claimed.localIdentifier, spaceID: spaceID)
-                failed += 1
-                continue
-            }
-            let (asset, descriptor) = prepared
+        }
+    }
+
+    /// Takes the next photo nobody has — atomic because it is synchronous on
+    /// the main actor, so no two lanes take the same one. The asset is refetched
+    /// by local id inside the lane rather than captured, so no `PHAsset`
+    /// crosses a task boundary.
+    private func claimNext() -> Item? {
+        guard !needsSignIn, let item = items.first(where: { !claimed.contains($0.id) })
+        else { return nil }
+        claimed.insert(item.id)
+        return item
+    }
+
+    /// Sees one photo through: sent, however many tries and outages that takes,
+    /// or given up on.
+    private func carry(_ item: Item) async {
+        let started = generation
+        var retry = AddRetry(
+            failures: row(localIdentifier: item.localIdentifier, spaceID: item.spaceID)?.attempts ?? 0
+        )
+        while true {
+            guard let client else { return }
+            show(item, as: .uploading)
             do {
-                let result = try await AssetUploader.send(
-                    asset,
-                    descriptor: descriptor,
-                    to: spaceID,
-                    client: client
-                )
-                // The server has the file and will get to a thumbnail of it in
-                // its own time; this phone has one now. See `LocalOriginals`.
-                if let assetID = result.assetID {
-                    LocalOriginals.shared.record(
-                        assetID: assetID, localIdentifier: claimed.localIdentifier
-                    )
-                }
-                let key = Self.placementKey(claimed.localIdentifier, in: spaceID)
-                if awaited.contains(key), let placement = result.spaceAssetID {
-                    placed[key] = placement
-                }
-                // Before the `defer` above lets go of the pending tile, so the
-                // photograph is never absent from the grid in between. Not for
-                // a photo this space already had: nothing new arrives to take
-                // the tile's place, and it would stand beside the copy already
-                // there. A photo the NAS had *elsewhere* does count — sharing
-                // one that's already backed up still adds it here.
-                if result.addedToSpace {
-                    noteLanded(
-                        claimed.localIdentifier, capturedAt: claimed.capturedAt,
-                        spaceID: spaceID
-                    )
-                }
-                forget(localIdentifier: claimed.localIdentifier, spaceID: spaceID)
+                try await send(item, client: client, started: started)
+                return
             } catch {
-                // Three attempts, matching the backup queue. A share that hit
-                // one bad moment on the wifi used to be reported as a failure
-                // and forgotten; now it is still written down, and the next
-                // launch picks it up.
-                failed += 1
-                record(
-                    failure: error, localIdentifier: claimed.localIdentifier,
-                    spaceID: spaceID
-                )
+                guard started == generation else { return }
+                let failure = TransferFailure.ofUpload(error)
+                let answers = failure == .authentication ? true : await serverAnswers()
+                guard started == generation else { return }
+                let next = retry.failed(failure, serverAnswers: answers, sent: sent[item.id] ?? 0)
+                record(retry.failures, error, for: item)
+                // Still its own tile, waiting rather than going.
+                show(item, as: .pending)
+                switch next {
+                case .waitForServer:
+                    // So the pill over the tab bar says why nothing's moving.
+                    BackupRuntime.shared.connection?.noteFailure(.unreachable)
+                    isWaitingForServer = true
+                    showProgress()
+                    await server.untilItAnswers { [weak self] in
+                        await self?.serverAnswers() ?? true
+                    }
+                    guard started == generation else { return }
+                    isWaitingForServer = false
+                    showProgress()
+                case .again(let pause):
+                    try? await Task.sleep(for: .seconds(pause))
+                    guard started == generation else { return }
+                case .signIn:
+                    needsSignIn = true
+                    claimed.remove(item.id)
+                    time.finish(success: false)
+                    return
+                case .giveUp:
+                    giveUp(item, because: failure == .unreachable
+                        ? "The connection kept dropping partway." : error.localizedDescription)
+                    return
+                }
             }
         }
-        return failed
+    }
+
+    /// One try at one photo. Returns when it's on the NAS, or gone from this
+    /// phone's library.
+    private func send(_ item: Item, client: FrameStationClient, started: Int) async throws {
+        // Off the main actor. Describing reads the file's details from
+        // Photos, which loads them on demand: on the main thread that was
+        // the "Missing prefetched properties … on the main queue" warning,
+        // and a stall, once per file.
+        let identifier = item.localIdentifier
+        let prepared = await Task.detached(priority: .userInitiated) {
+            () -> (PHAsset, UploadDescriptor)? in
+            guard let asset = PhotoLibraryScanner.asset(for: identifier),
+                  let candidate = PhotoLibraryScanner.describe(asset)
+            else { return nil }
+            return (asset, UploadDescriptor(asset: asset, candidate: candidate))
+        }.value
+        guard started == generation else { return }
+        guard let (asset, descriptor) = prepared else {
+            // Gone from the camera roll between queueing and sending.
+            // Nothing to retry and nothing to report as broken.
+            forget(localIdentifier: identifier, spaceID: item.spaceID)
+            if isWatched(item.id) { gaveUp.insert(item.id) }
+            settle(item)
+            return
+        }
+        let id = item.id
+        let result = try await AssetUploader.send(
+            asset,
+            descriptor: descriptor,
+            to: item.spaceID,
+            client: client,
+            onPhase: { [weak self] phase in
+                Task { @MainActor in self?.note(phase, for: id) }
+            }
+        )
+        // The server has the file and will get to a thumbnail of it in
+        // its own time; this phone has one now. See `LocalOriginals`.
+        if let assetID = result.assetID {
+            LocalOriginals.shared.record(assetID: assetID, localIdentifier: identifier)
+        }
+        guard started == generation else { return }
+        if let placement = result.spaceAssetID {
+            if isWatched(id) {
+                placed[id] = placement
+            } else {
+                item.lateLanding?([placement])
+            }
+        }
+        // Before the pending tile is let go of, so the photograph is never
+        // absent from the grid in between. Not for a photo this space already
+        // had: nothing new arrives to take the tile's place, and it would stand
+        // beside the copy already there. A photo the NAS had *elsewhere* does
+        // count — sharing one that's already backed up still adds it here.
+        if result.addedToSpace {
+            noteLanded(identifier, capturedAt: item.capturedAt, spaceID: item.spaceID)
+        }
+        forget(localIdentifier: identifier, spaceID: item.spaceID)
+        settle(item)
+    }
+
+    /// Out of tries. The tile goes, since nothing is on its way any more, and
+    /// the photo is kept where `UploadFailurePill` can say so.
+    private func giveUp(_ item: Item, because reason: String) {
+        if let row = row(localIdentifier: item.localIdentifier, spaceID: item.spaceID) {
+            row.state = .failed
+            row.lastError = reason
+            try? context?.save()
+        }
+        failures.append(Failure(
+            localIdentifier: item.localIdentifier, capturedAt: item.capturedAt,
+            spaceID: item.spaceID, reason: reason, lateLanding: item.lateLanding
+        ))
+        if isWatched(item.id) { gaveUp.insert(item.id) }
+        settle(item)
+    }
+
+    /// Shows where a photo has got to, on its tile and on disk, so a run that
+    /// dies mid-file is recognizable as one that was in flight.
+    private func show(_ item: Item, as state: UploadState) {
+        if let index = items.firstIndex(where: { $0.id == item.id }), items[index].state != state {
+            items[index].state = state
+        }
+        if let row = row(localIdentifier: item.localIdentifier, spaceID: item.spaceID) {
+            row.state = state == .uploading ? .uploading : .pending
+            try? context?.save()
+        }
+    }
+
+    private func record(_ failures: Int, _ error: any Error, for item: Item) {
+        guard let row = row(localIdentifier: item.localIdentifier, spaceID: item.spaceID)
+        else { return }
+        row.attempts = failures
+        row.lastError = error.localizedDescription
     }
 
     /// Drops the row for a photo that no longer needs one.
@@ -304,18 +628,6 @@ final class PendingUploads {
         guard let context, let row = row(localIdentifier: localIdentifier, spaceID: spaceID)
         else { return }
         context.delete(row)
-        try? context.save()
-    }
-
-    private func record(failure: any Error, localIdentifier: String, spaceID: UUID) {
-        guard let context, let row = row(localIdentifier: localIdentifier, spaceID: spaceID)
-        else { return }
-        row.attempts += 1
-        row.lastError = failure.localizedDescription
-        // Kept as pending while there are attempts left, so `attach` picks it
-        // up next launch; parked as failed once there are not, so it stops
-        // being retried forever and can still be found.
-        row.state = row.attempts < 3 ? .pending : .failed
         try? context.save()
     }
 
@@ -327,30 +639,6 @@ final class PendingUploads {
         )
         descriptor.fetchLimit = 1
         return (try? context.fetch(descriptor))?.first
-    }
-
-    /// Marks the next pending row for this space in-flight and returns it —
-    /// atomic because it is synchronous on the main actor, so no two lanes take
-    /// the same row. The asset is refetched by local id inside the lane rather
-    /// than captured, so no `PHAsset` crosses a task boundary.
-    private func claimNext(in spaceID: UUID) -> Item? {
-        guard let index = items.firstIndex(where: {
-            $0.spaceID == spaceID && $0.state == .pending
-        }) else { return nil }
-        items[index].state = .uploading
-        // Marked on disk too, so a run that dies mid-file is recognizable as
-        // one that was in flight rather than one that never started.
-        if let row = row(
-            localIdentifier: items[index].localIdentifier, spaceID: spaceID
-        ) {
-            row.state = .uploading
-            try? context?.save()
-        }
-        return items[index]
-    }
-
-    private func remove(_ id: UUID) {
-        items.removeAll { $0.id == id }
     }
 }
 #endif

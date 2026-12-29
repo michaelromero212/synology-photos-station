@@ -51,7 +51,9 @@ enum AssetUploader {
         }
 
         if let shouldContinue, await !shouldContinue() { throw UploadError.pausedByCaller }
-        try await PhotoLibraryScanner.export(resource, to: scratch)
+        try await PhotoLibraryScanner.export(resource, to: scratch) { fetched in
+            onPhase?(.fetching(fetched))
+        }
         if let shouldContinue, await !shouldContinue() { throw UploadError.pausedByCaller }
 
         let result = try await FileUpload.send(

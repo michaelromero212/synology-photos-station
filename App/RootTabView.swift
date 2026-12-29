@@ -176,6 +176,11 @@ struct RootTabView: View {
                     .padding(.bottom, FloatingTabBarMetrics.contentInset)
             }
         }
+        // And whatever was added with + and couldn't be sent, once it can.
+        .overlay(alignment: .bottom) {
+            UploadFailurePill(uploads: session.pendingUploads, connection: connection)
+                .padding(.bottom, FloatingTabBarMetrics.contentInset)
+        }
         // A tapped notification's library, opened the way following a share
         // opens one: the tab first, the library a turn later. See
         // `followShare` for why not both at once.
@@ -235,10 +240,12 @@ struct RootTabView: View {
                 // So a run going when the app is put away gets to finish what's
                 // in flight. See `BackupEngine.appWentToBackground`.
                 engine?.appWentToBackground()
+                session.pendingUploads.appWentToBackground()
                 // Curation only ever runs in the open app. See `CurationRunner`.
                 curation?.stop()
             case .active:
                 Task { await engine?.resume() }
+                session.pendingUploads.appBecameActive()
                 curation?.start()
             default:
                 break
@@ -265,8 +272,9 @@ struct RootTabView: View {
             curation = runner
             // Signing out has to stop this engine, and the session is what
             // knows about the sign-out. See `BackupEngine.retire`.
-            session.willSignOut = { [weak runner] in
+            session.willSignOut = { [weak runner, uploads = session.pendingUploads] in
                 BackupRuntime.shared.discard()
+                uploads.detach()
                 runner?.stop()
             }
             // Offered once per sign-in, the way a fresh install offers it —
@@ -290,7 +298,7 @@ struct RootTabView: View {
             // taken away. Automatic backup has always resumed itself; this is
             // the manual path getting the same treatment — see `ManualUpload`.
             if let client = session.client {
-                await session.pendingUploads.attach(container: container, client: client)
+                session.pendingUploads.attach(container: container, client: client)
             }
         }
         #endif

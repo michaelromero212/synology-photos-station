@@ -183,8 +183,8 @@ struct LibraryPickerView: View {
     /// `PendingUploads`, the grid draws it from the local library with an upload
     /// badge, and this closes at once.
     ///
-    /// Failures surface in the grid's own banner rather than here, because by
-    /// the time one happens this sheet is long gone.
+    /// Failures surface over the tab bar (`UploadFailurePill`) rather than here,
+    /// because by the time one happens this sheet is long gone.
     private func send() {
         guard let client = session.client else { return }
         let chosen = model.chosenAssets()
@@ -192,7 +192,9 @@ struct LibraryPickerView: View {
         let pending = session.pendingUploads
         let onLanded = onLanded
         Task {
-            let batch = await pending.upload(chosen, to: space, client: client)
+            let batch = await pending.upload(
+                chosen, to: space, client: client, lateLanding: onLanded
+            )
             onLanded?(batch.placements)
         }
         onFinished(chosen.count)

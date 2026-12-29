@@ -95,6 +95,10 @@ final class BackgroundTransfers: NSObject {
     /// Tasks replaced by `promoteDeferredChunks`: stopped on purpose, with
     /// their waiter and their file passed to the replacement.
     private var superseded: Set<Key> = []
+    /// What took over from a chunk task: queued again from the front, or sent
+    /// again after a refusal. So everyone who was waiting on the first finds
+    /// the same second one. See `resend`.
+    private var successors: [Key: ChunkTransfer] = [:]
     private var bodies: [Key: Data] = [:]
 
     private var _bytesSent: Int64 = 0
@@ -248,6 +252,7 @@ final class BackgroundTransfers: NSObject {
             let new = Key(session, replacement)
             lock.withLock {
                 superseded.insert(old)
+                noteSuccessor(ChunkTransfer(task: replacement, session: session), of: old)
                 if let waiting = waiters.removeValue(forKey: old) { waiters[new] = waiting }
             }
             task.cancel()
@@ -295,6 +300,48 @@ final class BackgroundTransfers: NSObject {
         ).description
         task.resume()
         return ChunkTransfer(task: task, session: session)
+    }
+
+    /// Queues a chunk again after it was refused or dropped, from the file it
+    /// was first sent from, and returns the new transfer to wait for.
+    ///
+    /// Two lanes can be waiting on one chunk (see `waiters`) and both hear that
+    /// it failed. The first to ask sends it; the other is given the same
+    /// transfer. Nil when the caller has been told to stop meanwhile: once a
+    /// pause has cancelled this upload's chunks, none may appear after it.
+    func resend(_ failed: ChunkTransfer, fromFile fileURL: URL) async -> ChunkTransfer? {
+        let deferred = await MainActor.run {
+            UIApplication.shared.applicationState == .background
+        }
+        return lock.withLock { () -> ChunkTransfer? in
+            guard !Task.isCancelled else { return nil }
+            var latest = failed
+            while let next = successors[Key(latest.session, latest.task)] { latest = next }
+            if latest.task !== failed.task,
+               latest.task.state == .running || latest.task.state == .suspended {
+                return latest
+            }
+            guard let request = latest.task.originalRequest,
+                  let tag = ChunkTag(latest.task.taskDescription)
+            else { return nil }
+            let task = latest.session.uploadTask(with: request, fromFile: fileURL)
+            // Whoever owned the last one owns this one: see `outstandingChunks`.
+            task.taskDescription = ChunkTag(
+                uploadID: tag.uploadID, index: tag.index, deferred: deferred, backup: tag.backup
+            ).description
+            let next = ChunkTransfer(task: task, session: latest.session)
+            noteSuccessor(next, of: Key(latest.session, latest.task))
+            task.resume()
+            return next
+        }
+    }
+
+    /// Called with the lock held.
+    private func noteSuccessor(_ next: ChunkTransfer, of old: Key) {
+        // Bounded, as `unclaimed` is. Losing the record only means two lanes
+        // waiting on one chunk could each send it, and the NAS takes either.
+        if successors.count > 512 { successors.removeAll() }
+        successors[old] = next
     }
 
     /// The chunks of one upload that iOS is still sending, by index.

@@ -14,6 +14,7 @@ import SwiftUI
 struct MacUploadStatusButton: View {
     let uploads: MacUploads
     @Binding var isPresented: Bool
+    let tryAgain: () -> Void
 
     var body: some View {
         Button {
@@ -47,17 +48,22 @@ struct MacUploadStatusButton: View {
         .help(helpText)
         .accessibilityLabel(helpText)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            MacUploadQueueView(uploads: uploads)
+            MacUploadQueueView(uploads: uploads, tryAgain: tryAgain)
         }
     }
 
     /// A tick over a batch that failed would be a lie told quietly.
     private var symbol: String {
+        if uploads.isWaitingForServer { return "pause.fill" }
         if uploads.pending > 0 { return "arrow.up" }
         return uploads.failed > 0 ? "exclamationmark" : "checkmark"
     }
 
     private var helpText: String {
+        if uploads.isWaitingForServer {
+            return uploads.pending == 1
+                ? "1 item waiting for your NAS" : "\(uploads.pending) items waiting for your NAS"
+        }
         if uploads.pending > 0 {
             return uploads.pending == 1
                 ? "Uploading 1 item" : "Uploading \(uploads.pending) items"
@@ -82,6 +88,7 @@ struct MacUploadStatusButton: View {
 /// running and thirty-nine queued.
 struct MacUploadQueueView: View {
     let uploads: MacUploads
+    let tryAgain: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -104,7 +111,7 @@ struct MacUploadQueueView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(uploads.queue.enumerated()), id: \.element.id) { index, item in
                             if index > 0 { Divider() }
-                            MacUploadRow(item: item, isActive: index == 0)
+                            MacUploadRow(item: item, isWaitingForServer: uploads.isWaitingForServer)
                         }
                         ForEach(Array(uploads.finished.enumerated()), id: \.element.id) { index, entry in
                             if index > 0 || !uploads.queue.isEmpty { Divider() }
@@ -131,7 +138,7 @@ struct MacUploadQueueView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(uploads.pending > 0 ? "Uploading" : "Uploads")
+                Text(title)
                     .font(.headline)
                 Text(subtitle)
                     .font(.caption)
@@ -139,14 +146,23 @@ struct MacUploadQueueView: View {
                     .monospacedDigit()
             }
             Spacer()
-            if uploads.pending == 0, uploads.completed > 0 {
+            if uploads.pending == 0, uploads.completed > 0 || uploads.failed > 0 {
                 Button("Clear") { uploads.reset() }
                     .buttonStyle(.borderless)
                     .font(.caption)
             }
+            if uploads.failed > 0 {
+                Button("Try Again", action: tryAgain)
+                    .controlSize(.small)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+
+    private var title: String {
+        if uploads.isWaitingForServer { return "Waiting for Your NAS" }
+        return uploads.pending > 0 ? "Uploading" : "Uploads"
     }
 
     private var subtitle: String {
@@ -161,7 +177,10 @@ struct MacUploadQueueView: View {
 
 private struct MacUploadRow: View {
     let item: MacUploads.Item
-    let isActive: Bool
+    let isWaitingForServer: Bool
+
+    /// One of the few on the move, whichever lane has it.
+    private var isActive: Bool { item.isUploading }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -192,7 +211,7 @@ private struct MacUploadRow: View {
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("Waiting")
+                    Text(waitingText)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -200,6 +219,15 @@ private struct MacUploadRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+    }
+
+    /// Says what it's waiting for when that isn't simply its turn, and how far
+    /// it had got: it carries on from there.
+    private var waitingText: String {
+        guard item.isClaimed else { return "Waiting" }
+        let reason = isWaitingForServer ? "Waiting for your NAS" : "Trying again soon"
+        guard item.sent > 0 else { return reason }
+        return "\(reason) · \(bytes(item.sent)) of \(bytes(item.total)) sent"
     }
 
     private func bytes(_ count: Int64) -> String {
@@ -230,6 +258,7 @@ private struct MacFinishedRow: View {
                 Text(label)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             Spacer()
         }
@@ -257,7 +286,7 @@ private struct MacFinishedRow: View {
         switch entry.outcome {
         case .uploaded: return "Uploaded"
         case .duplicate: return "Already in your library — skipped"
-        case .failed: return "Failed"
+        case .failed: return entry.reason ?? "Failed"
         }
     }
 }
