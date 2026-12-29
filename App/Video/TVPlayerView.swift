@@ -75,21 +75,38 @@ extension EnvironmentValues {
 /// brings up the scrubber, and Menu hides the transport before it leaves.
 /// SwiftUI's `VideoPlayer` offers none of the custom menu items.
 struct TVPlayerView: UIViewControllerRepresentable {
-    let player: AVPlayer
+    /// Nil while the clip is being opened.
+    let player: AVPlayer?
+    /// Shown until there is a player: over the picture and under the controls.
+    let poster: PlatformImage?
     let actions: TVTransportActions?
+
+    func makeCoordinator() -> UIImageView { UIImageView() }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
-        controller.player = player
-        controller.transportBarCustomMenuItems = actions?.menuItems ?? []
+        if let overlay = controller.contentOverlayView {
+            let still = context.coordinator
+            still.contentMode = .scaleAspectFit
+            still.frame = overlay.bounds
+            still.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.addSubview(still)
+        }
         return controller
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        // Auto-advance hands this view a different player.
+        context.coordinator.image = player == nil ? poster : nil
+        // Each clip has a player of its own.
         if controller.player !== player { controller.player = player }
         // Rebuilt on every pass so the favorite's state and symbol are current.
         controller.transportBarCustomMenuItems = actions?.menuItems ?? []
+    }
+
+    /// Without this the closed screen's controller holds the last clip's player
+    /// for as long as the system holds the controller.
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: UIImageView) {
+        controller.player = nil
     }
 }
 #endif

@@ -249,7 +249,7 @@ struct FrameStationApp: App {
     #endif
 
     #if os(tvOS)
-    init() { VideoPlaybackModel.describeSound() }
+    init() { VideoPlaybackModel.watchTelevision() }
     #endif
 
     var body: some Scene {

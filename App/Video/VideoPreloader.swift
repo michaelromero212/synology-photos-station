@@ -18,9 +18,14 @@ import Observation
 @Observable
 @MainActor
 final class VideoPreloader {
+    #if os(tvOS)
+    /// The clip on screen and the next. See `playOnly`.
+    static let capacity = TVPlayers.capacity
+    #else
     /// Current, plus one either side. Anything further is a guess that costs a
     /// player to hold.
     static let capacity = 3
+    #endif
 
     private var models: [UUID: VideoPlaybackModel] = [:]
     /// Most recently asked for last.
@@ -129,6 +134,11 @@ final class VideoPreloader {
     /// pausing is what releases a claim, and in the other order the clip just
     /// left would free the link for a moment and the pages around the new one
     /// would start loading straight into it.
+    ///
+    /// On a television the others are closed, not paused. A paused clip keeps
+    /// its share of the television's memory and of its sound system, and with
+    /// too little of either every clip fails together. Going back to one opens
+    /// it again. See `TelevisionSound`.
     func playOnly(_ assetID: UUID?) {
         onScreen = assetID
         if let assetID {
@@ -136,9 +146,16 @@ final class VideoPreloader {
         } else if let owner = linkOwner {
             releaseLink(from: owner)
         }
+        #if os(tvOS)
+        recency.removeAll { $0 != assetID }
+        for id in Array(models.keys) where id != assetID {
+            models.removeValue(forKey: id)?.stop()
+        }
+        #else
         for (id, model) in models where id != assetID {
             model.pause()
         }
+        #endif
     }
 
     /// Says which clip is on screen without stopping the others — for a viewer

@@ -37,6 +37,33 @@ final class StallTallyTests: XCTestCase {
         XCTAssertFalse(outside.note(at: after(StallTally.window + 1)))
     }
 
+    /// Skipping as fast as the remote can, for as long as anyone likes.
+    func testStopsFromSkippingNeverCount() {
+        var tally = StallTally()
+        for press in 0..<40 {
+            tally.jumped(at: after(Double(press) * 0.15))
+            XCTAssertFalse(tally.note(at: after(Double(press) * 0.15 + 0.05)))
+        }
+    }
+
+    /// One that goes on stopping once it has settled is struggling after all.
+    func testAJumpDoesNotExcuseWhatComesLater() {
+        var tally = StallTally()
+        tally.jumped(at: start)
+        XCTAssertFalse(tally.note(at: after(1)))
+        XCTAssertFalse(tally.note(at: after(8)))
+        XCTAssertTrue(tally.note(at: after(15)))
+    }
+
+    /// What a weak connection looks like: it stops, goes on two seconds later,
+    /// which the player calls a jump, and stops again soon after.
+    func testGoingOnAfterAStopExcusesNothing() {
+        var tally = StallTally()
+        XCTAssertFalse(tally.note(at: start))
+        tally.jumped(at: after(2))
+        XCTAssertTrue(tally.note(at: after(4)))
+    }
+
     func testStartingOverForgetsWhatCameBefore() {
         var tally = StallTally()
         _ = tally.note(at: start)

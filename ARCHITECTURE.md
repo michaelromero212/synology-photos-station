@@ -481,8 +481,8 @@ answered, so such a clip kept its spinner for good, on every device. It was foun
 on an Apple TV: all three clips it held failed in the same instant, and the next
 one opened loaded its ladder's playlists and never asked for the video. A
 television used to put every fresh link in the player it had, and now a clip that
-failed or got stuck has a new one there too. Why they failed together isn't known,
-so what playback does is now written to the system's log as well (subsystem
+failed or got stuck has a new one there too. Why they failed together is under
+"Video on an Apple TV". What playback does is written to the system's log as well (subsystem
 `com.michaelromero.FrameStation`, category `playback`), which a sysdiagnose of the
 television carries; TestFlight builds have no other way to say. It holds times,
 codes and sizes, never a link or a name.
@@ -514,7 +514,9 @@ reads it off the address the NAS answered from. Three things happen to it since
   cellular to its end.
 - An original that can't be kept up with at home does the same: two stalls
   within a minute (`StallTally`), or still waiting four seconds after the NAS has
-  answered. Clips get the ladder there for the next ten minutes or until the
+  answered. A stall in the five seconds after a skip isn't counted, since what was
+  skipped to had yet to be fetched. Counted, a few quick presses of the remote put
+  a clip on the ladder, and every one after it for ten minutes. Clips get the ladder there for the next ten minutes or until the
   device moves (`noteStruggle`), and then the original again.
 
 Only ever down within a clip: one that comes home partway through finishes on the
@@ -2101,12 +2103,46 @@ scrub, and Menu hides the transport and then leaves. The bottom action bar is hi
 for video, and its actions (Favorite, Info, Previous and Next — the photo or
 clip on either side — and Add to Shared Space) appear as custom menu items in the transport bar.
 
-Its sound is described to the television as a movie's (`.playback`, `.moviePlayback`) as
-the app opens, before the first player draws its sound menu. A clip takes the sound when
-it plays, keeps it from one clip to the next, and the viewer gives it back as it closes
-(`giveBackSound`), so music it stopped is told it can carry on. An HDR clip's adjustable
-version has no size in standard range, so an Apple TV set to an SDR picture can turn it
-down (AVFoundation error -11868); the original plays instead, converted for the screen.
+That controller is on screen before its clip has a player, holding the poster, and
+stays through each change of clip. With nothing on the page to take the remote, it
+stayed with the tab bar behind: on a link a second and a half slower, one Back left
+the app, five times out of five, and skipping did nothing.
+
+An HDR clip's adjustable version has no size in standard range, so an Apple TV set to
+an SDR picture can turn it down (AVFoundation error -11868); the original plays instead,
+converted for the screen.
+
+### Video on an Apple TV
+
+Every app's sound there goes through one process of the system's (`audiomxd`), which
+tvOS ends when it takes more than a few dozen megabytes. Every player the app has fails
+in the same instant, and so does any new one for about three seconds (-11800, "The
+operation could not be completed"). The television's own low-memory reports have it
+ended for that on 2026-12-29, a minute after FrameStation was opened, and started again
+earlier that day in the second three clips failed together. The NAS was answering both
+times. The likely trigger is an iPhone's Spatial Audio track (`apac`), which the
+television plays in preference to the stereo one recorded beside it, and it began the
+day clips were first described to the sound system as movies. So, following how the
+code behind Apple Photos treats its players:
+
+- **Stereo, chosen before the clip goes in a player** (`TVItemSound.chooseStereo`). Only
+  on the television, and only of the original: the ladder is stereo already. Spatial
+  Audio still plays on the other devices.
+- **Sound for the clip on screen only.** One getting ready has its sound tracks off.
+- **Two clips at most, the one on screen and the next.** Leaving a clip closes it, and
+  leaving the app closes both; coming back opens the one on screen again where it was,
+  paused. Paused instead of closed, they kept some 150 MB behind other apps. The players
+  themselves are emptied and used again (`TVPlayers`).
+- **Plain playback, not a movie's** (`.playback`, `.default`). A clip takes the sound when
+  it plays, keeps it from one clip to the next, and the viewer gives it back as it closes
+  (`giveBackSound`), so music it stopped is told it can carry on.
+- **If the sound system goes down anyway**, that is nobody's fault but its own
+  (`TelevisionSound.wentDown`): the clip waits three seconds and carries on from the same
+  moment, up to three times, without spending the tries kept for a bad link.
+
+No simulator has that process, so none of this can be proved on one: only that the
+Spatial Audio track is never switched on, that nothing is held, and that a clip comes
+back from the same error.
 
 ### Information panel
 
@@ -2199,7 +2235,8 @@ the swipe, canceling it a frame before it committed. Hence `isTransitioning`.
 rather than by the player view disappearing. The pages are hosted in view
 controllers built once and kept, so a page scrolling away does not reliably tear
 its player down — a clip left running off-screen keeps its audio going and plays
-itself to the end, so returning to it lands on a black frame at `-0:00`.
+itself to the end, so returning to it lands on a black frame at `-0:00`. On an Apple TV
+it closes the others instead of pausing them (see "Video on an Apple TV").
 
 ### Deletion has two independent axes
 
