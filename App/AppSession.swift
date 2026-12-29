@@ -442,6 +442,7 @@ final class AppSession {
         collectionsStores.removeAll()
         serverCapabilities = nil
         self.client = client
+        NetworkLocality.shared.ask = { [weak client] in _ = try? await client?.health() }
         // Weak at the outer hop, as `ConnectionMonitor.start` does: the
         // closure lives as long as the client.
         Task { [weak self] in

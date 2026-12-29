@@ -43,8 +43,9 @@ final class VideoPreloader {
     /// managing a couple of megabits — and the clip you had actually tapped got
     /// what was left.
     ///
-    /// Never true at home: the network there carries everything at once, and
-    /// warm neighbors are what make swiping to the next clip instant.
+    /// Never true at home, unless the Wi-Fi there has shown it can't keep up:
+    /// the network carries everything at once, and warm neighbors are what
+    /// make swiping to the next clip instant.
     private(set) var isLinkBusy = false
     /// The clip holding the connection, so a neighbor pausing can't release a
     /// claim that was never its own.
@@ -74,7 +75,7 @@ final class VideoPreloader {
     }
 
     private func claimLink(for assetID: UUID) {
-        guard NetworkLocality.shared.isLocal != true else { return }
+        guard NetworkLocality.shared.carriesOriginals != true else { return }
         linkOwner = assetID
         guard !isLinkBusy else { return }
         isLinkBusy = true

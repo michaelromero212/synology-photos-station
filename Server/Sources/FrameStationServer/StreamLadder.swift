@@ -327,7 +327,7 @@ enum StreamLadder {
     ///
     /// A link to one signed just before still plays, from the original
     /// (`AssetController.stream`). A player partway through one when it goes
-    /// fails the way it does when its five-minute link runs out, and the app
+    /// fails the way it does when its link runs out, and the app
     /// asks for a new link, which is now the ladder, and carries on from the
     /// same moment.
     static func retireRendition(sha256: String, store: BlobStore, logger: Logger) {

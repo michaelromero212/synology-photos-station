@@ -224,6 +224,11 @@ struct AssetController: RouteCollection {
         let requested = req.query[String.self, at: "quality"]
             .flatMap(PlaybackQuality.init(rawValue:)) ?? .default
 
+        let expires = Int(
+            Date().addingTimeInterval(PlaybackToken.lifetime(durationMS: asset.durationMS))
+                .timeIntervalSince1970
+        )
+
         // The stream ladder, for an app that says it can play one. Said beside
         // `quality` rather than as a value of it: a server from before ladders
         // ignores the extra question and goes on answering `mobile` with the
@@ -231,10 +236,6 @@ struct AssetController: RouteCollection {
         // a request for the 51 Mbps original.
         if requested == .mobile, req.query[String.self, at: "adaptive"] == "1",
            StreamLadder.exists(sha256: asset.sha256, store: req.application.blobStore) {
-            let expires = Int(
-                Date().addingTimeInterval(PlaybackToken.adaptiveLifetime(durationMS: asset.durationMS))
-                    .timeIntervalSince1970
-            )
             let signature = PlaybackToken.sign(
                 assetID: asset.id, userID: device.userID, expires: expires,
                 representation: PlaybackToken.adaptive, key: PlaybackToken.secret(for: req.application)
@@ -258,7 +259,6 @@ struct AssetController: RouteCollection {
         )
         let quality: PlaybackQuality = (requested == .mobile && hasRendition) ? .mobile : .original
 
-        let expires = Int(Date().addingTimeInterval(PlaybackToken.lifetime).timeIntervalSince1970)
         let signature = PlaybackToken.sign(
             assetID: asset.id, userID: device.userID, expires: expires,
             quality: quality, key: PlaybackToken.secret(for: req.application)

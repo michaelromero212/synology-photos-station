@@ -226,7 +226,8 @@ final class ConnectionMetrics: NSObject, URLSessionTaskDelegate, @unchecked Send
         // fired this once per in-flight thumbnail, each hopping to the main
         // actor — a burst landing exactly when the UI could least afford it.
         let slow = total >= Self.interestingSeconds
-        guard slow || (!last.isReusedConnection && permitFreshLog()) else { return }
+        let isWorthLogging = slow || (!last.isReusedConnection && permitFreshLog())
+        guard isWorthLogging || NetworkLocality.wantsAddress else { return }
 
         // The path, not the address. This log is meant to be shared, and the
         // NAS's hostname and address are not ours to scatter about — the family
@@ -253,10 +254,17 @@ final class ConnectionMetrics: NSObject, URLSessionTaskDelegate, @unchecked Send
 
         let path = task.originalRequest?.url?.path ?? "?"
         let address = last.remoteAddress
+        let askedAt = last.fetchStartDate
+        let overCellular = last.isCellular
         Task { @MainActor in
             // Locality first: this is what `Auto` decides on, and it wants the
             // answer from the address actually reached.
-            if let address { NetworkLocality.shared.noteServerAddress(address) }
+            if let address {
+                NetworkLocality.shared.noteServerAddress(
+                    address, askedAt: askedAt, overCellular: overCellular
+                )
+            }
+            guard isWorthLogging else { return }
             Diagnostics.shared.log(.network, "\(path) — " + parts.joined(separator: ", "))
         }
     }

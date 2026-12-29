@@ -139,7 +139,8 @@ final class VideoPlaybackModel {
     /// So pressing play on a clip left paused for a few minutes, whose link
     /// had run out, put up a second of black first (reported on the Mac,
     /// 2026-12-05). The NAS signs links for five minutes, so a clip longer
-    /// than that went black for a moment partway through as well.
+    /// than that went black for a moment partway through as well. (It signs
+    /// them for the length of the clip now; an older one still doesn't.)
     private(set) var outgoing: AVPlayer?
     /// Whether the player that replaced `outgoing` is showing yet.
     private(set) var showsIncoming = false
@@ -174,6 +175,14 @@ final class VideoPlaybackModel {
     @ObservationIgnored private var positionAtInstall: Double = 0
     /// So one link running out mid-play is renewed once, not every tick.
     @ObservationIgnored private var renewingLink = false
+
+    // MARK: Fitting the connection
+
+    /// How often the original has stopped for want of data. See `noteStall`.
+    @ObservationIgnored private var stalls = StallTally()
+    /// Set if the adjustable version won't open here: the original, stops and
+    /// all, is better than a clip that won't play. See `itemFailed`.
+    @ObservationIgnored private var keepsOriginal = false
 
     /// How long to wait before each attempt to reconnect: at once, then
     /// backing off. About half a minute in all — long enough to ride out a
@@ -308,6 +317,61 @@ final class VideoPlaybackModel {
         return left < wanted
     }
 
+    /// Whether this is an original that `Auto` chose and may take back.
+    private var mayStepDown: Bool {
+        source?.quality == .original && PlaybackSettings.videoQuality == .auto && !keepsOriginal
+    }
+
+    /// Whether the clip is the original on a connection known not to be one
+    /// for originals: the phone has left the house, or the Wi-Fi in it has
+    /// shown it can't keep up. False while where the NAS is isn't known.
+    private var outgrewConnection: Bool {
+        mayStepDown && NetworkLocality.shared.carriesOriginals == false
+    }
+
+    /// The same, with some of the clip still to fetch. One that is all here
+    /// already plays to its end as it is.
+    private var needsSmallerVersion: Bool {
+        guard outgrewConnection else { return false }
+        guard let item = player?.currentItem else { return true }
+        return !bufferReachesEnd(item)
+    }
+
+    /// Goes from the original to the adjustable version if the connection has
+    /// stopped being one for originals. Only ever this way within a clip: one
+    /// that comes home partway through finishes as it is, and the next gets
+    /// the original.
+    private func fitToConnection() {
+        guard outgrewConnection else { return }
+        source?.quality = .mobile
+        stalls.reset()
+        Diagnostics.shared.log(.quality, "From the original to the adjustable version")
+    }
+
+    /// The device has moved to a network the NAS isn't on, with this clip
+    /// playing the original. It carries on from the same moment in the
+    /// version for being away.
+    ///
+    /// It used to keep the version it was opened with to its end, whatever
+    /// happened to the connection: started on Wi-Fi and carried out of the
+    /// house, a clip asked for its 51 Mbps original over cellular, each fresh
+    /// link was another to the same file, and it stopped every second or two.
+    func movedAway() {
+        guard needsSmallerVersion, player != nil, recovery == nil, wantsPlayback,
+              !hasFinished, !isScrubbing, lastError == nil
+        else { return }
+        reconnect(because: "the NAS isn't on this network")
+    }
+
+    /// The original can't be kept up with here, though the NAS is on this
+    /// network. True if the adjustable version is on its way instead.
+    private func giveWay(because reason: String) -> Bool {
+        guard mayStepDown, recovery == nil, wantsPlayback, !isScrubbing else { return false }
+        NetworkLocality.shared.noteStruggle()
+        reconnect(because: reason)
+        return true
+    }
+
     /// Picks the clip up again with a fresh link, from where it was.
     ///
     /// For any way the connection to the clip can be lost. The link ran out —
@@ -344,10 +408,16 @@ final class VideoPlaybackModel {
                     try? await Task.sleep(for: .seconds(delay))
                 }
                 guard !Task.isCancelled, let self else { return }
+                // Often it is a change of network that cost the clip its link.
+                // Which version to ask for depends on the one it is on now.
+                if self.mayStepDown { await NetworkLocality.shared.settle(within: 2) }
+                guard !Task.isCancelled else { return }
+                self.fitToConnection()
+                let quality = self.source?.quality ?? source.quality
                 do {
                     let playback = try await source.client.playbackURL(
-                        assetID: source.assetID, quality: source.quality,
-                        adaptive: source.quality == .mobile
+                        assetID: source.assetID, quality: quality,
+                        adaptive: quality == .mobile
                     )
                     guard !Task.isCancelled else { return }
                     Diagnostics.shared.log(
@@ -564,7 +634,7 @@ final class VideoPlaybackModel {
     func freshenLink() {
         guard player != nil, recovery == nil, !isPreparing, !wantsPlayback, !isPlaying,
               !hasFinished, !restartsOnReturn, !isScrubbing, lastError == nil,
-              isShownOnPage, linkNeedsRenewing
+              isShownOnPage, linkNeedsRenewing || needsSmallerVersion
         else { return }
         reconnect(because: "came back to it after its link ran out", at: position, quietly: true)
     }
@@ -588,6 +658,9 @@ final class VideoPlaybackModel {
         reconnect(because: "trying again", at: position)
     }
 
+    /// What `itemFailed` calls a failure before the clip was ready to play.
+    private static let loading = "loading"
+
     /// The player gave up on the link it had: refused, or cut off.
     private func itemFailed(_ item: AVPlayerItem, _ error: (any Error)?, while stage: String) {
         // A failure from an item already replaced is history.
@@ -607,6 +680,15 @@ final class VideoPlaybackModel {
         )
         isPlaying = false
         failuresWithoutProgress += 1
+        // The adjustable version twice, and it wouldn't open. At home there is
+        // the original to go back to, whatever the Wi-Fi makes of it. Away
+        // there isn't.
+        if stage == Self.loading, failuresWithoutProgress >= 2, source?.quality == .mobile,
+           PlaybackSettings.videoQuality == .auto, NetworkLocality.shared.isLocal == true {
+            source?.quality = .original
+            keepsOriginal = true
+            Diagnostics.shared.log(.quality, "The adjustable version won't open; back to the original")
+        }
         guard failuresWithoutProgress <= Self.maxFailuresWithoutProgress else {
             Diagnostics.shared.log(.playback, "Failed too often without playing; stopping")
             lastError = error ?? URLError(.networkConnectionLost)
@@ -670,9 +752,11 @@ final class VideoPlaybackModel {
             joinQuietRenewal()
             return
         }
-        if linkNeedsRenewing {
+        if linkNeedsRenewing || needsSmallerVersion {
             reconnect(
-                because: "its link was about to run out", at: hasFinished ? 0 : position
+                because: linkNeedsRenewing
+                    ? "its link was about to run out" : "it was got ready on another network",
+                at: hasFinished ? 0 : position
             )
             return
         }
@@ -911,7 +995,7 @@ final class VideoPlaybackModel {
             [weak self] item, _ in
             guard item.status == .failed else { return }
             MainActor.assumeIsolated {
-                self?.itemFailed(item, item.error, while: "loading")
+                self?.itemFailed(item, item.error, while: Self.loading)
             }
         }
 
@@ -963,6 +1047,9 @@ final class VideoPlaybackModel {
                 guard let self else { return }
                 Diagnostics.shared.log(.stall, "Stalled at \(Self.mmss(self.position))")
                 self.measure("at stall")
+                if self.stalls.note(at: Date()), self.giveWay(because: "it keeps stopping") {
+                    return
+                }
                 self.checkLinkWhileStalled(item)
             }
         }
@@ -1001,7 +1088,8 @@ final class VideoPlaybackModel {
     ///
     /// So a stall is asked about directly: one byte of the clip, by the same
     /// link. Refused means renew. Answered means the network is merely slow,
-    /// and the player rides that out itself. No answer means the NAS is still
+    /// and the player rides that out itself, unless it is an original that is
+    /// too much for it (`giveWayIfStillWaiting`). No answer means the NAS is still
     /// on its way back, and it is asked again a few seconds later, for as long
     /// as the clip stays stalled.
     private func checkLinkWhileStalled(_ item: AVPlayerItem) {
@@ -1029,6 +1117,7 @@ final class VideoPlaybackModel {
                     self.linkRefused(status: status ?? 404)
                     return
                 case .some(200..<300):
+                    await self.giveWayIfStillWaiting(item)
                     return
                 default:
                     continue
@@ -1046,6 +1135,22 @@ final class VideoPlaybackModel {
             self.lastError = URLError(.cannotConnectToHost)
             self.onLinkFree?()
         }
+    }
+
+    /// The NAS has just answered, and the clip is waiting all the same. Given a
+    /// few seconds more, an original still waiting is too much for this
+    /// connection, and the adjustable version takes over.
+    ///
+    /// Counted from the answer, not from the start of the wait: a NAS whose
+    /// disks were asleep takes ten seconds to say anything, and that says
+    /// nothing about the network.
+    private func giveWayIfStillWaiting(_ item: AVPlayerItem) async {
+        guard mayStepDown else { return }
+        try? await Task.sleep(for: .seconds(4))
+        guard !Task.isCancelled, item === player?.currentItem, !isSeeking,
+              player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        else { return }
+        _ = giveWay(because: "it's still waiting, with the NAS answering")
     }
 
     /// The NAS answering again, as the connection monitor sees it. A clip that
@@ -1216,9 +1321,11 @@ final class VideoPlaybackModel {
             wantsPlayback = true
             // Back after a long pause, the link may have run out. Renewed
             // before playing rather than failing a moment after.
-            if linkNeedsRenewing {
+            // So may the network it was opened on.
+            if linkNeedsRenewing || needsSmallerVersion {
                 reconnect(
-                    because: "resumed after its link ran out",
+                    because: linkNeedsRenewing
+                        ? "resumed after its link ran out" : "resumed on another network",
                     at: hasFinished ? 0 : position
                 )
                 return
@@ -1587,14 +1694,14 @@ struct VideoPlayerView: View {
             // pages either side — built by the pager at the same moment — wait
             // behind this clip rather than racing it. See `VideoPreloader`.
             if isActive { model.needsLink() }
+            // Just moved to another network: a moment to learn where the NAS is
+            // from here, which decides the version.
+            if model.player == nil { await NetworkLocality.shared.settle(within: 1) }
             // Resolved here rather than inside the model: the connection
             // monitor is an environment value, and the model has no view to
             // read it from.
             await model.prepare(
-                assetID: assetID, client: client,
-                quality: PlaybackSettings.resolvedQuality(
-                    isLocal: NetworkLocality.shared.isLocal
-                )
+                assetID: assetID, client: client, quality: PlaybackSettings.currentQuality
             )
             // The values this task began with. A hold that has lifted since
             // started the clip from the `onChange` below, and a clip asked to
@@ -1615,6 +1722,12 @@ struct VideoPlayerView: View {
         .onChange(of: connection?.state) { _, state in
             guard state == .online, isActive else { return }
             model.connectionReturned()
+        }
+        // Off the network the NAS is on, partway through an original. See
+        // `VideoPlaybackModel.movedAway`.
+        .onChange(of: NetworkLocality.shared.isLocal) { _, isLocal in
+            guard isLocal == false, isActive else { return }
+            model.movedAway()
         }
         .onDisappear {
             model.isShownOnPage = false

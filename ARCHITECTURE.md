@@ -38,7 +38,7 @@ end-to-end encryption, sharing outside the household, web client.
 | Transcoding | A stream ladder for every video over 2.5 Mbps that is shown as a video (not a Live Photo's motion): 1080p, 720p, 432p and 270p H.264 in one-second HLS pieces, queued at upload, built in the background one at a time on two of the four cores, newest video first | A 4K original stutters on cellular, and so did the single 1080p copy that came before (median 6 Mbps, two to four times Synology's 720p copies). A J4125 takes minutes per clip, too long to wait through on pressing play. Nobody is waiting on the ladder itself, so it never holds up a thumbnail |
 | Auth | **DSM credentials exchanged server-side for a device token** | One password per person, managed in DSM. The app sends them once over TLS; the server validates against DSM on localhost and returns its own token. The Keychain stores the token, never the password — so a stolen phone is not a compromised NAS account, and DSM's API is never exposed |
 | Per-user data | One database, one library per user, plus a browsable per-user folder tree | Separate databases per user would make Family Shared impossible — you cannot join across databases, so shared spaces, attribution, and cross-user dedup all break |
-| Video playback | Direct play of the original over HTTP Range at home; the stream ladder away | At home AVPlayer streams and seeks the 4K original with no quality loss. Away, it picks a size piece by piece from what the link delivers: through a simulated 5 Mbps link with a 150 ms round trip, playing in 1.2 s with no stalls, where the 1080p copy stalled 13 times in 25 s |
+| Video playback | Direct play of the original over HTTP Range at home; the stream ladder away, or where home Wi-Fi can't keep up | At home AVPlayer streams and seeks the 4K original with no quality loss. Away, it picks a size piece by piece from what the link delivers: through a simulated 5 Mbps link with a 150 ms round trip, playing in 1.2 s with no stalls, where the 1080p copy stalled 13 times in 25 s |
 | Device deletions | NAS copy is **kept** | The NAS is the archive of record; that's the point |
 | Push | APNs direct from container | Household deployment — the `.p8` key never leaves your NAS |
 | Search v1 | Metadata only, place first | Place is populated automatically at import; tags are not, so tag search waits on keyword extraction. Face/semantic search deferred; no ML runtime in the container |
@@ -425,12 +425,18 @@ and membership is re-checked when the URL is redeemed — revoking someone takes
 effect immediately rather than at expiry.
 
 The tradeoff, stated plainly: a signed URL appears in the server's access log. It
-is scoped to one asset, expires in five minutes, and the log lives on the same
-NAS as the blobs it points at.
+is scoped to one asset, expires, and the log lives on the same NAS as the blobs
+it points at.
+
+A link lasts by its clip: twice its length and ten minutes more, never under ten
+minutes or over four hours (`PlaybackToken.lifetime(durationMS:)`). The ladder's
+always did. The original's was five minutes until 2026-12-28, so a longer clip
+was given a fresh link, and with it a fresh player item, every five minutes, and
+an Apple TV went black for each one.
 
 **Keeping a clip playing when its link stops working.** A link stops working in
-three ordinary ways: it runs out (five minutes, while the player keeps fetching
-the clip a piece at a time), the server restarts (the signing key is per boot
+three ordinary ways: it runs out (across a long pause, while the player keeps
+fetching the clip a piece at a time), the server restarts (the signing key is per boot
 unless `FRAMESTATION_STREAM_SECRET` pins it, so every update throws away every
 link), or the phone changes networks under it. None of them fails the player.
 Refused, AVPlayer asks again with the same dead link a dozen times a second and
@@ -463,6 +469,25 @@ fetches only the bytes being watched. Away from home an app that asks
 the background (`StreamLadder`), signed in the path rather than the query
 because every piece a playlist names resolves against the playlist's own
 address. An app from before ladders never asks, and gets what it always did.
+
+**Which of the two, and when that changes.** Auto asks `NetworkLocality`, which
+reads it off the address the NAS answered from. Three things happen to it since
+2026-12-28:
+
+- A move to another network throws the answer away and asks `/health` for a new
+  one, on every device. It used to stand until some request corrected it.
+- A clip playing the original when the answer becomes "not here" carries on from
+  the same moment on the ladder. It used to keep the version it opened with, so
+  one started on Wi-Fi and carried out of the house asked for 51 Mbps over
+  cellular to its end.
+- An original that can't be kept up with at home does the same: two stalls
+  within a minute (`StallTally`), or still waiting four seconds after the NAS has
+  answered. Clips get the ladder there for the next ten minutes or until the
+  device moves (`noteStruggle`), and then the original again.
+
+Only ever down within a clip: one that comes home partway through finishes on the
+ladder. Quality first never steps down, and a clip whose ladder won't open at
+home goes back to its original.
 
 
 ### Background backup leans on the resumable protocol, not on bookkeeping
@@ -2088,7 +2113,7 @@ Adopted from Synology, with the gaps filled:
 | Favorites sync | Two-way with Apple Photos via `PHAsset.isFavorite`; last-write-wins by timestamp |
 | Sort order | Ascending/descending by date taken |
 | Show dates and locations | Overlay toggle for full-screen browsing |
-| Playback quality ✅ | Auto / Quality first / Speed first, Synology's words. Auto plays the original at home and the stream ladder away; Speed first holds the ladder to 720p |
+| Playback quality ✅ | Auto / Quality first / Speed first, Synology's words. Auto plays the original at home and the stream ladder away, or at home on Wi-Fi that can't keep up; Speed first holds the ladder to 720p. The slideshow follows it too |
 | **Auto Play Next Video** ✅ | When a clip ends, continue to the next video, into the next day too, so a trip plays through (`daysThroughNextVideo`; since 12-28, before that it stopped at the end of the day). Replaced a "Play All Videos" slideshow mode — watching a day's clips isn't a mode you pick up front, it's what you want after tapping the first one |
 | Cache management ✅ | Size readout, cap (250 MB / 500 MB / 1 GB / 2 GB, default 500), clear. Backs the bounded LRU disk cache. No "unlimited" option: that is the bug it exists to close, not a preference |
 | Deletion settings | See below — **two axes, not one** |

@@ -33,7 +33,8 @@ enum PlaybackSettings {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: qualityKey) }
     }
 
-    /// What to actually ask the server for, given where the server is.
+    /// What to actually ask the server for, given where the server is and
+    /// whether this network keeps up with it.
     ///
     /// `auto` turns on whether the NAS is on this device's own network — the
     /// same distinction Synology Photos makes, and for the same reason. The
@@ -50,11 +51,12 @@ enum PlaybackSettings {
     /// Unknown locality means not local. Before there is evidence the smaller
     /// stream is the safer answer, because it plays everywhere and the original
     /// does not.
-    static func resolvedQuality(isLocal: Bool?) -> PlaybackQuality {
+    @MainActor
+    static var currentQuality: PlaybackQuality {
         switch videoQuality {
         case .original: return .original
         case .dataSaver: return .mobile
-        case .auto: return (isLocal == true) ? .original : .mobile
+        case .auto: return NetworkLocality.shared.carriesOriginals == true ? .original : .mobile
         }
     }
 }
@@ -86,8 +88,9 @@ enum VideoQualityPreference: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .auto:
-            return "Full quality at home. Away, the sharpest version your "
-                + "connection can carry without stopping to buffer."
+            return "Full quality at home. Away, or where Wi-Fi is weak, the "
+                + "sharpest version your connection can carry without stopping "
+                + "to buffer."
         case .original:
             return "Always the file exactly as recorded. Away from home this may "
                 + "pause to buffer."

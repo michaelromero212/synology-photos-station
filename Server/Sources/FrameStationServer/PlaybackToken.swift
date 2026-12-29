@@ -13,26 +13,27 @@ import Vapor
 ///
 /// So playback URLs carry their own signature. The tradeoff, stated plainly: a
 /// signed URL appears in the server's access log. It is scoped to one asset,
-/// expires in minutes, and the log lives on the same NAS as the blobs it points
-/// at, so this buys AirPlay and tvOS support for very little.
+/// expires soon after the clip could have been watched, and the log lives on the
+/// same NAS as the blobs it points at, so this buys AirPlay and tvOS support for
+/// very little.
 enum PlaybackToken {
-    static let lifetime: TimeInterval = 300
-
     /// What a stream ladder's links are signed for, beside the two
     /// `PlaybackQuality` values. Never one of theirs, so a ladder's link can't
     /// be turned into one for the original.
     static let adaptive = "adaptive"
 
-    /// How long a ladder's link lasts: long enough to watch the clip through
-    /// twice with pauses, and never less than ten minutes or more than four
-    /// hours.
+    /// How long a link lasts: long enough to watch the clip through twice with
+    /// pauses, and never less than ten minutes or more than four hours.
     ///
-    /// Longer than a file's link because it can't be renewed under the player.
-    /// Every piece a player fetches resolves against the playlist's address,
-    /// signature and all, so a fresh link means a fresh player item, and a
-    /// stall to change it. Revoking someone still takes effect at once: the
-    /// membership check runs on every piece, not only on the playlist.
-    static func adaptiveLifetime(durationMS: Int?) -> TimeInterval {
+    /// By the clip, because a link can't be renewed under the player. A fresh
+    /// one means a fresh player item: a television, which keeps one player,
+    /// goes black while it loads, and the rest fetch again what they had. The
+    /// original's link used to last five minutes whatever the clip, so
+    /// anything longer was interrupted every five minutes.
+    ///
+    /// Revoking someone still takes effect at once: the membership check runs
+    /// on every request, not only on the first.
+    static func lifetime(durationMS: Int?) -> TimeInterval {
         let seconds = Double(durationMS ?? 0) / 1000
         return min(4 * 3600, max(600, seconds * 2 + 600))
     }

@@ -773,7 +773,7 @@ struct AssetDetailView: View {
         #if os(macOS)
         let model = preloader.model(for: next.assetID)
         let client = session.client
-        let quality = PlaybackSettings.resolvedQuality(isLocal: NetworkLocality.shared.isLocal)
+        let quality = PlaybackSettings.currentQuality
         handoff.begin(to: next.id, model: model) {
             await model.prepare(assetID: next.assetID, client: client, quality: quality)
         } land: {
@@ -870,6 +870,12 @@ struct AssetDetailView: View {
             tvBarShown = false
         }
         .task(id: displayedItem.id) { await settle(on: displayedItem) }
+        // The next clip gets ready while this one plays. See `warmNextVideo`.
+        .task(id: NextVideoWarmth(
+            current: displayedItem.id, linkIsBusy: preloader.isLinkBusy
+        )) {
+            await warmNextVideo()
+        }
         // The photo has the screen to itself, tabs and all.
         .toolbar(.hidden, for: .tabBar, .navigationBar)
         .environment(\.tvTransportActions, displayedItem.mediaType == .video ? transportActions : nil)
@@ -985,6 +991,36 @@ struct AssetDetailView: View {
             await model.load(loader: session.loader, client: session.client)
             await model.loadPreview(loader: session.loader)
         }
+    }
+
+    /// What `warmNextVideo` runs again for: another clip on screen, or the
+    /// connection coming free.
+    private struct NextVideoWarmth: Equatable {
+        let current: UUID
+        let linkIsBusy: Bool
+    }
+
+    /// Gets the next clip buffering while this one plays, as the phone and the
+    /// Mac do. Without it each clip auto-play moved on to began with a request
+    /// for its link and an empty buffer, and the television sat black for both.
+    ///
+    /// Away from home, only once the clip on screen has what it needs, and only
+    /// with auto-play on: it is a few seconds of video nobody may watch.
+    private func warmNextVideo() async {
+        guard displayedItem.mediaType == .video, !preloader.isLinkBusy else { return }
+        if NetworkLocality.shared.carriesOriginals != true {
+            guard PlaybackSettings.autoPlayNextVideo else { return }
+        }
+        // A beat for the clip on screen to be claimed first, and for its claim
+        // on the connection, which cancels this. See `AssetPage.waitForTurn`.
+        try? await Task.sleep(for: .milliseconds(300))
+        await joinNextDays()
+        guard !Task.isCancelled, !preloader.isLinkBusy,
+              let next = adjacentVideo(forward: true) else { return }
+        preloader.warm(
+            assetID: next.assetID, client: session.client,
+            quality: PlaybackSettings.currentQuality
+        )
     }
 
     /// "Saturday, October 31, 2026 at 3:12 PM", by the clock where it was
@@ -1234,7 +1270,7 @@ struct AssetDetailView: View {
         // body: claiming reorders the preloader's cache. See `AssetPage.clip`.
         let model = preloader.model(for: next.assetID)
         let client = session.client
-        let quality = PlaybackSettings.resolvedQuality(isLocal: NetworkLocality.shared.isLocal)
+        let quality = PlaybackSettings.currentQuality
         handoff.begin(to: id, model: model) {
             await model.prepare(assetID: next.assetID, client: client, quality: quality)
         } land: {
@@ -1285,8 +1321,7 @@ struct AssetDetailView: View {
               let next = nextVideoID(after: currentID),
               let item = pages.first(where: { $0.id == next })
         else { return }
-        let isLocal = NetworkLocality.shared.isLocal
-        if isLocal != true {
+        if NetworkLocality.shared.carriesOriginals != true {
             guard PlaybackSettings.autoPlayNextVideo else { return }
             // The beat a neighbor waits, for the clip on screen to claim the
             // connection first. See `AssetPage.waitForTurn`.
@@ -1295,7 +1330,7 @@ struct AssetDetailView: View {
         }
         preloader.warm(
             assetID: item.assetID, client: session.client,
-            quality: PlaybackSettings.resolvedQuality(isLocal: isLocal)
+            quality: PlaybackSettings.currentQuality
         )
     }
 
@@ -1592,7 +1627,7 @@ struct AssetDetailView: View {
         }
         preloader.warm(
             assetID: next.assetID, client: session.client,
-            quality: PlaybackSettings.resolvedQuality(isLocal: NetworkLocality.shared.isLocal)
+            quality: PlaybackSettings.currentQuality
         )
     }
 
@@ -2184,7 +2219,7 @@ private struct AssetPage: View {
     /// screen is still filling its buffer. A photo on screen always may.
     private var wantsPreview: Bool {
         #if os(iOS)
-        if NetworkLocality.shared.isLocal == true { return true }
+        if NetworkLocality.shared.carriesOriginals == true { return true }
         if model.item.mediaType == .video { return false }
         return isCurrent || !preloader.isLinkBusy
         #else
@@ -2202,7 +2237,7 @@ private struct AssetPage: View {
     /// there is nothing to wait for.
     private func waitForTurn() async -> Bool {
         #if os(iOS)
-        guard NetworkLocality.shared.isLocal != true else { return true }
+        guard NetworkLocality.shared.carriesOriginals != true else { return true }
         try? await Task.sleep(nanoseconds: 300_000_000)
         return !Task.isCancelled && !preloader.isLinkBusy
         #else
@@ -2238,9 +2273,7 @@ private struct AssetPage: View {
                         // Same representation the page itself will ask for, or
                         // arriving at a warmed neighbour would throw the buffer
                         // away and refetch the other one.
-                        quality: PlaybackSettings.resolvedQuality(
-                            isLocal: NetworkLocality.shared.isLocal
-                        )
+                        quality: PlaybackSettings.currentQuality
                     )
                 }
         }

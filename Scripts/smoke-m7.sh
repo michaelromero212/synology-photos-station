@@ -77,6 +77,14 @@ check "kind is direct play" "direct" "$(echo "$R" | jq '["kind"]')"
 has "points at the stream route" "/v1/stream/$V1080" "$URL"
 has "carries a signature" "sig=" "$URL"
 has "carries an expiry" "exp=" "$URL"
+# By the clip, and never under ten minutes: a link that runs out partway through
+# interrupts it, and on a television that is a black screen.
+life(){ echo $(( $(echo "$1" | sed -E 's/.*exp=([0-9]+).*/\1/') - $(date +%s) )); }
+LIFE=$(life "$URL")
+check "a six-second clip's lasts ten minutes" "yes" "$([ "$LIFE" -ge 590 ] && [ "$LIFE" -le 620 ] && echo yes || echo "no ($LIFE s)")"
+q "update assets set duration_ms = 1800000 where id = '$V1080'" >/dev/null
+LIFE=$(life "$(curl -s "$API/v1/assets/$V1080/playback" -H "$A1" | jq '["url"]')")
+check "a half-hour clip's sees it through twice" "yes" "$([ "$LIFE" -ge 3600 ] && [ "$LIFE" -le 14400 ] && echo yes || echo "no ($LIFE s)")"
 check "photos have no playback URL" "400" "$(code "$API/v1/assets/$PHOTO/playback" -H "$A1")"
 check "non-member can't mint one" "404" "$(code "$API/v1/assets/$V1080/playback" -H "$A2")"
 check "unauthenticated can't mint one" "401" "$(code "$API/v1/assets/$V1080/playback")"
