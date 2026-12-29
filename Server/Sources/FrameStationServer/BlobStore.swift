@@ -239,11 +239,19 @@ struct BlobStore: Sendable {
     /// Synced before the move and not after: a name in `blobs/` is taken as
     /// proof of the whole file (`alreadyStored`), so it must never appear
     /// ahead of the bytes.
+    ///
+    /// Two copies of one file arriving together both find it missing and both
+    /// come here. The second to finish finds the first's in its place, which is
+    /// the same bytes, so it is as stored as if it had been there all along. It
+    /// used to be refused, and what it had sent left behind.
     private func store(_ staged: URL, at destination: URL, uploadID: UUID) throws -> Stored {
         let started = ContinuousClock.now
         do {
             try Self.sync(staged)
         } catch {
+            if fm.fileExists(atPath: destination.path) {
+                return try alreadyStored(at: destination, uploadID: uploadID)
+            }
             discardStaging(uploadID: uploadID)
             throw error
         }
@@ -252,7 +260,12 @@ struct BlobStore: Sendable {
         let folder = destination.deletingLastPathComponent()
         let isNewFolder = !fm.fileExists(atPath: folder.path)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        try fm.moveItem(at: staged, to: destination)
+        do {
+            try fm.moveItem(at: staged, to: destination)
+        } catch {
+            guard fm.fileExists(atPath: destination.path) else { throw error }
+            return try alreadyStored(at: destination, uploadID: uploadID)
+        }
 
         let named = ContinuousClock.now
         try Self.sync(folder)

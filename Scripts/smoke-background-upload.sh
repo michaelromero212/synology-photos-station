@@ -117,16 +117,23 @@ check "it stays removed" "0" "$(placed "$SPACE" "$ROOT/files/b.jpg")"
 check "though someone adding it by hand can" "201 stored" "$(send "$ROOT/files/b.jpg" "$SPACE" manual | cut -d' ' -f1,2)"
 
 echo "Two at once"
-photo c.jpg 403
-H=$(header "$ROOT/files/c.jpg" "$SPACE"); RACERS=()
-for i in 1 2 3; do
-  curl -s -o /dev/null -X POST "$API/v1/uploads/background" -H "$AUTH" -H "X-FrameStation-Upload: $H" \
-    --data-binary "@$ROOT/files/c.jpg" &
-  RACERS+=($!)
+# A few rounds, because copies that miss each other by a moment prove nothing.
+ONCE=0; : > "$ROOT/raced"
+for round in 1 2 3 4 5 6 7 8 9 10; do
+  photo "c$round.jpg" $((410 + round))
+  H=$(header "$ROOT/files/c$round.jpg" "$SPACE"); RACERS=()
+  for i in 1 2 3; do
+    curl -s -o /dev/null -w '%{http_code}\n' -X POST "$API/v1/uploads/background" -H "$AUTH" \
+      -H "X-FrameStation-Upload: $H" --data-binary "@$ROOT/files/c$round.jpg" >> "$ROOT/raced" &
+    RACERS+=($!)
+  done
+  # Only the uploads: a bare `wait` would wait for the server too, and never return.
+  wait "${RACERS[@]}"
+  [ "$(placed "$SPACE" "$ROOT/files/c$round.jpg")" = 1 ] && ONCE=$((ONCE + 1))
 done
-# Only the uploads: a bare `wait` would wait for the server too, and never return.
-wait "${RACERS[@]}"
-check "three copies racing land once" "1" "$(placed "$SPACE" "$ROOT/files/c.jpg")"
+check "three copies racing land once, ten times over" "10" "$ONCE"
+check "with none of them refused" "0" "$(grep -cv '^20[01]$' "$ROOT/raced")"
+check "or left behind" "0" "$(find "$ROOT/blobroot/incoming" -type f 2>/dev/null | wc -l | tr -d ' ')"
 
 echo "Racing the app's own upload"
 photo d.jpg 404
