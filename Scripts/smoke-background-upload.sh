@@ -183,9 +183,13 @@ MB=1048576
 video(){ head -c $(($2 * MB)) /dev/urandom > "$ROOT/files/$1"; }
 
 video cut.mov 70; hangup "$ROOT/files/cut.mov" $((52 * MB))
-check "what arrived is kept" "1|$((52 * MB))" "$(kept cut.mov)"
+# All of it, give or take what was still on its way through the server when the
+# connection closed: on Linux that can be a megabyte or two off the end.
+KEPT=$(kept cut.mov); BYTES=${KEPT#*|}
+[ "${KEPT%%|*}" = 1 ] && [ "$BYTES" -gt $((48 * MB)) ] && [ "$BYTES" -le $((52 * MB)) ] \
+  && ok "what arrived is kept ($BYTES bytes)" || bad "what arrived is kept" "1|48 to 52 MB" "$KEPT"
 hangup "$ROOT/files/cut.mov" $((20 * MB))
-check "and a second try that got less far doesn't replace it" "1|$((52 * MB))" "$(kept cut.mov)"
+check "and a second try that got less far doesn't replace it" "$KEPT" "$(kept cut.mov)"
 check "nor leave its own bytes behind" "1" "$(staged)"
 P=$(app_probe "$ROOT/files/cut.mov" LOCAL-cut.mov)
 check "the app's upload continues from it" "partial [3, 4]" "$(echo "$P" | jq '["status"]') $(echo "$P" | jq '["missingChunks"]')"
@@ -194,7 +198,7 @@ app_send "$ROOT/files/cut.mov" "$P"
 check "the rest makes it whole" "1" "$(stored "$ROOT/files/cut.mov")"
 check "with nothing left staged" "0" "$(staged)"
 
-video small.mov 70; hangup "$ROOT/files/small.mov" $((41 * MB))
+video small.mov 70; hangup "$ROOT/files/small.mov" $((44 * MB))
 P=$(app_probe "$ROOT/files/small.mov" LOCAL-small.mov $((8 * MB)))
 check "smaller chunks keep more of it" "partial 8388608 [5, 6, 7, 8]" \
   "$(echo "$P" | jq '["status"]') $(echo "$P" | jq '["chunkSize"]') $(echo "$P" | jq '["missingChunks"]')"

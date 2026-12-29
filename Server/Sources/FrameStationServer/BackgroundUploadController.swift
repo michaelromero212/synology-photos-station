@@ -193,7 +193,9 @@ struct BackgroundUploadController: RouteCollection {
                     guard let next = try await pieces.next() else { break }
                     piece = next
                 } catch {
-                    // Down to the last byte that came: see `InterruptedUploads`.
+                    // What came and isn't written yet goes with the rest: see
+                    // `InterruptedUploads`. Anything still in the socket when
+                    // it closed is lost, a megabyte or two off the end.
                     let rest = Data(pending.readableBytesView)
                     try await threadPool.runIfActive { try sink.write(rest) }
                     throw Interrupted(bytes: sink.written, cause: error)
