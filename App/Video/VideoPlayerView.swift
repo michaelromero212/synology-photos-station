@@ -30,6 +30,12 @@ struct PlaybackRefused: LocalizedError {
     var errorDescription: String? { "This video isn't available right now." }
 }
 
+/// A clip that stopped loading with the NAS answering, and did it again when it
+/// was started afresh. See `VideoPlaybackModel.stuck`.
+struct PlaybackStuck: LocalizedError {
+    var errorDescription: String? { "This video stopped loading." }
+}
+
 /// Fetches a signed URL and plays it.
 ///
 /// Direct play: the stored file is streamed as-is over HTTP Range, so a 4K clip
@@ -176,6 +182,32 @@ final class VideoPlaybackModel {
     /// So one link running out mid-play is renewed once, not every tick.
     @ObservationIgnored private var renewingLink = false
 
+    // MARK: Getting unstuck
+
+    /// Set when the player itself may be what is wrong, so the fresh link goes
+    /// into a new one even on a television. See `install`.
+    @ObservationIgnored private var needsFreshPlayer = false
+    /// Whether the clip has been started afresh for being stuck, and hasn't
+    /// played properly since. Once is worth trying; twice says so. See `stuck`.
+    @ObservationIgnored private var hasStartedAfresh = false
+
+    /// Seconds with nothing arriving before a waiting clip counts as stuck, and
+    /// how many it is given after a fresh start: that one is the last, so it is
+    /// surer before it says the clip can't be played.
+    private static let stuckAfter = 10
+    private static let stuckForGoodAfter = 15
+    /// The same where the player finds the connection slow, below this many
+    /// bits a second. It counts a piece only once it has all of it, and one can
+    /// take most of a minute: on a tenth of a megabit, twenty seconds went by
+    /// with three on their way and nothing to show for it.
+    private static let stuckWhenSlowAfter = 45
+    private static let slowConnection = 2_000_000.0
+    /// Seconds an original may wait, with the NAS answering, before the
+    /// adjustable version takes over.
+    private static let originalMayWait = 4
+    /// Seconds to learn a clip's length before playing it anyway.
+    private static let describingMayTake = 2.0
+
     // MARK: Fitting the connection
 
     /// How often the original has stopped for want of data. See `noteStall`.
@@ -268,7 +300,7 @@ final class VideoPlaybackModel {
             positionAtInstall = 0
 
             track(player)
-            await describe(item)
+            await describe(item, waitingAtMost: Self.describingMayTake)
             // A page that became current while this was in flight asked to
             // play before there was anything to play.
             if wantsPlayback { start() }
@@ -365,9 +397,13 @@ final class VideoPlaybackModel {
 
     /// The original can't be kept up with here, though the NAS is on this
     /// network. True if the adjustable version is on its way instead.
-    private func giveWay(because reason: String) -> Bool {
+    ///
+    /// `afresh` for one that never got going, where it may be the player and not
+    /// the connection that is stuck.
+    private func giveWay(because reason: String, afresh: Bool = false) -> Bool {
         guard mayStepDown, recovery == nil, wantsPlayback, !isScrubbing else { return false }
         NetworkLocality.shared.noteStruggle()
+        if afresh { needsFreshPlayer = true }
         reconnect(because: reason)
         return true
     }
@@ -472,7 +508,9 @@ final class VideoPlaybackModel {
     /// the new one has a picture, so nothing on screen changes but the clip
     /// carrying on. See `outgoing`. The same player still on a television,
     /// whose player controller is built around one, and over AirPlay, whose
-    /// route belongs to the player.
+    /// route belongs to the player. Unless the player may be what is wrong: a
+    /// clip that failed or got stuck has a new one on a television too, as it
+    /// always did elsewhere.
     private func install(_ playback: PlaybackURLResponse, at seconds: Double) {
         noteLink(playback)
         let item = AVPlayerItem(url: playback.url)
@@ -480,9 +518,11 @@ final class VideoPlaybackModel {
         item.preferredForwardBufferDuration = wantsPlayback
             ? Self.playingForwardBuffer : Self.preloadForwardBuffer
         positionAtInstall = seconds
+        let isSuspect = needsFreshPlayer
+        needsFreshPlayer = false
         let previous = player
         let fresh: AVPlayer
-        if let previous, Self.keepsPlayer(previous) {
+        if let previous, Self.keepsPlayer(previous, isSuspect: isSuspect) {
             untrackItem()
             previous.replaceCurrentItem(with: item)
             trackItem(item, on: previous)
@@ -512,11 +552,13 @@ final class VideoPlaybackModel {
         if wantsPlayback { start() }
     }
 
-    private static func keepsPlayer(_ player: AVPlayer) -> Bool {
+    private static func keepsPlayer(_ player: AVPlayer, isSuspect: Bool) -> Bool {
+        // One that has failed itself never plays again, whatever it is given.
+        guard player.status != .failed else { return false }
         #if os(tvOS)
-        true
+        return !isSuspect
         #else
-        player.isExternalPlaybackActive
+        return player.isExternalPlaybackActive
         #endif
     }
 
@@ -654,6 +696,8 @@ final class VideoPlaybackModel {
     func retry() {
         guard lastError != nil || player == nil else { return }
         failuresWithoutProgress = 0
+        hasStartedAfresh = false
+        needsFreshPlayer = true
         wantsPlayback = true
         reconnect(because: "trying again", at: position)
     }
@@ -663,15 +707,19 @@ final class VideoPlaybackModel {
 
     /// The player gave up on the link it had: refused, or cut off.
     private func itemFailed(_ item: AVPlayerItem, _ error: (any Error)?, while stage: String) {
-        // A failure from an item already replaced is history.
-        guard item === player?.currentItem else { return }
+        // A failure from an item already replaced is history. So is one from a
+        // clip that has given up: it goes on loading behind the message, and
+        // its last failure took the message away and started it all again.
+        guard item === player?.currentItem, lastError == nil else { return }
         var details = Self.describe(error)
         // AVFoundation's own record says what the server answered, which the
         // error alone often doesn't: a refused link is a 404 here. The address
         // is left out — it carries the link's signature.
         if let event = item.errorLog()?.events.last {
             details += " — log: \(event.errorDomain) \(event.errorStatusCode)"
-            if let comment = event.errorComment, !comment.isEmpty {
+            // So is any remark that could hold one: this goes to the system's
+            // log too.
+            if let comment = event.errorComment, !comment.isEmpty, !comment.contains("/") {
                 details += " \(comment)"
             }
         }
@@ -680,6 +728,14 @@ final class VideoPlaybackModel {
         )
         isPlaying = false
         failuresWithoutProgress += 1
+        needsFreshPlayer = true
+        // The player says a clip is stuck by timing out. Counted as the same
+        // thing: counted apart, each started the other over, and a clip that
+        // was never going to play kept its spinner for a minute and a half.
+        if wantsPlayback, Self.isTimeout(error), Self.arrived(item) == 0 {
+            stuck(item, because: "the player timed out with none of it")
+            return
+        }
         if refusedByScreen(error) {
             source?.quality = .original
             keepsOriginal = true
@@ -700,6 +756,14 @@ final class VideoPlaybackModel {
             return
         }
         reconnect(because: "the player lost its link \(stage)")
+    }
+
+    private static func isTimeout(_ error: (any Error)?) -> Bool {
+        guard let error = error as NSError? else { return false }
+        let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        return [error, cause].contains {
+            $0?.domain == NSURLErrorDomain && $0?.code == NSURLErrorTimedOut
+        }
     }
 
     /// Whether the adjustable version was turned down for the screen it would
@@ -747,6 +811,12 @@ final class VideoPlaybackModel {
     func start() {
         wantsPlayback = true
         needsLink()
+        // It gave up while it was a neighbor, or before it was swiped away
+        // from. Nobody has seen it try since, so it does before saying so.
+        guard lastError == nil else {
+            retry()
+            return
+        }
         // Back on a clip after swiping away from it: from the beginning, the
         // way Photos plays it. It carried on from where it had been left,
         // because leaving only pauses a clip so its buffer is still there to
@@ -801,15 +871,29 @@ final class VideoPlaybackModel {
         if player.timeControlStatus != .playing { waitingSince = Date() }
         player.play()
         isPlaying = true
-        // A clip that never gets going reports no stall — it was never playing
-        // to stall — so one still waiting a few seconds on is asked about the
-        // same way. A link the NAS stopped accepting while this sat ready as a
-        // neighbor is the case: it waits forever otherwise.
         startWatch?.cancel()
+        startWatch = nil
+        watchWait()
+    }
+
+    /// Looks in on a clip that is waiting to play, a few seconds from now.
+    ///
+    /// A clip that never gets going reports no stall — it was never playing
+    /// to stall — so one still waiting a few seconds on is asked about the
+    /// same way. A link the NAS stopped accepting while this sat ready as a
+    /// neighbor is the case: it waits forever otherwise.
+    ///
+    /// For any wait, and not only the one `start` begins: play pressed again
+    /// after a pause goes straight to the player, from here and from a
+    /// television's own controls, and a skip can wait too. See `track`.
+    private func watchWait() {
+        guard startWatch == nil, linkCheck == nil, recovery == nil, wantsPlayback, lastError == nil
+        else { return }
         startWatch = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            guard let self, !Task.isCancelled, self.wantsPlayback,
-                  let item = self.player?.currentItem,
+            guard let self, !Task.isCancelled else { return }
+            self.startWatch = nil
+            guard self.wantsPlayback, let item = self.player?.currentItem,
                   self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
             else { return }
             // Said with what has arrived, which a clip stuck at the start had
@@ -817,12 +901,52 @@ final class VideoPlaybackModel {
             // 0:00 for twelve seconds and not one number about why.
             Diagnostics.shared.log(
                 .playback,
-                "Still waiting at \(Self.mmss(self.position)) after 4s, "
-                    + String(format: "%.1fs", Self.secondsBuffered(item)) + " buffered"
+                "Still waiting at \(Self.mmss(self.position)) after 4s, " + self.state(of: item)
             )
             self.measure("waiting")
             self.checkLinkWhileStalled(item)
         }
+    }
+
+    /// What the player makes of a clip that isn't playing, for the log.
+    private func state(of item: AVPlayerItem) -> String {
+        var parts = [String(format: "%.1fs", Self.secondsBuffered(item)) + " buffered"]
+        switch item.status {
+        case .readyToPlay: parts.append("ready")
+        case .failed: parts.append("item failed: \(Self.describe(item.error))")
+        default: parts.append("not ready")
+        }
+        if let player {
+            if player.status == .failed {
+                parts.append("player failed: \(Self.describe(player.error))")
+            }
+            if let reason = player.reasonForWaitingToPlay { parts.append(reason.rawValue) }
+        }
+        if let event = item.errorLog()?.events.last {
+            parts.append("log: \(event.errorDomain) \(event.errorStatusCode)")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// How much of the clip has reached the player: seconds of it loaded, and
+    /// bytes, since a large original can bring many before it has a second.
+    private static func arrived(_ item: AVPlayerItem) -> Double {
+        let seconds = item.loadedTimeRanges
+            .reduce(0) { $0 + $1.timeRangeValue.duration.seconds }
+        let bytes = (item.accessLog()?.events ?? [])
+            .reduce(0) { $0 + max(0, $1.numberOfBytesTransferred) }
+        return (seconds.isFinite ? seconds : 0) + Double(bytes)
+    }
+
+    /// Whether the player has found the connection slow for this clip. It says
+    /// so for the adjustable version, a second or two in; an original has
+    /// nothing to say it with, and one that can't bring even its first piece in
+    /// ten seconds isn't one this connection could play.
+    private static func isSlow(_ item: AVPlayerItem) -> Bool {
+        guard let rate = item.accessLog()?.events.last(where: { $0.observedBitrate > 0 })?
+            .observedBitrate
+        else { return false }
+        return rate < slowConnection
     }
 
     /// How far past the playhead the clip is loaded.
@@ -946,6 +1070,19 @@ final class VideoPlaybackModel {
     /// Said only then, the player had already drawn its sound menu for the
     /// first clip, without what it offers for a movie's sound.
     static func describeSound() {
+        // If the television's own media services restart, every clip the app
+        // holds fails at once. Said in the log, so that several failing together
+        // can be told from several bad links.
+        for (name, what) in [
+            (AVAudioSession.mediaServicesWereLostNotification, "stopped"),
+            (AVAudioSession.mediaServicesWereResetNotification, "restarted"),
+        ] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    Diagnostics.shared.log(.playback, "The system's media services \(what)")
+                }
+            }
+        }
         audioSessionQueue.async {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         }
@@ -993,6 +1130,25 @@ final class VideoPlaybackModel {
         }
     }
 
+    /// `describe`, for as long as is worth holding up play for. It waits on
+    /// the clip itself, so one that never arrives held it for good, or until
+    /// the player timed out eighteen seconds later, and a clip that hasn't
+    /// been asked to play isn't watched for being stuck. Whatever it learns
+    /// later still lands.
+    private func describe(_ item: AVPlayerItem, waitingAtMost limit: Double) async {
+        let (finished, signal) = AsyncStream<Void>.makeStream()
+        Task {
+            await describe(item)
+            signal.finish()
+        }
+        let deadline = Task {
+            try? await Task.sleep(for: .seconds(limit))
+            signal.finish()
+        }
+        for await _ in finished {}
+        deadline.cancel()
+    }
+
     private func track(_ player: AVPlayer) {
         observer = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main
@@ -1021,13 +1177,16 @@ final class VideoPlaybackModel {
             }
         }
         if let item = player.currentItem { trackItem(item, on: player) }
-        // Hopped to the main actor rather than assumed on it: this is only a
-        // log line, and not worth a crash if AVFoundation ever reports the
-        // change from another thread.
+        // Hopped to the main actor rather than assumed on it: this is a log
+        // line and a look a few seconds from now, and not worth a crash if
+        // AVFoundation ever reports the change from another thread.
         startObserver = player.observe(\.timeControlStatus, options: [.new]) {
             [weak self] player, _ in
-            guard player.timeControlStatus == .playing else { return }
-            Task { @MainActor in self?.noteStarted() }
+            switch player.timeControlStatus {
+            case .playing: Task { @MainActor in self?.noteStarted() }
+            case .waitingToPlayAtSpecifiedRate: Task { @MainActor in self?.watchWait() }
+            default: break
+            }
         }
     }
 
@@ -1150,7 +1309,8 @@ final class VideoPlaybackModel {
     /// So a stall is asked about directly: one byte of the clip, by the same
     /// link. Refused means renew. Answered means the network is merely slow,
     /// and the player rides that out itself, unless it is an original that is
-    /// too much for it (`giveWayIfStillWaiting`). No answer means the NAS is still
+    /// too much for it, or nothing is arriving at all (`waitItOut`). No answer
+    /// means the NAS is still
     /// on its way back, and it is asked again a few seconds later, for as long
     /// as the clip stays stalled.
     private func checkLinkWhileStalled(_ item: AVPlayerItem) {
@@ -1178,7 +1338,7 @@ final class VideoPlaybackModel {
                     self.linkRefused(status: status ?? 404)
                     return
                 case .some(200..<300):
-                    await self.giveWayIfStillWaiting(item)
+                    await self.waitItOut(item)
                     return
                 default:
                     continue
@@ -1205,13 +1365,67 @@ final class VideoPlaybackModel {
     /// Counted from the answer, not from the start of the wait: a NAS whose
     /// disks were asleep takes ten seconds to say anything, and that says
     /// nothing about the network.
-    private func giveWayIfStillWaiting(_ item: AVPlayerItem) async {
-        guard mayStepDown else { return }
-        try? await Task.sleep(for: .seconds(4))
-        guard !Task.isCancelled, item === player?.currentItem, !isSeeking,
-              player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        else { return }
-        _ = giveWay(because: "it's still waiting, with the NAS answering")
+    ///
+    /// Anything else is watched for as long as it waits. While some of it keeps
+    /// arriving it is only slow. Once nothing does, it is stuck, and this used
+    /// to be where the app stopped looking: an Apple TV had a clip load its
+    /// playlists and never ask for the video, with a spinner over it for good
+    /// (2026-12-29).
+    private func waitItOut(_ item: AVPlayerItem) async {
+        var watch = StuckWatch()
+        var waited = 0
+        while true {
+            let patience = Self.isSlow(item) ? Self.stuckWhenSlowAfter
+                : hasStartedAfresh ? Self.stuckForGoodAfter : Self.stuckAfter
+            let isStuck = watch.look(arrived: Self.arrived(item), patience: patience)
+            // Not while a finger has the scrubber: the picture is theirs.
+            if isStuck, !isScrubbing {
+                stuck(item, because: "nothing arriving, with the NAS answering")
+                return
+            }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, item === player?.currentItem, recovery == nil, wantsPlayback,
+                  lastError == nil, player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            else { return }
+            waited += 1
+            if waited >= Self.originalMayWait, !isSeeking,
+               giveWay(because: "it's still waiting, with the NAS answering", afresh: true) {
+                // With none of it here, this is its fresh start: another player
+                // and another version. One that was only slow still has its own.
+                if Self.arrived(item) == 0 { hasStartedAfresh = true }
+                return
+            }
+        }
+    }
+
+    /// Nothing of the clip is arriving, though the NAS answers. Started afresh
+    /// once, in a new player with a new link. Stuck again without playing in
+    /// between, it says so, with Try Again, rather than leave a spinner that
+    /// nothing will ever take away.
+    private func stuck(_ item: AVPlayerItem, because reason: String) {
+        Diagnostics.shared.log(
+            .playback, "Stuck at \(Self.mmss(position)): \(reason); \(state(of: item))"
+        )
+        guard !hasStartedAfresh else {
+            Diagnostics.shared.log(.playback, "Stuck again after a fresh start; stopping")
+            player?.pause()
+            isPlaying = false
+            lastError = PlaybackStuck()
+            onLinkFree?()
+            return
+        }
+        hasStartedAfresh = true
+        needsFreshPlayer = true
+        if giveWay(because: reason) { return }
+        // At home the original is there to go back to, as it is for an
+        // adjustable version that won't open. See `itemFailed`. Not where the
+        // smaller one was already slow to come.
+        if source?.quality == .mobile, PlaybackSettings.videoQuality == .auto,
+           NetworkLocality.shared.isLocal == true, !Self.isSlow(item) {
+            source?.quality = .original
+            keepsOriginal = true
+        }
+        reconnect(because: reason)
     }
 
     /// The NAS answering again, as the connection monitor sees it. A clip that
@@ -1268,9 +1482,10 @@ final class VideoPlaybackModel {
     /// middle of a clip with more still to fetch is renewed a little early,
     /// rather than left to fail and stall first.
     private func noteProgress() {
-        if failuresWithoutProgress > 0,
+        if failuresWithoutProgress > 0 || hasStartedAfresh,
            position - positionAtInstall >= Self.progressThatCounts {
             failuresWithoutProgress = 0
+            hasStartedAfresh = false
         }
         guard isPlaying, !renewingLink, recovery == nil,
               let linkExpiresAt, linkExpiresAt.timeIntervalSinceNow < 15,
@@ -1359,6 +1574,13 @@ final class VideoPlaybackModel {
     // MARK: - Transport
 
     func togglePlayPause() {
+        // Beside "Can't Play This Video", play means Try Again: the clip behind
+        // it has given up, and playing that one does nothing.
+        guard lastError == nil else {
+            Diagnostics.shared.log(.action, "Play at \(Self.mmss(position)), after giving up")
+            retry()
+            return
+        }
         guard let player else { return }
         // A fresh link on its way, fetched quietly as the app came back:
         // play waits for it, with the spinner up. See `freshenLink`.
@@ -1661,7 +1883,9 @@ struct VideoPlayerView: View {
             }
             #endif
             #if os(tvOS)
-            if let player = model.player {
+            // Gone while there is an error to read: it would keep the remote, and
+            // Try Again could never be reached.
+            if let player = model.player, model.lastError == nil {
                 // tvOS gets AVKit's own player controller, the control surface
                 // people already know: the remote's click, skip and
                 // swipe-to-scrub work natively, and it takes the viewer's
@@ -1733,6 +1957,13 @@ struct VideoPlayerView: View {
                 #endif
             }
             if let error = model.lastError {
+                #if os(iOS) || os(macOS)
+                // The clip's picture is still behind this, and on a bright one
+                // the words couldn't be read.
+                Color.black.opacity(0.65)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                #endif
                 ContentUnavailableView {
                     Label(
                         "Can't Play This Video",
@@ -1745,6 +1976,17 @@ struct VideoPlayerView: View {
                     // The message says "try again". There was nothing to press:
                     // trying again meant leaving the photo and coming back.
                     Button("Try Again") { model.retry() }
+                        #if os(tvOS)
+                        // Previous and Next are in the player's own bar, which
+                        // isn't up. Left and right instead, as on a photo.
+                        .onMoveCommand { direction in
+                            switch direction {
+                            case .left: transportActions?.previous?()
+                            case .right: transportActions?.next?()
+                            default: break
+                            }
+                        }
+                        #endif
                 }
             }
         }

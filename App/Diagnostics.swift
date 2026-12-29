@@ -1,4 +1,5 @@
 import Foundation
+import os
 #if os(iOS)
 import UIKit
 #endif
@@ -65,6 +66,9 @@ final class Diagnostics {
     /// once per `slack` entries rather than on every append.
     private static let slack = 256
     private var entries: [Entry] = []
+    private static let systemLog = Logger(
+        subsystem: "com.michaelromero.FrameStation", category: "playback"
+    )
     private let startedAt = Date()
 
     /// Only a development build can export it (see `DiagnosticsExportButton`),
@@ -77,8 +81,19 @@ final class Diagnostics {
     /// three thousand entries — on the main actor, at exactly the moment a
     /// network change makes the app noisiest. Dropping a block at a time
     /// amortises that to nothing.
+    ///
+    /// What playback did goes to the system's log as well, where a sysdiagnose
+    /// finds it after the app has closed. Only a development build can export
+    /// this one, and a television can't at all, so when clips failed on one
+    /// there was nothing to say why. Playback's lines hold times, codes and
+    /// sizes; never a link, a name or a place. Other categories stay here.
     func log(_ category: Category, _ message: String) {
         entries.append(Entry(at: Date(), category: category, message: message))
+        switch category {
+        case .playback, .stall, .quality:
+            Self.systemLog.notice("\(category.rawValue, privacy: .public): \(message, privacy: .public)")
+        default: break
+        }
         if entries.count > Self.capacity + Self.slack {
             entries.removeFirst(Self.slack)
         }

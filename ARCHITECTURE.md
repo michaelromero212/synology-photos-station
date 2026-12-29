@@ -456,12 +456,36 @@ itself:
   a neighbor made ready minutes ago, or a long pause.
 - A stall is asked about directly: one byte of the clip by the same link.
   Refused means fetch a fresh link and carry on from the same moment in the same
-  player; answered means the network is just slow; no answer means the NAS is
-  still coming back, so it asks again every three seconds.
+  player; answered means the network is just slow, or the clip is stuck (below);
+  no answer means the NAS is still coming back, so it asks again every three
+  seconds.
 - Reconnecting shows the spinner, never an error. Only after about half a minute
   of failed attempts — or a minute stalled with no answer — does "Can't Play
   This Video" appear, now with Try Again, and the connection monitor seeing the
   NAS again starts it by itself.
+
+**A clip that is stuck, with the NAS answering.** A waiting clip is watched for as
+long as it waits (`waitItOut`). While any of it keeps arriving it is slow, and
+left alone. With nothing arriving for ten seconds (`StuckWatch`) it is started
+afresh, once: a new link in a new player, and at home the original if it was on
+the ladder. Stuck again for fifteen, it says "Can't Play This Video" with Try
+Again, which left and right on a television's remote move on from, its player
+being hidden meanwhile. Nothing the old clip does after that starts it again: Try
+Again, play, the NAS coming back or returning to it does. An original stepping
+down with none of it here has had its fresh start in that, and the player timing
+out with nothing counts as stuck too; counted apart, the two kept starting each
+other over for a minute and a half. The player counts a segment only once it is
+whole, so where it reports a slow link (under 2 Mbps) the wait is forty-five
+seconds instead. Until 2026-12-29 the app stopped looking once the NAS had
+answered, so such a clip kept its spinner for good, on every device. It was found
+on an Apple TV: all three clips it held failed in the same instant, and the next
+one opened loaded its ladder's playlists and never asked for the video. A
+television used to put every fresh link in the player it had, and now a clip that
+failed or got stuck has a new one there too. Why they failed together isn't known,
+so what playback does is now written to the system's log as well (subsystem
+`com.michaelromero.FrameStation`, category `playback`), which a sysdiagnose of the
+television carries; TestFlight builds have no other way to say. It holds times,
+codes and sizes, never a link or a name.
 
 The stream path is checked end to end before any image is published:
 `smoke-m1a.sh` (run by `smoke-image.sh` in CI) fetches a link and real byte
