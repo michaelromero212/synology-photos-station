@@ -141,33 +141,43 @@ jobs:
   #
   # It waits for the Mac tests and stops if they fail, but not if GitHub never
   # had a Mac to run them on: from 2026-12-28 most runs were canceled that way
-  # after fifteen minutes, with nothing published. A job no runner took ends as
-  # "cancelled", and so does one that hung, so the first step tells them apart.
+  # after fifteen minutes, with nothing published. `always()` because GitHub
+  # skips the job in that case under `!cancelled()` too, so the first step
+  # decides, by the note GitHub leaves on a job that no runner took.
   image:
     name: Container image
     needs: [server-linux, kit-tests]
-    if: ${{ !cancelled() && needs.server-linux.result == 'success' && contains(fromJSON('["success", "cancelled"]'), needs.kit-tests.result) }}
+    if: ${{ always() && needs.server-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      checks: read
       contents: read
       packages: write
     env:
       PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     steps:
-      - name: The Mac tests never started
-        if: needs.kit-tests.result == 'cancelled'
+      - name: The Mac tests passed, or no Mac came
+        if: needs.kit-tests.result != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.kit-tests.result }}
         run: |
           set -euo pipefail
-          steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name == "FrameStationKit tests") | .steps | length')
-          if [ "$steps" != 0 ]; then
-            echo "::error::The FrameStationKit tests started and didn't finish, so no image."
-            exit 1
-          fi
-          echo "::warning::GitHub had no Mac for the FrameStationKit tests. This image has only the ones run before the push."
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name == "FrameStationKit tests") | .id')
+          # The note can arrive a moment after the job has ended.
+          for _ in 1 2 3 4; do
+            note=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message')
+            case "$note" in
+              *"was not acquired by Runner"*)
+                echo "::warning::GitHub had no Mac for the FrameStationKit tests ($RESULT). This image has only the ones run before the push."
+                exit 0 ;;
+            esac
+            sleep 5
+          done
+          echo "::error::The FrameStationKit tests didn't pass ($RESULT), so no image."
+          exit 1
 
       - uses: actions/checkout@v6
 
