@@ -119,12 +119,14 @@ final class PendingUploads {
     /// no record of what was outstanding, and no way to finish it. Now the
     /// rows are still there and the batch carries on.
     ///
-    /// Called at every sign-in, which is also what restarts photos that were
-    /// waiting for one.
+    /// Called at every sign-in, which is also what sends the photos that were
+    /// turned away for want of one.
     func attach(container: ModelContainer, client: FrameStationClient) {
         self.client = client
-        needsSignIn = false
-        defer { startLanes() }
+        defer {
+            queueAgain { $0.reason == Self.signInReason }
+            startLanes()
+        }
         guard context == nil else { return }
         let context = ModelContext(container)
         self.context = context
@@ -285,8 +287,15 @@ final class PendingUploads {
     /// Sends the ones that couldn't be sent once more, from the start of their
     /// tries.
     func tryAgain() {
-        let again = failures
-        failures.removeAll()
+        queueAgain { _ in true }
+        time.ask(title: progressTitle, subtitle: progressSubtitle)
+        startLanes()
+    }
+
+    private func queueAgain(where isWanted: (Failure) -> Bool) {
+        let again = failures.filter(isWanted)
+        guard !again.isEmpty else { return }
+        failures.removeAll(where: isWanted)
         for failure in again {
             guard let row = row(localIdentifier: failure.localIdentifier, spaceID: failure.spaceID)
             else { continue }
@@ -298,9 +307,9 @@ final class PendingUploads {
             Item(localIdentifier: $0.localIdentifier, capturedAt: $0.capturedAt,
                  spaceID: $0.spaceID, state: .pending, lateLanding: $0.lateLanding)
         })
-        time.ask(title: progressTitle, subtitle: progressSubtitle)
-        startLanes()
     }
+
+    private static let signInReason = "Sign in again to add them."
 
     /// Forgets the ones that couldn't be sent. They're still in Photos.
     func dismissFailures() {
@@ -447,14 +456,12 @@ final class PendingUploads {
     @ObservationIgnored private var lanes = 0
     /// The items a lane has taken, whether it's sending or waiting to.
     @ObservationIgnored private var claimed: Set<UUID> = []
-    /// The NAS turned the sign-in away. Nothing goes until `attach`.
-    @ObservationIgnored private var needsSignIn = false
 
     /// Brings the pool up to strength. Shared by a fresh batch, Try Again and
     /// the resume at launch, so an interrupted share finishes exactly the way
     /// it would have if nothing had happened.
     private func startLanes() {
-        guard client != nil, !needsSignIn else { return }
+        guard client != nil else { return }
         let waiting = items.lazy.filter { !self.claimed.contains($0.id) }.count
         for _ in 0..<min(waiting, UploadConcurrency.maxLanes - lanes) {
             lanes += 1
@@ -473,8 +480,7 @@ final class PendingUploads {
     /// by local id inside the lane rather than captured, so no `PHAsset`
     /// crosses a task boundary.
     private func claimNext() -> Item? {
-        guard !needsSignIn, let item = items.first(where: { !claimed.contains($0.id) })
-        else { return nil }
+        guard let item = items.first(where: { !claimed.contains($0.id) }) else { return nil }
         claimed.insert(item.id)
         return item
     }
@@ -517,9 +523,7 @@ final class PendingUploads {
                     try? await Task.sleep(for: .seconds(pause))
                     guard started == generation else { return }
                 case .signIn:
-                    needsSignIn = true
-                    claimed.remove(item.id)
-                    time.finish(success: false)
+                    giveUp(item, because: Self.signInReason)
                     return
                 case .giveUp:
                     giveUp(item, because: TransferFailure.reason(for: error))
