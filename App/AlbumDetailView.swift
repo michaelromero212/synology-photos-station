@@ -62,6 +62,7 @@ struct AlbumDetailView: View {
                     }
                     #endif
                 }
+                .emptyPage()
             } else {
                 grid
             }

@@ -248,9 +248,16 @@ struct FrameStationApp: App {
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     #endif
 
+    #if os(tvOS)
+    init() { VideoPlaybackModel.describeSound() }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             RootView(session: session)
+            #if os(tvOS)
+                .background { TVPageBackground().ignoresSafeArea() }
+            #endif
             #if os(iOS)
                 .modelContainer(BackupStore.container)
                 .environment(\.backupContainer, BackupStore.container)
@@ -286,6 +293,21 @@ struct FrameStationApp: App {
         #endif
     }
 }
+
+#if os(tvOS)
+/// What every page is on, in the television's own shades.
+///
+/// Drawn here because the television's follows its own light or dark, and not
+/// the app's, while a menu is open: with the app light and the television dark,
+/// the page went black behind black words until the menu closed.
+private struct TVPageBackground: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Color(white: scheme == .dark ? 0.113 : 0.7)
+    }
+}
+#endif
 
 struct RootView: View {
     @Bindable var session: AppSession

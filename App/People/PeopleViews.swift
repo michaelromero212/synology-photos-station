@@ -462,7 +462,7 @@ struct PeopleListView: View {
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 24)
-                .underScreenTitle()
+                .underScreenTitle(spacing: 30)
             }
         }
         .screenTitle(title)
@@ -1242,7 +1242,11 @@ struct PersonView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 12)
+        #if os(tvOS)
+        .padding(.bottom, 36)
+        #else
         .padding(.bottom, 18)
+        #endif
     }
 
     #if !os(tvOS)

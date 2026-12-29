@@ -22,6 +22,10 @@ final class TVTimelinePosition {
     private(set) var place: TVPlace?
     /// The list of years is up, and has the remote.
     var isOpen = false
+    /// The remote has been sent to a line of the list and isn't there yet. Up
+    /// and Down meanwhile are for the line it's on its way to, so the list
+    /// takes them instead. See `TVTimelineList.take`.
+    @ObservationIgnored var isHandingOver = false
 
     /// When the remote last reached each of the rows just passed.
     @ObservationIgnored private var passed: [(row: String, at: ContinuousClock.Instant)] = []
@@ -129,6 +133,9 @@ private struct TVTimelineList: View {
     }
 
     @FocusState private var line: Line?
+    /// The line the remote has been sent to, until it's there.
+    @State private var sentTo: Line?
+    @State private var sending: Task<Void, Never>?
     /// The month the photos are at. Nil until something else is chosen, when
     /// they're where the remote left them.
     @State private var chosen: String?
@@ -153,6 +160,7 @@ private struct TVTimelineList: View {
         .animation(.easeOut(duration: 0.2), value: position.isOpen)
         .onChange(of: position.isOpen) { _, isOpen in
             pending?.cancel()
+            arrived()
             chosen = nil
             if isOpen {
                 take(.year(year))
@@ -160,7 +168,10 @@ private struct TVTimelineList: View {
                 line = nil
             }
         }
-        .onDisappear { pending?.cancel() }
+        .onDisappear {
+            pending?.cancel()
+            arrived()
+        }
     }
 
     // MARK: Closed
@@ -210,7 +221,7 @@ private struct TVTimelineList: View {
     // MARK: Open
 
     private var open: some View {
-        HStack(alignment: .center, spacing: 30) {
+        HStack(alignment: .center, spacing: 10) {
             column(years.map { ($0.id, $0.id) }, at: year, size: 50, line: { .year($0) })
                 .frame(width: 230)
             column(
@@ -219,26 +230,30 @@ private struct TVTimelineList: View {
             )
             .frame(width: 290)
         }
-        .padding(.trailing, 130)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .padding(.horizontal, 20)
+        // A sheet of glass over the photos, dark enough for white type on any
+        // of them, and clear of the tab bar.
         .background {
-            // Black under white type, whatever the photos are, and gone by the
-            // left edge so that they aren't cut off by a box.
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0), .init(color: .black.opacity(0.8), location: 0.18),
-                    .init(color: .black.opacity(0.92), location: 1),
-                ],
-                startPoint: .leading, endPoint: .trailing
+            Color.clear.glassBackground(
+                in: RoundedRectangle(cornerRadius: 56, style: .continuous),
+                tint: .viewerGlassTint, interactive: false, fallback: .regularMaterial
             )
         }
+        .padding(.top, 150)
+        .padding(.bottom, 50)
+        .padding(.trailing, 70)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         .environment(\.colorScheme, .dark)
         .onExitCommand {
             pending?.cancel()
             onReturn()
         }
         .onMoveCommand { direction in
-            switch (direction, line) {
+            // Pressed again before the last press got the remote anywhere, so
+            // it counts from where that one was going.
+            switch (direction, sentTo ?? line) {
+            case (.up, _) where sentTo != nil: step(-1)
+            case (.down, _) where sentTo != nil: step(1)
             case (.right, .year): if !(years.first { $0.id == year }?.months.first?.name.isEmpty ?? true) { take(.month(month)) }
             case (.left, .month): take(.year(year))
             case (.left, .year): leave()
@@ -246,6 +261,7 @@ private struct TVTimelineList: View {
             }
         }
         .onChange(of: line) { _, line in
+            if line == sentTo { arrived() }
             switch line {
             case .year(let id) where id != year:
                 go(to: years.first { $0.id == id }?.months.first)
@@ -260,7 +276,7 @@ private struct TVTimelineList: View {
         _ items: [(id: String, title: String)], at current: String, size: CGFloat,
         line of: @escaping (String) -> Line
     ) -> some View {
-        ScrollViewReader { scroller in
+        GeometryReader { proxy in ScrollViewReader { scroller in
             ScrollView {
                 VStack(spacing: 4) {
                     ForEach(items, id: \.id) { item in
@@ -277,32 +293,67 @@ private struct TVTimelineList: View {
                         .id(item.id)
                     }
                 }
-                .padding(.top, 180)
-                .padding(.bottom, 60)
+                .padding(.vertical, 50)
                 .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: UIScreen.main.bounds.height)
+                .frame(minHeight: proxy.size.height)
             }
             .scrollIndicators(.hidden)
-            // Gone before they reach the tab bar.
+            // Gone before they reach the edge of the glass.
             .mask {
                 LinearGradient(
-                    stops: [.init(color: .clear, location: 0.12), .init(color: .black, location: 0.18)],
+                    stops: [
+                        .init(color: .clear, location: 0), .init(color: .black, location: 0.06),
+                        .init(color: .black, location: 0.94), .init(color: .clear, location: 1),
+                    ],
                     startPoint: .top, endPoint: .bottom
                 )
             }
             .onAppear { scroller.scrollTo(current, anchor: .center) }
-        }
+        } }
     }
 
     /// Moves the remote to a line. Asked until it's there to take it.
+    ///
+    /// Never for a line that has gone. Up right after Right used to move the
+    /// year while the remote was still on its way to that year's months, and
+    /// asked for one that wasn't there any more, the remote went to the top of
+    /// the list and took the photos to the oldest year.
     private func take(_ target: Line) {
-        Task {
+        sending?.cancel()
+        sentTo = target
+        position.isHandingOver = true
+        sending = Task {
             for _ in 0..<20 {
-                guard position.isOpen, line != target else { return }
+                guard !Task.isCancelled else { return }
+                guard position.isOpen, line != target, lines(beside: target).contains(target) else { break }
                 line = target
                 try? await Task.sleep(for: .milliseconds(30))
             }
+            guard !Task.isCancelled else { return }
+            arrived()
+        }
+    }
+
+    private func arrived() {
+        sending?.cancel()
+        sentTo = nil
+        position.isHandingOver = false
+    }
+
+    /// The next line up or down from the one the remote is on its way to.
+    private func step(_ by: Int) {
+        guard let sentTo else { return }
+        let lines = lines(beside: sentTo)
+        guard let at = lines.firstIndex(of: sentTo), lines.indices.contains(at + by) else { return }
+        take(lines[at + by])
+    }
+
+    /// The column a line is in, as it is now.
+    private func lines(beside line: Line) -> [Line] {
+        switch line {
+        case .year: years.map { .year($0.id) }
+        case .month: (years.first { $0.id == year }?.months ?? []).map { .month($0.id) }
         }
     }
 
@@ -370,7 +421,7 @@ private struct ListLine: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .foregroundStyle(isFocused ? Color.black : .white.opacity(isCurrent ? 1 : 0.6))
+                .foregroundStyle(isFocused ? Color.black : .white.opacity(isCurrent ? 1 : 0.75))
                 .background {
                     Capsule().fill(.white.opacity(isFocused ? 1 : isCurrent ? 0.22 : 0))
                 }
@@ -387,6 +438,8 @@ private struct ListLine: ButtonStyle {
 /// commands, and hands the remote over itself.
 final class TVTimelineHost: UIHostingController<AnyView> {
     var isOpen = false
+    /// The list has sent the remote to a line, and it isn't there yet.
+    var isHandingOver: () -> Bool = { false }
     /// The remote has gone back to the photos.
     var onLeft: () -> Void = {}
 
@@ -414,7 +467,7 @@ final class TVTimelineHost: UIHostingController<AnyView> {
         }
         if !context.focusHeading.isDisjoint(with: [.left, .right]) { return false }
         if !context.focusHeading.isDisjoint(with: [.up, .down]),
-           !(context.nextFocusedItem.map { isInside($0) && isSameColumn(from, $0) } ?? false) {
+           isHandingOver() || !(context.nextFocusedItem.map { isInside($0) && isSameColumn(from, $0) } ?? false) {
             return false
         }
         return super.shouldUpdateFocus(in: context)

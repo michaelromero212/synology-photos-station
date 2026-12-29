@@ -34,7 +34,19 @@ struct TVSignInView: View {
             branding
             form
         }
-        .background(Color.black.ignoresSafeArea())
+        // Across the whole screen. On the left half alone it stopped at a hard
+        // edge down the middle.
+        .background {
+            LinearGradient(
+                stops: [
+                    .init(color: Color.accentColor.opacity(0.55), location: 0),
+                    .init(color: .black, location: 0.7),
+                ],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+            .background(.black)
+            .ignoresSafeArea()
+        }
         // White type on black whatever the television is set to: the left half
         // is a dark picture either way.
         .environment(\.colorScheme, .dark)
@@ -62,25 +74,18 @@ struct TVSignInView: View {
     // MARK: Left
 
     private var branding: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color.accentColor.opacity(0.55), .black],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-            VStack(spacing: 28) {
-                AppMark(size: 180)
-                    .shadow(radius: 24, y: 12)
-                Text("FrameStation")
-                    .font(.system(size: 64, weight: .bold))
-                    .foregroundStyle(.white)
-                Text("Your family's photo library,\nbeautifully on Apple TV.")
-                    .font(.title3)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .multilineTextAlignment(.center)
-            }
-            .padding(60)
+        VStack(spacing: 28) {
+            AppMark(size: 180)
+                .shadow(radius: 24, y: 12)
+            Text("FrameStation")
+                .font(.system(size: 64, weight: .bold))
+                .foregroundStyle(.white)
+            Text("Your family's photo library,\nbeautifully on Apple TV.")
+                .font(.title3)
+                .foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
         }
+        .padding(60)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -95,6 +100,7 @@ struct TVSignInView: View {
                 .foregroundStyle(.white.opacity(0.7))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .padding(.bottom, 12)
 
             TVField("NAS name or IP", text: $host, placeholder: "NAS name or IP")
                 .focused($focus, equals: .host)
@@ -218,6 +224,11 @@ private struct TVField: View {
                 }
             }
             .textFieldStyle(.plain)
+            // The shape the button beside them has. Without the remote on it a
+            // field was only its words, with nothing to say it could be typed in.
+            // One height for all of them: each came out its own, by what was in it.
+            .frame(height: 66)
+            .background(.white.opacity(0.1), in: .capsule)
             // Said outright: left to the default, what was typed came back from
             // the keyboard screen in tiny letters.
             .font(.body)

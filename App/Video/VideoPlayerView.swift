@@ -680,11 +680,15 @@ final class VideoPlaybackModel {
         )
         isPlaying = false
         failuresWithoutProgress += 1
-        // The adjustable version twice, and it wouldn't open. At home there is
-        // the original to go back to, whatever the Wi-Fi makes of it. Away
-        // there isn't.
-        if stage == Self.loading, failuresWithoutProgress >= 2, source?.quality == .mobile,
-           PlaybackSettings.videoQuality == .auto, NetworkLocality.shared.isLocal == true {
+        if refusedByScreen(error) {
+            source?.quality = .original
+            keepsOriginal = true
+            Diagnostics.shared.log(.quality, "The adjustable version doesn't suit this screen; the original instead")
+        } else if stage == Self.loading, failuresWithoutProgress >= 2, source?.quality == .mobile,
+                  PlaybackSettings.videoQuality == .auto, NetworkLocality.shared.isLocal == true {
+            // The adjustable version twice, and it wouldn't open. At home there
+            // is the original to go back to, whatever the Wi-Fi makes of it.
+            // Away there isn't.
             source?.quality = .original
             keepsOriginal = true
             Diagnostics.shared.log(.quality, "The adjustable version won't open; back to the original")
@@ -696,6 +700,19 @@ final class VideoPlaybackModel {
             return
         }
         reconnect(because: "the player lost its link \(stage)")
+    }
+
+    /// Whether the adjustable version was turned down for the screen it would
+    /// be shown on: an HDR clip's has no size in standard range, which an Apple
+    /// TV set to an SDR picture can ask for. The original is converted for the
+    /// screen instead, so it plays there, away from home too.
+    private func refusedByScreen(_ error: (any Error)?) -> Bool {
+        #if os(tvOS)
+        source?.quality == .mobile
+            && (error as? AVError)?.code == .noCompatibleAlternatesForExternalDisplay
+        #else
+        false
+        #endif
     }
 
     /// An error as the log should show it: where it came from and its code,
@@ -900,8 +917,15 @@ final class VideoPlaybackModel {
     /// session on from a thread that can afford to wait. Serial, so a quick
     /// play-pause-play still lands in order. The clip starts at once and is
     /// heard the moment the session is up.
+    ///
+    /// On an Apple TV too, as Apple asks of anything that plays video there.
+    /// Left at its default, the television treated a clip's sound as a game's
+    /// is treated, and not as a movie's.
     private func configureAudioSession() {
-        #if os(iOS)
+        #if os(tvOS)
+        Self.lastHeard = self
+        #endif
+        #if os(iOS) || os(tvOS)
         Self.audioSessionQueue.async {
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playback, mode: .moviePlayback)
@@ -910,10 +934,47 @@ final class VideoPlaybackModel {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private static let audioSessionQueue = DispatchQueue(
         label: "com.michaelromero.FrameStation.audio-session", qos: .userInitiated
     )
+    #endif
+
+    #if os(tvOS)
+    /// Says, as the app opens, that its sound is a movie's, the way Apple
+    /// advises. It takes the sound from nobody: that happens when a clip plays.
+    /// Said only then, the player had already drawn its sound menu for the
+    /// first clip, without what it offers for a movie's sound.
+    static func describeSound() {
+        audioSessionQueue.async {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        }
+    }
+
+    /// The clip that last had the sound, until the sound is given back.
+    private static var lastHeard: VideoPlaybackModel?
+
+    /// Gives the sound back once the viewer has closed, so that music a clip
+    /// stopped is told it can carry on.
+    ///
+    /// Not between clips, and after they are paused, as Apple asks. On the
+    /// queue that switches the sound on, so a clip opened right after this has
+    /// the last word, and not at all if one is already playing. Not tried again
+    /// if it fails: by then there may be a clip to silence.
+    static func giveBackSound() {
+        guard let last = lastHeard, !last.wantsPlayback else { return }
+        lastHeard = nil
+        audioSessionQueue.async {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                let reason = error.localizedDescription
+                Task { @MainActor in
+                    Diagnostics.shared.log(.playback, "Couldn't give the sound back: \(reason)")
+                }
+            }
+        }
+    }
     #endif
 
     /// Duration and frame rate, loaded rather than read.

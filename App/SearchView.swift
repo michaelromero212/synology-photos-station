@@ -185,14 +185,25 @@ struct SearchView: View {
                         }
                     } header: {
                         HStack {
-                            Text("Recent")
+                            heading("Recent")
                             Spacer()
-                            Button("Clear") {
+                            Button {
                                 RecentSearches.clear(for: session.user?.id)
                                 recents = []
+                            } label: {
+                                Text("Clear")
+                                    #if os(tvOS)
+                                    // Its own color: a heading's gray couldn't
+                                    // be read on the white one with the remote.
+                                    .foregroundStyle(Color.primary)
+                                    .padding(.horizontal, 32)
+                                    .frame(height: 62)
+                                    #endif
                             }
                             .font(.subheadline)
-                            #if !os(tvOS)
+                            #if os(tvOS)
+                            .contentButton(.glassChip)
+                            #else
                             .buttonStyle(.borderless)
                             #endif
                         }
@@ -200,7 +211,7 @@ struct SearchView: View {
                 }
 
                 if !suggestions.isEmpty {
-                    Section("Try") {
+                    Section {
                         FlowLayout(spacing: SuggestionChip.gap) {
                             ForEach(suggestions) { suggestion in
                                 SuggestionChip(suggestion: suggestion) {
@@ -210,7 +221,11 @@ struct SearchView: View {
                             }
                         }
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                        .listRowInsets(EdgeInsets(
+                            top: SuggestionChip.margin, leading: 0, bottom: SuggestionChip.margin, trailing: 0
+                        ))
+                    } header: {
+                        heading("Try")
                     }
                 }
 
@@ -248,6 +263,15 @@ struct SearchView: View {
             .contentMargins(.top, 8, for: .scrollContent)
             #endif
         }
+    }
+
+    /// A list's heading. A television's list draws its own too faint to read
+    /// from across a room.
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            #if os(tvOS)
+            .foregroundStyle(Color.secondary)
+            #endif
     }
 
     /// What search understands, in one line, with an example that mixes kinds.
@@ -553,12 +577,29 @@ private struct SuggestionChip: View {
         #endif
     }
 
+    private static var symbolGap: CGFloat {
+        #if os(tvOS)
+        return 14
+        #else
+        return 5
+        #endif
+    }
+
+    /// Over and under the chips.
+    static var margin: CGFloat {
+        #if os(tvOS)
+        return 22
+        #else
+        return 2
+        #endif
+    }
+
     let suggestion: SearchSuggestion
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: Self.symbolGap) {
                 Image(systemName: symbol)
                     .foregroundStyle(.tint)
                 Text(suggestion.title)
@@ -566,12 +607,18 @@ private struct SuggestionChip: View {
                     .lineLimit(1)
             }
             .font(.subheadline)
+            #if os(tvOS)
+            // One height, whichever symbol it has.
+            .padding(.horizontal, 32)
+            .frame(height: 70)
+            #else
             .padding(.horizontal, Self.gap * 1.5)
             .padding(.vertical, Self.gap)
             .background(Capsule().fill(.quaternary))
+            #endif
             .contentShape(Capsule())
         }
-        .contentButton(.chip)
+        .contentButton(.glassChip)
         .accessibilityLabel("Search \(suggestion.title)")
     }
 

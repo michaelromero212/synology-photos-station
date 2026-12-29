@@ -17,6 +17,8 @@ final class TVGridController {
     func giveRemoteBack() { grid?.giveRemoteBack() }
     /// Back to where the page opens.
     func returnToNewest() { grid?.returnToNewest() }
+    /// The viewer has gone on to another photo, which is the one to come back to.
+    func follow(_ item: TimelineItem) { grid?.follow(item) }
 }
 
 /// The library on a television: the phone's order, oldest at the top and open
@@ -97,6 +99,9 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
         /// the system can put it somewhere else on the way.
         private var asked: Place?
         private var hasStarted = false
+        /// Where the viewer over this has gone on to. Apart from `last`: coming
+        /// back, the system first puts the remote on the photo that was clicked.
+        private var followed: Place?
         /// A shared library's, for the row at the end. Empty for your own.
         fileprivate var name = ""
         private var asking: Task<Void, Never>?
@@ -140,6 +145,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             timeline.view.backgroundColor = .clear
             timeline.safeAreaRegions = []
             timeline.onLeft = { [weak self] in self?.grid.position.isOpen = false }
+            timeline.isHandingOver = { [weak self] in self?.grid.position.isHandingOver ?? false }
             view.addSubview(timeline.view)
             timeline.didMove(toParent: self)
             way.preferredFocusEnvironments = [collection]
@@ -189,6 +195,14 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             wantDays()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            guard let place = followed else { return }
+            followed = nil
+            last = place
+            askForPhoto()
         }
 
         override func viewWillDisappear(_ animated: Bool) {
@@ -605,6 +619,37 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             anchor = .photo(last)
             scroll(to: placed.origin + row.y + row.height / 2 - collection.bounds.height / 2)
             askForPhoto()
+        }
+
+        /// Behind the viewer, so that Back is to the photo that was on screen
+        /// and not the one that was clicked, which can be days away by then.
+        func follow(_ item: TimelineItem) {
+            let id = GridEntry.item(item).id
+            guard (followed ?? last)?.id != id, let section = section(holding: id),
+                  let index = layout.days[section].entries.firstIndex(where: { $0.id == id }),
+                  let row = row(of: IndexPath(item: index, section: section), in: layout) else { return }
+            let here = place(at: IndexPath(item: index, section: section))
+            followed = here
+            anchor = .photo(here)
+            let top = placed.origin + row.y
+            let seenFrom = collection.contentOffset.y + grid.topClearance
+            let seenTo = collection.contentOffset.y + collection.bounds.height - Self.bottomClearance
+            if top < seenFrom || top + row.height > seenTo {
+                scroll(to: top + row.height / 2 - collection.bounds.height / 2)
+            }
+        }
+
+        /// The day with a photo in it, nearest first: the viewer goes from one
+        /// photo to the next.
+        private func section(holding id: String) -> Int? {
+            let days = layout.days
+            let start = (followed ?? last).flatMap { layout.dayIndex[$0.day] } ?? days.count - 1
+            for distance in 0..<max(days.count, 1) {
+                for section in Set([start - distance, start + distance]) where days.indices.contains(section) {
+                    if days[section].entries.contains(where: { $0.id == id }) { return section }
+                }
+            }
+            return nil
         }
 
         func returnToNewest() {

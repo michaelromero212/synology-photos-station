@@ -1083,9 +1083,15 @@ struct CollectionHeroCard: View {
     /// Smaller on a narrow card, as a phone's are, so a name still fits on
     /// two lines.
     private var titleFont: Font {
+        #if os(tvOS)
+        // A television's title is far bigger, and set for a page of its own:
+        // two lines of it stood apart like two names.
+        .title2.weight(.bold).leading(.tight)
+        #else
         width < 300
             ? .title3.weight(.bold)
             : .system(.title, design: .default, weight: .bold)
+        #endif
     }
 
     private var kicker: String? { collection.kickerLine }
@@ -1169,7 +1175,7 @@ struct CollectionListView: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
-                .underScreenTitle()
+                .underScreenTitle(spacing: CollectionsLayout.titleSpacing)
             }
         }
         .screenTitle(title)
@@ -1340,15 +1346,18 @@ struct CollectionDetailView: View {
                     "Album Not Available", systemImage: "photo.on.rectangle",
                     description: Text("It may have been deleted, or you're no longer in it.")
                 )
+                .emptyPage()
             } else if case .other(let failure) = failure, items.isEmpty {
                 ContentUnavailableView(
                     "Can't Open This", systemImage: "wifi.slash", description: Text(failure)
                 )
+                .emptyPage()
             } else if isSocial && items.isEmpty && nextOffset == nil {
                 ContentUnavailableView(
                     "No Social Media", systemImage: "bubble.left.and.bubble.right",
                     description: Text("Posts you save or capture in screenshots will appear here.")
                 )
+                .emptyPage()
             } else {
                 grid
             }
@@ -1426,8 +1435,14 @@ struct CollectionDetailView: View {
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    #if os(tvOS)
+                    // Under the page's title, and clear of the photos.
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 30)
+                    #else
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
+                    #endif
             }
 
             if highlightsAvailable {
@@ -1941,6 +1956,7 @@ struct RecentlyDeletedView: View {
             } actions: {
                 Button("Try Again") { Task { await load() } }
             }
+            .emptyPage(hasButton: true)
         } else if items.isEmpty {
             ContentUnavailableView {
                 Label("No Recently Deleted Items", systemImage: "trash")
@@ -1950,6 +1966,7 @@ struct RecentlyDeletedView: View {
                     + "\(Retention.days) days before they're deleted for good."
                 )
             }
+            .emptyPage()
         } else {
             #if os(macOS)
             macGrid
@@ -2661,7 +2678,7 @@ struct MediaTypesView: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
-                .underScreenTitle()
+                .underScreenTitle(spacing: CollectionsLayout.titleSpacing)
             }
         }
         .screenTitle("Media Types")

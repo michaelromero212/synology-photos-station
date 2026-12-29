@@ -194,13 +194,13 @@ struct PhotoCell: View {
                 // No play triangle. The duration already says it's a video,
                 // and the glyph is one more thing over the picture.
                 Text(Self.formatDuration(duration))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: Self.marks.duration, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.top, 4)
+                    .padding(.horizontal, Self.marks.side)
+                    .padding(.top, Self.marks.above)
             }
-            .frame(height: 30)
+            .frame(height: Self.marks.topBand)
         }
     }
 
@@ -222,34 +222,38 @@ struct PhotoCell: View {
                 HStack(spacing: 0) {
                     if item.isFavorite {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: Self.bottomMark.heart))
+                            .font(.system(size: Self.marks.heart))
                     }
                     Spacer(minLength: 0)
                     if familyBadge {
                         Image(systemName: "person.2.fill")
-                            .font(.system(size: Self.bottomMark.people))
+                            .font(.system(size: Self.marks.people))
                             .accessibilityLabel("From a shared library")
                     }
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, Self.bottomMark.side)
-                .padding(.bottom, Self.bottomMark.below)
+                .padding(.horizontal, Self.marks.side)
+                .padding(.bottom, Self.marks.below)
             }
-            .frame(height: Self.bottomMark.band)
+            .frame(height: Self.marks.bottomBand)
         }
     }
 
-    /// The bottom marks' sizes. A television is read from across the room, and
-    /// its focus ring covers the outer 10 points of the tile the remote is on.
+    /// The marks' sizes. A television is read from across the room, and its
+    /// focus ring covers the outer 10 points of the tile the remote is on.
     #if os(tvOS)
-    private static let bottomMark = (
-        heart: CGFloat(24), people: CGFloat(22), side: CGFloat(18), below: CGFloat(16), band: CGFloat(64)
+    private static let marks = Marks(
+        duration: 24, heart: 24, people: 22, side: 18, above: 14, below: 16, topBand: 64, bottomBand: 64
     )
     #else
-    private static let bottomMark = (
-        heart: CGFloat(11), people: CGFloat(10), side: CGFloat(6), below: CGFloat(5), band: CGFloat(28)
+    private static let marks = Marks(
+        duration: 12, heart: 11, people: 10, side: 6, above: 4, below: 5, topBand: 30, bottomBand: 28
     )
     #endif
+
+    private struct Marks {
+        let duration, heart, people, side, above, below, topBand, bottomBand: CGFloat
+    }
 
     private func load() async {
         // The blur first, and off this thread — see `init`. Before the fetch

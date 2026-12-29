@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What a button is, for how it shows the remote is on it.
 enum FocusLook {
-    /// A card on the Albums page: it lifts, with a white edge.
+    /// A card on the Albums page: it lifts off the page and catches the light.
     case card
     /// The big cards along the top of Albums, with rounder corners.
     case hero
@@ -17,6 +17,12 @@ enum FocusLook {
     case chip
     /// Words on the page, like a section's title: a white capsule behind them.
     case text
+    /// A line of settings: a glass box that turns white.
+    case setting
+    /// A search to try: a glass capsule that turns white.
+    case glassChip
+    /// A round glass button over a photo, as the phone's viewer has.
+    case glassCircle
 }
 
 extension View {
@@ -61,11 +67,12 @@ extension View {
     }
 
     /// What scrolls on a titled screen: on a television, the title and then
-    /// this. Goes on what's directly inside the `ScrollView`.
+    /// this. Goes on what's directly inside the `ScrollView`. `spacing` is more
+    /// over cards, which grow with the remote on them and ran into the title.
     @ViewBuilder
-    func underScreenTitle() -> some View {
+    func underScreenTitle(spacing: CGFloat = 12) -> some View {
         #if os(tvOS)
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: spacing) {
             TVScreenTitle()
             self
         }
@@ -105,6 +112,22 @@ extension View {
     func remoteStop() -> some View {
         #if os(tvOS)
         focusable()
+        #else
+        self
+        #endif
+    }
+
+    /// A page with nothing on it but a message. On a television, that's with the
+    /// page's title over it and somewhere for the remote to be. With nothing to
+    /// hold it, the first Back went to waste and the next one left the app.
+    /// `hasButton` where the message has a button, which is somewhere already.
+    @ViewBuilder
+    func emptyPage(hasButton: Bool = false) -> some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 12) {
+            TVScreenTitle()
+            frame(maxWidth: .infinity, maxHeight: .infinity).focusable(!hasButton)
+        }
         #else
         self
         #endif
@@ -183,16 +206,10 @@ private struct TVFocusStyle: ButtonStyle {
         private var content: some View {
             switch look {
             case .card, .hero:
-                configuration.label
-                    .overlay {
-                        RoundedRectangle(
-                            cornerRadius: look == .hero ? 20 : CollectionsLayout.cornerRadius,
-                            style: .continuous
-                        )
-                        .strokeBorder(.white, lineWidth: isFocused ? 6 : 0)
-                    }
-                    .shadow(color: .black.opacity(isFocused ? 0.5 : 0), radius: 18, y: 10)
-                    .scaleEffect(isFocused ? 1.05 : 1)
+                // The system's own, as on Apple's posters: the card comes off
+                // the page, tilts with a thumb on the remote and catches the
+                // light.
+                poster(cornerRadius: look == .hero ? 20 : CollectionsLayout.cornerRadius)
             case .photo:
                 configuration.label.focusRing(isFocused)
             case .pill:
@@ -235,7 +252,46 @@ private struct TVFocusStyle: ButtonStyle {
                             .padding(.vertical, -8)
                     }
                     .environment(\.colorScheme, isFocused ? .light : scheme)
+            case .setting:
+                onGlass(RoundedRectangle(cornerRadius: 24, style: .continuous), growth: 1.02)
+            case .glassChip:
+                onGlass(Capsule(), growth: 1.06)
+            case .glassCircle:
+                // Less than the phone's tint: the bar these sit on is dark already.
+                onGlass(Circle(), tint: .black.opacity(0.15), growth: 1.14)
             }
+        }
+
+        @ViewBuilder
+        private func poster(cornerRadius: CGFloat) -> some View {
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            if #available(tvOS 18.0, *) {
+                configuration.label
+                    .contentShape(.hoverEffect, shape)
+                    .hoverEffect(.highlight)
+            } else {
+                configuration.label
+                    .overlay { shape.strokeBorder(.white, lineWidth: isFocused ? 6 : 0) }
+                    .shadow(color: .black.opacity(isFocused ? 0.5 : 0), radius: 18, y: 10)
+                    .scaleEffect(isFocused ? 1.05 : 1)
+            }
+        }
+
+        /// Glass that turns white, and stands off the page, with the remote.
+        /// Both are always there and one is clear, so what's in the button isn't
+        /// built again as the remote passes.
+        private func onGlass(_ shape: some Shape, tint: Color? = nil, growth: CGFloat) -> some View {
+            configuration.label
+                .background {
+                    Color.clear
+                        .glassBackground(in: shape, tint: tint, interactive: false, fallback: .regularMaterial)
+                        .opacity(isFocused ? 0 : 1)
+                    shape
+                        .fill(.white.opacity(isFocused ? 1 : 0))
+                        .shadow(color: .black.opacity(isFocused ? 0.4 : 0), radius: 16, y: 8)
+                }
+                .environment(\.colorScheme, isFocused ? .light : scheme)
+                .scaleEffect(isFocused ? growth : 1)
         }
     }
 }
@@ -336,7 +392,6 @@ private struct TabBarReach: UIViewControllerRepresentable {
             else { return }
             let look = UITabBarAppearance()
             look.configureWithTransparentBackground()
-            look.selectionIndicatorTintColor = .label.withAlphaComponent(0.2)
             for items in [look.inlineLayoutAppearance, look.stackedLayoutAppearance,
                           look.compactInlineLayoutAppearance] {
                 items.selected.iconColor = .label

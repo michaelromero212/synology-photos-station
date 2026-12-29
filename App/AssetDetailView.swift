@@ -876,6 +876,11 @@ struct AssetDetailView: View {
         )) {
             await warmNextVideo()
         }
+        // Gone for good, and not just under a sheet, which leaves it in place.
+        .onDisappear {
+            preloader.playOnly(nil)
+            VideoPlaybackModel.giveBackSound()
+        }
         // The photo has the screen to itself, tabs and all.
         .toolbar(.hidden, for: .tabBar, .navigationBar)
         .environment(\.tvTransportActions, displayedItem.mediaType == .video ? transportActions : nil)
@@ -2057,6 +2062,9 @@ struct AssetDetailView: View {
                     .foregroundStyle(
                         model.isFavorite ? AnyShapeStyle(Color.accentColor) : Self.barButton
                     )
+                    #if os(tvOS)
+                    .tvBarCircle()
+                    #endif
             }
             .accessibilityLabel(model.isFavorite ? "Unfavorite" : "Favorite")
             #if os(tvOS)
@@ -2064,7 +2072,12 @@ struct AssetDetailView: View {
             #endif
 
             Button { showInfo = true } label: {
+                #if os(tvOS)
+                // The button is the circle.
+                Image(systemName: "info").fontWeight(.semibold).tvBarCircle()
+                #else
                 Image(systemName: "info.circle")
+                #endif
             }
             .accessibilityLabel("Info")
 
@@ -2083,11 +2096,22 @@ struct AssetDetailView: View {
                     Image(systemName: model.addedTo.isEmpty
                           ? "rectangle.stack.badge.plus"
                           : "rectangle.stack.badge.person.crop.fill")
+                        #if os(tvOS)
+                        .tvBarCircle()
+                        #endif
                 }
+                #if os(tvOS)
+                .menuStyle(.button)
+                #endif
+                .accessibilityLabel("Add to Shared Space")
             }
         }
+        #if os(tvOS)
+        .font(.system(size: 34, weight: .medium))
+        .contentButton(.glassCircle)
+        .environment(\.colorScheme, .dark)
+        #else
         .font(.title3)
-        #if !os(tvOS)
         .foregroundStyle(.white)
         #endif
         .padding(.vertical, 14)
@@ -2107,6 +2131,15 @@ struct AssetDetailView: View {
 }
 
 // MARK: - One page
+
+#if os(tvOS)
+extension View {
+    /// Every button under a photo the same size and round, whatever its symbol.
+    fileprivate func tvBarCircle() -> some View {
+        frame(width: 84, height: 84).contentShape(Circle())
+    }
+}
+#endif
 
 /// The media for one photo, and nothing else.
 ///
@@ -2543,6 +2576,9 @@ private struct InformationSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 560)
+        #elseif os(tvOS)
+        // Wide enough for a camera and a lens to each keep to a line.
+        .frame(width: 1040, height: 860)
         #endif
     }
 
@@ -2644,7 +2680,7 @@ private struct InformationSheet: View {
                 }
             }
         } else {
-            ProgressView("Loading details…")
+            ProgressView("Loading details…").remoteStop()
         }
     }
 }

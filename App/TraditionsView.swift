@@ -37,7 +37,7 @@ struct TraditionListView: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
-                .underScreenTitle()
+                .underScreenTitle(spacing: CollectionsLayout.titleSpacing)
             }
         }
         .screenTitle("Over the Years")
@@ -116,7 +116,7 @@ struct TraditionView: View {
             let layout = CollectionsLayout(width: proxy.size.width)
             let side = layout.side(.medium)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: Self.subtitleSpacing) {
                     if let subtitle = tradition.subtitle {
                         Text(subtitle)
                             .font(Self.subtitleFont)
@@ -146,6 +146,14 @@ struct TraditionView: View {
                 .underScreenTitle()
             }
         }
+    }
+
+    private static var subtitleSpacing: CGFloat {
+        #if os(tvOS)
+        return 30
+        #else
+        return 16
+        #endif
     }
 
     private static var subtitleFont: Font {

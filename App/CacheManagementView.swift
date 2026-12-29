@@ -27,10 +27,61 @@ struct CacheManagementView: View {
     @State private var isClearing = false
 
     var body: some View {
-        List {
-            #if os(tvOS)
-            TVScreenTitle().listRowBackground(Color.clear)
+        page
+            .screenTitle("Cache Management")
+            // The floating tab bar is drawn over this — see `FloatingTabBar`.
+            .floatingTabBarClearance()
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
             #endif
+            .task { await measure() }
+    }
+
+    #if os(tvOS)
+    private enum Row: Hashable { case size(CacheLimit), clear }
+    @FocusState private var focused: Row?
+
+    private var page: some View {
+        TVSettingsPage(
+            hint: focused == .clear
+                ? "Removes downloaded photos and videos from this Apple TV. Your library stays on the NAS."
+                : "A larger cache keeps more of your library ready to show, so it opens quickly."
+        ) {
+            VStack(spacing: 20) {
+                Image(systemName: "internaldrive")
+                    .font(.system(size: 120, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("Cache Management")
+                    .font(.title2.weight(.bold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(CacheLimit.describe(bytes: used)) used")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        } rows: {
+            TVSettingsGroup(title: "Cache Size") {
+                ForEach(CacheLimit.allCases) { option in
+                    Button { choose(option) } label: {
+                        TVSettingsLabel(title: option.title, symbol: option == limit ? "checkmark" : nil)
+                    }
+                    .contentButton(.setting)
+                    .focused($focused, equals: .size(option))
+                    .accessibilityAddTraits(option == limit ? .isSelected : [])
+                }
+            }
+            TVSettingsGroup {
+                Button { Task { await clear() } } label: {
+                    TVSettingsLabel(title: isClearing ? "Clearing…" : "Clear Cache")
+                }
+                .contentButton(.setting)
+                .focused($focused, equals: .clear)
+            }
+        }
+        .defaultFocus($focused, .size(limit))
+    }
+    #else
+    private var page: some View {
+        List {
             Section("Usage") {
                 HStack {
                     Text("Used Cache Size")
@@ -42,11 +93,7 @@ struct CacheManagementView: View {
 
             Section {
                 ForEach(CacheLimit.allCases) { option in
-                    Button {
-                        limit = option
-                        CacheSettings.limit = option
-                        Task { await apply(option) }
-                    } label: {
+                    Button { choose(option) } label: {
                         HStack {
                             Text(option.title).foregroundStyle(.primary)
                             Spacer()
@@ -98,13 +145,13 @@ struct CacheManagementView: View {
                 )
             }
         }
-        .screenTitle("Cache Management")
-        // The floating tab bar is drawn over this — see `FloatingTabBar`.
-        .floatingTabBarClearance()
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .task { await measure() }
+    }
+    #endif
+
+    private func choose(_ option: CacheLimit) {
+        limit = option
+        CacheSettings.limit = option
+        Task { await apply(option) }
     }
 
     private func measure() async {
@@ -119,7 +166,7 @@ struct CacheManagementView: View {
     }
 
     private func clear() async {
-        guard let loader = session.loader else { return }
+        guard let loader = session.loader, !isClearing else { return }
         isClearing = true
         defer { isClearing = false }
         await loader.clearDiskCache()

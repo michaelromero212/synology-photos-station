@@ -29,7 +29,7 @@ struct InformationPanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: Self.sectionSpacing) {
                 caption
                 dateBlock
                     .remoteStop()
@@ -63,9 +63,25 @@ struct InformationPanel: View {
                     metadataSections
                 }
             }
-            .padding(20)
+            .padding([.horizontal, .bottom], Self.margin)
+            .padding(.top, Self.topMargin)
         }
     }
+
+    #if os(tvOS)
+    /// Less than the sides, under the title a television's sheet has.
+    private static let topMargin: CGFloat = 24
+    private static let sectionSpacing: CGFloat = 38
+    private static let margin: CGFloat = 64
+    private static let cardPadding: CGFloat = 30
+    private static let cardRadius: CGFloat = 24
+    #else
+    private static let topMargin: CGFloat = 20
+    private static let sectionSpacing: CGFloat = 22
+    private static let margin: CGFloat = 20
+    private static let cardPadding: CGFloat = 14
+    private static let cardRadius: CGFloat = 12
+    #endif
 
     // MARK: - Extended metadata
 
@@ -112,7 +128,7 @@ struct InformationPanel: View {
 
     private static var labelWidth: CGFloat {
         #if os(tvOS)
-        return 230
+        return 330
         #else
         return 118
         #endif
@@ -275,8 +291,8 @@ struct InformationPanel: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+        .padding(Self.cardPadding)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Self.cardRadius))
     }
 
     // MARK: - Map

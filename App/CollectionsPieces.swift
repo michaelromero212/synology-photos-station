@@ -177,7 +177,8 @@ struct CollectionsLayout {
         #if os(macOS)
         return 14
         #elseif os(tvOS)
-        return 20
+        // Clear of the white behind a title with the remote on it.
+        return 38
         #else
         return 12
         #endif
@@ -808,7 +809,7 @@ struct CollectionsSectionScreen<Cards: View>: View {
                 }
                 .padding(.horizontal, layout.margin)
                 .padding(.vertical, CollectionsLayout.pagePadding)
-                .underScreenTitle()
+                .underScreenTitle(spacing: CollectionsLayout.titleSpacing)
             }
         }
         .screenTitle(title)
@@ -829,6 +830,10 @@ extension CollectionsLayout {
         return 16
         #endif
     }
+
+    /// Between a screen's own title and its cards, with the padding above: as
+    /// far apart as a section's title and its cards on the Albums page.
+    static var titleSpacing: CGFloat { max(headerSpacing - pagePadding, 0) }
 }
 
 // MARK: - Media type symbols

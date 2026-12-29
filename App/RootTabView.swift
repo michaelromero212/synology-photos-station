@@ -502,6 +502,7 @@ struct RootTabView: View {
             } description: {
                 Text("This isn't shared with you anymore.")
             }
+            .emptyPage()
         }
     }
 
@@ -623,7 +624,8 @@ struct MoreView: View {
         #endif
     }
 
-    /// Kept as a `List` — this view is the phone's and the TV's now.
+    /// Kept as a `List` — this view is the phone's now. The television has a
+    /// page of its own. See `TVMoreView`.
     ///
     /// It briefly grew a grouped-`Form` branch for the Mac, when the Mac still
     /// had a More tab to put it in. macOS settings moved behind ⌘, in
@@ -631,7 +633,11 @@ struct MoreView: View {
     /// could reach.
     @ViewBuilder
     private var container: some View {
+        #if os(tvOS)
+        TVMoreView(session: session)
+        #else
         List { sections }
+        #endif
     }
 
     @ViewBuilder

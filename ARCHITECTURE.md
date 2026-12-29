@@ -1290,7 +1290,7 @@ ThumbHash decoding. XcodeGen project layout, same as ReelStation.
 | iOS | Full — backup, browse, upload, share, free up space |
 | iPadOS | Full, sidebar layout |
 | macOS | **View-only.** Same sidebar layout as iPadOS. No Photos backup. |
-| tvOS | View-only, 10-foot layout. The library runs in the same order as on the phone, oldest at the top and open on the newest, and photos and page titles scroll off the top of the screen (`TVPhotoGrid`, `underScreenTitle`). The tab bar stays up over the library as it scrolls. The year and month you're at stand beside the photos in large type (`TVTimelineBrowser`). Going through rows in a hurry, by holding Up or Down or swiping, opens a list of years and months there, as Right from the end of a row does; the photos follow the remote through it, a click or Left stays, and Back returns to the photo it was opened from. The grid is a collection view (`TVPhotoGrid`), since a SwiftUI lazy stack offers the remote the whole library's height and one press of Up in 40,000 photos took half a minute. Under the newest day are the count, Personal \| All and the zoom (`TVGridEnd`). Left and right turn the photos, and signing in is laid out like ReelStation's (`TVSignInView`). No bell or Recent Activity since December 2026. Focus is drawn by `contentButton` in `TVFocus`. No slideshow yet. |
+| tvOS | View-only, 10-foot layout. The library runs in the same order as on the phone, oldest at the top and open on the newest, and photos and page titles scroll off the top of the screen (`TVPhotoGrid`, `underScreenTitle`). The tab bar stays up over the library as it scrolls. The year and month you're at stand beside the photos in large type (`TVTimelineBrowser`). Going through rows in a hurry, by holding Up or Down or swiping, opens a list of years and months on a sheet of glass there, as Right from the end of a row does; the photos follow the remote through it, a click or Left stays, and Back returns to the photo it was opened from. The grid is a collection view (`TVPhotoGrid`), since a SwiftUI lazy stack offers the remote the whole library's height and one press of Up in 40,000 photos took half a minute. Under the newest day are the count, Personal \| All and the zoom (`TVGridEnd`). Left and right turn the photos, with the grid keeping up behind, so Back is to the photo on screen (`TVGridController.follow`). Signing in is laid out like ReelStation's (`TVSignInView`), and More and Cache Management like the Apple TV's own Settings (`TVSettingsPage`). No bell or Recent Activity since December 2026. Focus is drawn by `contentButton` in `TVFocus`: album cards use the system's lift and shine, and settings, search suggestions and the viewer's round buttons are glass that turns white. Pages draw their own background (`TVPageBackground`), since the system's follows the television's light or dark while a menu is open. No slideshow yet. |
 
 ### Grid performance
 
@@ -2068,6 +2068,13 @@ the Siri Remote works natively: click or Play/Pause, left and right to skip, swi
 scrub, and Menu hides the transport and then leaves. The bottom action bar is hidden
 for video, and its actions (Favorite, Info, Previous and Next — the photo or
 clip on either side — and Add to Shared Space) appear as custom menu items in the transport bar.
+
+Its sound is described to the television as a movie's (`.playback`, `.moviePlayback`) as
+the app opens, before the first player draws its sound menu. A clip takes the sound when
+it plays, keeps it from one clip to the next, and the viewer gives it back as it closes
+(`giveBackSound`), so music it stopped is told it can carry on. An HDR clip's adjustable
+version has no size in standard range, so an Apple TV set to an SDR picture can turn it
+down (AVFoundation error -11868); the original plays instead, converted for the screen.
 
 ### Information panel
 

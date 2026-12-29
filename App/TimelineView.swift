@@ -912,6 +912,11 @@ struct TimelineView: View {
         switch store.state {
         case .idle, .loading:
             ProgressView("Loading library…")
+                #if os(tvOS)
+                // Somewhere for the remote to be on a page of its own, or Back
+                // leaves the app.
+                .focusable(isPushed)
+                #endif
 
         case .failed(let reason):
             noPhotos("Couldn't load", systemImage: "exclamationmark.triangle", description: reason)
@@ -966,6 +971,7 @@ struct TimelineView: View {
             }
             #endif
         }
+        .emptyPage(hasButton: offersScopeSwitch)
     }
 
 
@@ -1632,7 +1638,14 @@ struct TimelineView: View {
 
     /// What a place line costs, top padding to bottom. Declared for the same
     /// reason as `headerHeight`: the layout measures the library with it.
-    private var areaHeaderHeight: CGFloat { areaLine + 12 }
+    private var areaHeaderHeight: CGFloat {
+        #if os(tvOS)
+        // As above: at the phone's height the photos cut the name off.
+        return 58
+        #else
+        return areaLine + 12
+        #endif
+    }
 
     /// One area of a day spent in more than one: where its tiles start among
     /// the day's, how many, which of the day's areas it is, and its name.
@@ -2826,8 +2839,11 @@ struct TimelineView: View {
             // this grid's.
             .spaces(library(of:))
             // Left and right on the remote go through the whole grid, fetching
-            // the days ahead as they get near.
-            .paging(tvPagedItems) { item in loadDays(around: item) }
+            // the days ahead as they get near, with the grid behind keeping up.
+            .paging(tvPagedItems) { item in
+                tvController.follow(item)
+                loadDays(around: item)
+            }
             .continuing(daysThroughNextVideo(after:))
         }
     }
