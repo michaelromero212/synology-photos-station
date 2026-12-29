@@ -434,6 +434,14 @@ always did. The original's was five minutes until 2026-12-28, so a longer clip
 was given a fresh link, and with it a fresh player item, every five minutes, and
 an Apple TV went black for each one.
 
+**A ladder's sound is the first track ffmpeg can read** (`Derivatives.audioTrack`),
+not simply the first. An iPhone clip with Spatial Audio carries it (`apac`, which
+ffmpeg has no decoder for) beside ordinary stereo, in some clips ahead of it, and
+those got no ladder at all until 2026-12-29. A clip with sound and none of it
+readable still gets none, and plays from its original: a silent copy would be
+worse. AAC is copied as it is, except out of a transport stream, where it is
+encoded again.
+
 **Keeping a clip playing when its link stops working.** A link stops working in
 three ordinary ways: it runs out (across a long pause, while the player keeps
 fetching the clip a piece at a time), the server restarts (the signing key is per boot

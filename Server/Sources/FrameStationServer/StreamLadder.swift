@@ -160,13 +160,22 @@ enum StreamLadder {
 
     // MARK: - Building
 
+    /// Which of the video's sound tracks the ladder carries, and how. See
+    /// `Derivatives.audioTrack`.
     enum Audio: Equatable {
         case none
         /// An MP4 piece carries AAC as it is.
-        case copy
+        case copy(track: Int)
         /// Anything else — an iPhone Live Photo's uncompressed PCM, say — is
         /// encoded once.
-        case encode
+        case encode(track: Int)
+
+        var track: Int? {
+            switch self {
+            case .none: nil
+            case .copy(let track), .encode(let track): track
+            }
+        }
     }
 
     /// The ladder to serve: the HDR one where it has been built, else the
@@ -255,11 +264,10 @@ enum StreamLadder {
         defer { try? FileManager.default.removeItem(at: partial) }
 
         let rates = rates(source: await frameRate(blob))
-        let audio: Audio
-        switch await Derivatives.audioCodec(blob) {
-        case nil: audio = .none
-        case "aac": audio = .copy
-        default: audio = .encode
+        let audio: Audio = switch try await Derivatives.audioTrack(blob) {
+        case nil: .none
+        case let track? where track.isCopyable: .copy(track: track.index)
+        case let track?: .encode(track: track.index)
         }
 
         let inHDR = hdr.map { " in HDR (\($0.range.rawValue), \($0.encoder.rawValue))" } ?? ""
@@ -376,10 +384,9 @@ enum StreamLadder {
         for (index, rung) in planned.enumerated() {
             let interval = index == 0 ? intervals.top : intervals.rest
             command += ["-map", "[o\(index)]"]
-            // The first audio track only: an iPhone clip also carries spatial
-            // audio and metadata tracks this ffmpeg can't decode or doesn't
-            // need.
-            if audio != .none { command += ["-map", "0:a:0"] }
+            // One audio track only: an iPhone clip also carries spatial audio
+            // and metadata tracks this ffmpeg can't decode or doesn't need.
+            if let track = audio.track { command += ["-map", "0:a:\(track)"] }
             if let hdr {
                 command += HDRVideo.encodeArguments(
                     for: hdr.encoder, rung: rung, range: hdr.range, keyframeInterval: interval

@@ -155,6 +155,60 @@ check "a 720p clip tops out at 720p" "v270 v432 v720" \
   "$(ls "$(dir "$HD")" | grep m3u8 | grep -v master | sed 's/.m3u8//' | sort | tr '\n' ' ' | sed 's/ $//')"
 
 echo
+echo "Sound ffmpeg can't read"
+# An iPhone's Spatial Audio, which no ffmpeg decodes, is a track beside ordinary
+# stereo, and in some clips the first. Made here from a clip of the library's
+# own: its sound twice, or once, with the first renamed to a codec ffmpeg
+# doesn't know, which is what the real thing looks like to it.
+unreadable(){ python3 - "$1" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], "rb").read())
+at = d.find(b"stsd")
+while at >= 0 and d[at + 12:at + 16] != b"mp4a":
+    if d[at + 16:at + 20] == b"mp4a":
+        end = at + 12 + int.from_bytes(d[at + 12:at + 16], "big")
+        d[at + 16:at + 20] = b"apac"
+        esds = d.find(b"esds", at, end)
+        d[esds:esds + 4] = b"dapa"
+        open(sys.argv[1], "wb").write(d)
+        break
+    at = d.find(b"stsd", at + 4)
+else:
+    sys.exit("no AAC track to rename")
+PY
+}
+finished(){ local s
+  for _ in $(seq 1 240); do
+    s=$(q "SELECT state || '|' || attempts FROM derivation_jobs WHERE kind = 'ladder' AND asset_id = '$1'")
+    case "$s" in done*|"failed|3") break;; esac; sleep 0.5
+  done; echo "${s%|*}"; }
+ffmpeg -v error -y -i "$ROOT/files/flip-test.mp4" -f lavfi -i "sine=440:d=60" -f lavfi -i "sine=880:d=60" \
+  -map 0:v:0 -map 1 -map 2 -c:v copy -c:a aac -shortest -f mov "$ROOT/files/spatial.mov"
+ffmpeg -v error -y -i "$ROOT/files/spatial.mov" -map 0:v:0 -map 0:a:0 -c copy "$ROOT/files/only-spatial.mov"
+ffmpeg -v error -y -i "$ROOT/files/spatial.mov" -map 0:v:0 -map 0:a:1 -c copy "$ROOT/files/camcorder.ts"
+unreadable "$ROOT/files/spatial.mov"; unreadable "$ROOT/files/only-spatial.mov"
+check "a clip that opens with a track like that" "unknown aac" \
+  "$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$ROOT/files/spatial.mov" | xargs)"
+tone(){ ffmpeg -v error -i "$1/v720.m3u8" -vn -ac 1 -ar 8000 -f s16le - 2>/dev/null | python3 -c '
+import struct, sys
+d = sys.stdin.buffer.read(); s = struct.unpack("<%dh" % (len(d) // 2), d)[4000:12000]
+print(round(sum(a < 0 <= b for a, b in zip(s, s[1:])) / 10) * 10 if len(s) == 8000 else "too short")'; }
+SPATIAL=$(upload "$ROOT/files/spatial.mov" video/quicktime 1280 720)
+check "gets its ladder" "done" "$(finished "$SPATIAL")"
+check "with sound in every size" "3" "$(grep -c 'mp4a.40.2' "$(dir "$SPATIAL")/master.m3u8")"
+check "from the track that can be read" "880" "$(tone "$(dir "$SPATIAL")")"
+ONLY=$(upload "$ROOT/files/only-spatial.mov" video/quicktime 1280 720)
+check "a clip with nothing but that gets none, rather than a silent one" "failed no" \
+  "$(finished "$ONLY") $([ -e "$(dir "$ONLY")" ] && echo yes || echo no)"
+has "the job says why" "none of it in a form ffmpeg can read" \
+  "$(q "SELECT last_error FROM derivation_jobs WHERE kind = 'ladder' AND asset_id = '$ONLY'")"
+check "and it plays from the original" "direct" \
+  "$(curl -s "$API/v1/assets/$ONLY/playback?quality=mobile&adaptive=1" -H "$A1" | jq '["kind"]')"
+# AAC out of a transport stream can't be copied into an MP4 piece as it is.
+CAM=$(upload "$ROOT/files/camcorder.ts" video/mp2t 1280 720)
+check "a transport stream's AAC is encoded again, and heard" "done 880" "$(finished "$CAM") $(tone "$(dir "$CAM")")"
+
+echo
 echo "Which link an app gets"
 link(){ curl -s "$API/v1/assets/$1/playback?quality=$2${3:+&adaptive=1}" -H "$A1"; }
 R=$(link "$FOURK" mobile yes)

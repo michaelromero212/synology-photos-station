@@ -301,17 +301,53 @@ enum Derivatives {
         }
     }
 
-    /// The codec of a file's first audio track, nil when it has none.
-    static func audioCodec(_ file: URL) async -> String? {
-        let output = try? await Shell.run(
+    /// A track of a video's sound, as ffmpeg names it: `0:a:<index>`.
+    struct AudioTrack: Equatable {
+        let index: Int
+        /// Whether it can go into an MP4 piece as it is. AAC can, unless it came
+        /// out of a transport stream: that kind has no description of itself for
+        /// the MP4 to carry, and ffmpeg refuses to copy it.
+        let isCopyable: Bool
+    }
+
+    /// The first track of a video's sound that ffmpeg can read, nil when the
+    /// video has no sound.
+    ///
+    /// Not simply the first. An iPhone clip with Spatial Audio has it beside
+    /// ordinary stereo, usually second but not always, and ffmpeg has no
+    /// decoder for it (`apac`). Three clips on the NAS had it first, and never
+    /// got a ladder for it (2026-12-29).
+    ///
+    /// Throws when there is sound and none of it can be read, or the file
+    /// can't be asked: neither is a video without sound, and taken for one its
+    /// ladder would play silent.
+    static func audioTrack(_ file: URL) async throws -> AudioTrack? {
+        struct Output: Decodable {
+            struct Stream: Decodable {
+                let codec_name: String?
+                let extradata_size: Int?
+            }
+            let streams: [Stream]
+        }
+        let output = try await Shell.runChecked(
             "ffprobe",
-            ["-v", "error", "-select_streams", "a:0",
-             "-show_entries", "stream=codec_name", "-of", "csv=p=0"]
+            ["-v", "error", "-select_streams", "a",
+             "-show_entries", "stream=codec_name,extradata_size", "-of", "json"]
                 + UntrustedMedia.ffmpegInput + [file.path],
             timeout: 120
         )
-        let codec = output?.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return codec.isEmpty ? nil : codec
+        let tracks = try JSONDecoder().decode(Output.self, from: output.stdout).streams
+        guard !tracks.isEmpty else { return nil }
+        // A codec ffmpeg doesn't know is "unknown", or has no name at all.
+        guard let index = tracks.firstIndex(where: {
+            guard let codec = $0.codec_name else { return false }
+            return codec != "unknown" && codec != "none"
+        }) else { throw DerivativeError.soundUnreadable(file.lastPathComponent) }
+        let track = tracks[index]
+        return AudioTrack(
+            index: index,
+            isCopyable: track.codec_name == "aac" && (track.extradata_size ?? 0) > 0
+        )
     }
 
     // MARK: - Poster frame
@@ -677,6 +713,7 @@ enum Derivatives {
 enum DerivativeError: Error, CustomStringConvertible {
     case posterFailed(String)
     case ladderFailed(String)
+    case soundUnreadable(String)
     case ladderMisaligned(String, [String])
     case malformedPPM(String)
 
@@ -686,6 +723,8 @@ enum DerivativeError: Error, CustomStringConvertible {
             return "Could not extract a poster frame from \(name)."
         case .ladderFailed(let name):
             return "Could not build the stream ladder for \(name)."
+        case .soundUnreadable(let name):
+            return "\(name) has sound, and none of it in a form ffmpeg can read."
         case .ladderMisaligned(let name, let counts):
             return "The stream ladder for \(name) came out with sizes cut differently: "
                 + counts.joined(separator: ", ") + " pieces."
