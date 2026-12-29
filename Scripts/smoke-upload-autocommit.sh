@@ -155,6 +155,28 @@ check "the phone's commit gets 404" "404" "$(curl -s -o /dev/null -w '%{http_cod
 check "the log says the auto-commit failed" "1" "$(grep -c 'auto-commit of e.mov' "$ROOT/server.log")"
 check "and nothing was placed" "0" "$(q "SELECT count(*) FROM assets WHERE sha256='$SHA'")"
 
+echo "Smaller chunks, when the phone asks"
+# probe_sized <name> <chunk size>: a probe that asks for its chunks that size.
+probe_sized(){ curl -s -X POST "$API/v1/uploads/probe" -H "$AUTH" -H 'Content-Type: application/json' \
+    -d "{\"spaceID\":\"$SPACE\",\"sha256\":\"${SHA}\",\"byteSize\":$SIZE,\"filename\":\"$1\",\"chunkSize\":$2,\"commit\":$(commit_json "$SPACE")}"; }
+shape(){ echo "$(echo "$1" | jq '["chunkSize"]') $(echo "$1" | jq '["chunkCount"]')"; }
+mkfile z.mov 20
+P=$(probe_sized z.mov 8388608); U=$(echo "$P" | jq '["uploadID"]')
+check "the upload has the size it asked for" "8388608 3" "$(shape "$P")"
+rm -f "$F".?; split -b 8388608 -a 1 -d "$F" "$F."
+check "a chunk of another size is refused" "400" "$(code_put "$U" 0 "$F.2")"
+put "$U" 2 "$F.2" >/dev/null; put "$U" 0 "$F.0" >/dev/null
+P=$(probe z.mov "$AUTH" "$SPACE" commit)
+check "asked for again by an app that doesn't say, it keeps its size" "8388608 3 [1]" "$(shape "$P") $(echo "$P" | jq '["missingChunks"]')"
+P=$(probe_sized z.mov 4194304)
+check "and by one that asks for another" "8388608 3 [1]" "$(shape "$P") $(echo "$P" | jq '["missingChunks"]')"
+put "$U" 1 "$F.1" >/dev/null
+check "its chunks make the file" "t|1" "$(sess "$U" "committed_at IS NOT NULL")|$(q "SELECT count(*) FROM assets WHERE sha256='$SHA'")"
+mkfile y.mov 20
+check "a size too small is raised to the smallest" "4194304 5" "$(shape "$(probe_sized y.mov 1000)")"
+mkfile x.mov 20
+check "and one too large lowered to the usual" "16777216 2" "$(shape "$(probe_sized x.mov 999999999)")"
+
 echo "Access lost between the probe and the last chunk"
 mkfile m.mov 20
 P=$(probe m.mov "$MAUTH" "$SHARED" commit); U=$(echo "$P" | jq '["uploadID"]')
@@ -187,6 +209,8 @@ check "and the file is placed" "1" "$(q "SELECT count(*) FROM space_assets sa JO
 echo "Retention"
 q "INSERT INTO upload_chunk_arrivals (upload_id, idx, bytes, received_at) SELECT id, 9, 1, now() - interval '91 days' FROM upload_sessions LIMIT 1" >/dev/null
 check "an arrival record older than 90 days is swept" "1" "$(q "WITH gone AS (DELETE FROM upload_chunk_arrivals WHERE received_at < now() - (90::bigint * interval '1 day') RETURNING 1) SELECT count(*)::int FROM gone")"
+
+check "every commit says how long the disk took" "$(grep -cE '(auto-committed|INFO \] committed) ' "$ROOT/server.log")" "$(grep -c 'waiting for the disk' "$ROOT/server.log")"
 
 echo
 echo "$PASS passed, $FAIL failed"

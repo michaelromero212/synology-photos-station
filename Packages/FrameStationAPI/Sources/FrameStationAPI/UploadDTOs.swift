@@ -22,6 +22,33 @@ public enum UploadProbeStatus: String, Codable, Sendable {
     case removed
 }
 
+/// How large the pieces of a file sent in chunks are.
+public enum UploadChunkSize {
+    /// What every upload used before a phone could ask, and still the size on
+    /// Wi-Fi: fewer, larger requests are what iOS sends fastest.
+    public static let standard = 16 * 1024 * 1024
+    /// For a connection that costs data, which is usually the slow one.
+    ///
+    /// Over HTTP/2 iOS starts about seven of a file's chunks at once and feeds
+    /// a couple at a time. The proxy in front of the NAS gives up on one that
+    /// has sent nothing for a minute, and on a few megabits a second the last
+    /// of seven 16 MB chunks waits longer than that. Smaller ones each get
+    /// their turn in time.
+    public static let metered = 8 * 1024 * 1024
+    /// The smallest a server will agree to. Each chunk is a request, a file on
+    /// the phone and a row on the NAS, so there's a floor to how many make
+    /// sense.
+    public static let smallest = 4 * 1024 * 1024
+
+    /// The size an upload is given when a phone asks for `wanted`: within
+    /// bounds, and a whole number of megabytes.
+    public static func agreed(_ wanted: Int?) -> Int {
+        guard let wanted else { return standard }
+        let bounded = min(max(wanted, smallest), standard)
+        return bounded - bounded % (1024 * 1024)
+    }
+}
+
 public struct UploadProbeRequest: Codable, Sendable {
     public let spaceID: UUID
     /// Lowercase hex SHA-256 of the original bytes, exactly as they will be stored.
@@ -47,10 +74,19 @@ public struct UploadProbeRequest: Codable, Sendable {
     /// Its `spaceID` must be this request's. Nil, as from an older app, means
     /// the phone commits as it always has.
     public let commit: CommitUploadRequest?
+    /// How large the phone would like the file's chunks to be, for one being
+    /// started now. Nil for the usual size, as from an older app.
+    ///
+    /// Only a wish. `UploadProbeResponse.chunkSize` says what the upload has,
+    /// which is what every app has always gone by: an upload already under way
+    /// keeps the size it began with, and an older server doesn't read this at
+    /// all.
+    public let chunkSize: Int?
 
     public init(
         spaceID: UUID, sha256: String, byteSize: Int64, filename: String,
-        isAutomaticBackup: Bool = false, commit: CommitUploadRequest? = nil
+        isAutomaticBackup: Bool = false, commit: CommitUploadRequest? = nil,
+        chunkSize: Int? = nil
     ) {
         self.spaceID = spaceID
         self.sha256 = sha256
@@ -58,6 +94,7 @@ public struct UploadProbeRequest: Codable, Sendable {
         self.filename = filename
         self.isAutomaticBackup = isAutomaticBackup
         self.commit = commit
+        self.chunkSize = chunkSize
     }
 
     /// Decoded with a default rather than as a required key.
@@ -76,6 +113,7 @@ public struct UploadProbeRequest: Codable, Sendable {
         isAutomaticBackup =
             try container.decodeIfPresent(Bool.self, forKey: .isAutomaticBackup) ?? false
         commit = try container.decodeIfPresent(CommitUploadRequest.self, forKey: .commit)
+        chunkSize = try container.decodeIfPresent(Int.self, forKey: .chunkSize)
     }
 }
 

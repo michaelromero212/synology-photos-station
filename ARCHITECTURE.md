@@ -510,6 +510,13 @@ mark. Pause, switching backup off or a setting that stops a file only cancels
 chunks marked `backup`, including those left with iOS after a run ends.
 Manual uploads and older unmarked chunks are left alone.
 
+**A refused or dropped chunk goes again by itself.** Five times with nothing else
+of the file landing in between, two seconds apart and doubling
+(`FileUpload.land`, `BackgroundTransfers.resend`). Before that, one refusal ended
+the file's run, and the next try exported and hashed the whole video again to
+send the one chunk. "Stops the rest" above is what happens when that doesn't
+help.
+
 Wake-ups use two kinds of request, and both run the same wake-up
 (`BackupRuntime.wake`). A `BGProcessingTask` gets minutes and can require external
 power, which is what a backlog needs; iOS decides when, typically overnight on
@@ -981,6 +988,22 @@ and renames rather than copying. This is not optional at 3,000 videos. Chunking 
 than threshold-gated: a small photo is simply a one-chunk upload, so there is no
 second code path to get wrong.
 
+**8 MB on cellular or a hotspot**, for files over 16 MB. iOS opens about seven
+chunks at once and feeds them a few at a time, and DSM's proxy gives up on one
+that has waited a minute for its next byte. At 10 Mbps that refused the last of
+seven 16 MB chunks, and at 5 Mbps three of them. A probe may ask for a size
+(`chunkSize`, `UploadChunkSize`); the server answers with the one it agreed to,
+and a session keeps its size for life, since its bitmap counts in it. An older
+app never asks and gets 16 MB, and so does a newer one asking an older server.
+
+**On disk before "stored".** The file is synced, then renamed into place, then
+the folders that name it are synced, and only then is the commit recorded and
+answered (`BlobStore.store`). Without it a power cut in the half minute after
+could lose a video whose phone had been told it was safe, and the next probe
+would still say `have`. The staged bytes are pushed to the disk as they arrive
+(`startWriting`), so the wait at the end is for the last few; the log says how
+long it was.
+
 Chunk receipt is tracked as a **bitmap in `upload_sessions.received_mask`**,
 updated with Postgres `set_bit()` so parallel chunk PUTs cannot lose bits to a
 read-modify-write race. A resumed `probe` returns exactly the missing indices.
@@ -1011,16 +1034,23 @@ NAS minutes after it's taken with the app closed.
 - The answer is in headers, which is all of a response the extension gets to
   read: `X-FrameStation-Result` (`stored`, `have` or `removed`) and
   `X-FrameStation-Asset-ID`.
-- Not resumable. iOS first asks with `OPTIONS` whether the server speaks the
+- Not resumable by iOS. iOS first asks with `OPTIONS` whether the server speaks the
   draft resumable-upload protocol, and gets a 501. Saying yes would mean a 104
   answer mid-request, which DSM's proxy can't be relied on to pass. So iOS
   sends each file whole and starts again if a transfer drops; a long video that
   keeps failing is left to the app's chunked upload.
+- What arrived before a transfer dropped isn't wasted, though. From 16 MB up it
+  is kept for 14 days (`interrupted_uploads`, migration 0048), under the phone
+  and the photo's id on it. The app's next probe for that photo starts its
+  session with those bytes in place and is told only the rest is missing. They
+  are never trusted: the finished file is hashed as any other is. If it doesn't
+  match, the session starts again from nothing.
 - `/health` lists `background-upload` in `capabilities`, so the app turns the
   feature on only against a server that has it.
 
-`Scripts/smoke-background-upload.sh` covers it: 32 checks, including three
-copies racing and a race against a chunked upload's commit.
+`Scripts/smoke-background-upload.sh` covers it: 50 checks, including three
+copies racing, a race against a chunked upload's commit, and a long video cut
+off partway that the app then finishes.
 
 **The phone's half** is `FrameStation-BackgroundUpload`, an ExtensionKit
 extension at the `com.apple.photos.background-upload` extension point (iOS 27;

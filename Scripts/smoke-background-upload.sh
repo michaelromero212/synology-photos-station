@@ -2,7 +2,8 @@
 # Background uploads: a photo iOS sends on the app's behalf, in one request,
 # while the app is closed. Stored like any upload, never twice, and never
 # bringing back a photo removed on purpose. Also covers the guard that keeps
-# the app's own upload and iOS's from both landing when they race.
+# the app's own upload and iOS's from both landing when they race, and a long
+# video cut off partway, which the app's upload continues from.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-background-upload.sh
 #
@@ -129,7 +130,7 @@ check "three copies racing land once" "1" "$(placed "$SPACE" "$ROOT/files/c.jpg"
 
 echo "Racing the app's own upload"
 photo d.jpg 404
-SHA=$(shasum -a 256 "$ROOT/files/d.jpg" | awk '{print $1}'); SZ=$(stat -f%z "$ROOT/files/d.jpg")
+SHA=$(shasum -a 256 "$ROOT/files/d.jpg" | awk '{print $1}'); SZ=$(wc -c < "$ROOT/files/d.jpg" | tr -d ' ')
 UP=$(curl -s -X POST "$API/v1/uploads/probe" -H "$AUTH" -H 'Content-Type: application/json' \
   -d "{\"spaceID\":\"$SPACE\",\"sha256\":\"$SHA\",\"byteSize\":$SZ,\"filename\":\"d.jpg\",\"isAutomaticBackup\":true}" | jq '["uploadID"]')
 curl -s -o /dev/null -X PUT "$API/v1/uploads/$UP/chunk/0" -H "$AUTH" --data-binary "@$ROOT/files/d.jpg"
@@ -145,6 +146,87 @@ read -r STATUS RESULT VIDEO <<<"$(send "$ROOT/files/long.mov" "$SPACE")"
 check "arrives whole" "201 stored" "$STATUS $RESULT"
 check "every byte of it" "$(shasum -a 256 "$ROOT/files/long.mov" | awk '{print $1}')" "$(q "SELECT sha256 FROM assets WHERE id = '$VIDEO'")"
 check "as a video" "video" "$(q "SELECT media_type FROM assets WHERE id = '$VIDEO'")"
+
+echo "A long video cut off partway"
+# hangup <file> <bytes>: sends that much of the file, promising all of it,
+# then hangs up, as iOS does when the app is opened or the network goes.
+hangup(){ python3 - "$1" "$(header "$1" "$SPACE" | tail -1)" "$2" "$TOKEN" "$PORT" <<'PY'
+import os, socket, sys
+path, header, count, token, port = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+s = socket.create_connection(("127.0.0.1", port))
+s.sendall((f"POST /v1/uploads/background HTTP/1.1\r\nHost: nas\r\nAuthorization: Bearer {token}\r\n"
+           f"X-FrameStation-Upload: {header}\r\nContent-Length: {os.path.getsize(path)}\r\n\r\n").encode())
+with open(path, "rb") as f: s.sendall(f.read(count))
+s.close()
+PY
+sleep 1; }
+kept(){ q "SELECT count(*) || '|' || coalesce(max(received_bytes), 0) FROM interrupted_uploads WHERE source_local_id = 'LOCAL-$1'"; }
+staged(){ find "$ROOT/blobroot/incoming" -type f 2>/dev/null | wc -l | tr -d ' '; }
+# app_probe <file> <local id> [chunk size]: the app's own probe for a photo.
+app_probe(){ local size=""; [ -n "${3:-}" ] && size=",\"chunkSize\":$3"
+  curl -s -X POST "$API/v1/uploads/probe" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"spaceID\":\"$SPACE\",\"sha256\":\"$(shasum -a 256 "$1" | awk '{print $1}')\",\"byteSize\":$(wc -c < "$1" | tr -d ' '),\"filename\":\"$(basename "$1")\",\"isAutomaticBackup\":true$size,\"commit\":{\"spaceID\":\"$SPACE\",\"mediaType\":\"video\",\"mime\":\"video/quicktime\",\"isRaw\":false,\"burstPick\":false,\"mediaSubtypes\":[],\"sourceLocalID\":\"$2\"}}"; }
+# app_send <file> <probe reply>: sends the chunks it says are missing.
+app_send(){ python3 - "$1" "$2" "$API" "$TOKEN" <<'PY'
+import json, sys, urllib.request
+path, probe, api, token = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3], sys.argv[4]
+with open(path, "rb") as f:
+    for index in probe["missingChunks"]:
+        f.seek(index * probe["chunkSize"])
+        r = urllib.request.Request(f"{api}/v1/uploads/{probe['uploadID']}/chunk/{index}", method="PUT",
+            data=f.read(probe["chunkSize"]), headers={"Authorization": f"Bearer {token}"})
+        urllib.request.urlopen(r).read()
+PY
+}
+stored(){ q "SELECT count(*) FROM space_assets sa JOIN assets a ON a.id = sa.asset_id WHERE a.sha256 = '$(shasum -a 256 "$1" | awk '{print $1}')' AND sa.deleted_at IS NULL"; }
+MB=1048576
+video(){ head -c $(($2 * MB)) /dev/urandom > "$ROOT/files/$1"; }
+
+video cut.mov 70; hangup "$ROOT/files/cut.mov" $((52 * MB))
+check "what arrived is kept" "1|$((52 * MB))" "$(kept cut.mov)"
+hangup "$ROOT/files/cut.mov" $((20 * MB))
+check "and a second try that got less far doesn't replace it" "1|$((52 * MB))" "$(kept cut.mov)"
+check "nor leave its own bytes behind" "1" "$(staged)"
+P=$(app_probe "$ROOT/files/cut.mov" LOCAL-cut.mov)
+check "the app's upload continues from it" "partial [3, 4]" "$(echo "$P" | jq '["status"]') $(echo "$P" | jq '["missingChunks"]')"
+check "and nothing is kept twice" "0|0" "$(kept cut.mov)"
+app_send "$ROOT/files/cut.mov" "$P"
+check "the rest makes it whole" "1" "$(stored "$ROOT/files/cut.mov")"
+check "with nothing left staged" "0" "$(staged)"
+
+video small.mov 70; hangup "$ROOT/files/small.mov" $((41 * MB))
+P=$(app_probe "$ROOT/files/small.mov" LOCAL-small.mov $((8 * MB)))
+check "smaller chunks keep more of it" "partial 8388608 [5, 6, 7, 8]" \
+  "$(echo "$P" | jq '["status"]') $(echo "$P" | jq '["chunkSize"]') $(echo "$P" | jq '["missingChunks"]')"
+app_send "$ROOT/files/small.mov" "$P"
+check "and that finishes too" "1" "$(stored "$ROOT/files/small.mov")"
+
+video short.mov 40; hangup "$ROOT/files/short.mov" $((9 * MB))
+check "less than a chunk isn't kept" "0|0 0" "$(kept short.mov) $(staged)"
+
+video retry.mov 40; hangup "$ROOT/files/retry.mov" $((35 * MB))
+check "iOS's own next try, sent whole" "201 stored" "$(send "$ROOT/files/retry.mov" "$SPACE" | cut -d' ' -f1,2)"
+check "clears what was kept" "0|0 0" "$(kept retry.mov) $(staged)"
+
+# The same photo by name, but not the same bytes: edited between the two, say.
+video other.mov 40; hangup "$ROOT/files/other.mov" $((35 * MB)); video new.mov 40
+P=$(app_probe "$ROOT/files/new.mov" LOCAL-other.mov)
+check "a wrong beginning is offered too" "partial [2]" "$(echo "$P" | jq '["status"]') $(echo "$P" | jq '["missingChunks"]')"
+app_send "$ROOT/files/new.mov" "$P"
+check "but never stored" "0" "$(stored "$ROOT/files/new.mov")"
+P=$(app_probe "$ROOT/files/new.mov" LOCAL-other.mov)
+check "and the file goes again from the start" "need [0, 1, 2]" "$(echo "$P" | jq '["status"]') $(echo "$P" | jq '["missingChunks"]')"
+app_send "$ROOT/files/new.mov" "$P"
+check "to be stored right" "1" "$(stored "$ROOT/files/new.mov")"
+
+video theirs.mov 40; hangup "$ROOT/files/theirs.mov" $((35 * MB))
+MINE=$TOKEN; OAUTH=$AUTH; TOKEN=$(echo "$R2" | jq '["token"]'); AUTH="Authorization: Bearer $TOKEN"; OSPACE=$SPACE; SPACE=$SHARED
+P=$(app_probe "$ROOT/files/theirs.mov" LOCAL-theirs.mov)
+check "another person's device is never given it" "need" "$(echo "$P" | jq '["status"]')"
+TOKEN=$MINE; AUTH=$OAUTH; SPACE=$OSPACE
+P=$(app_probe "$ROOT/files/theirs.mov" LOCAL-theirs.mov); app_send "$ROOT/files/theirs.mov" "$P"
+check "its own is" "partial 1" "$(echo "$P" | jq '["status"]') $(stored "$ROOT/files/theirs.mov")"
+q "DELETE FROM upload_sessions WHERE committed_at IS NULL" >/dev/null; rm -rf "$ROOT"/blobroot/incoming/*
 
 echo "A Live Photo"
 photo live.jpg 405; head -c 200000 /dev/urandom > "$ROOT/files/live.mov"

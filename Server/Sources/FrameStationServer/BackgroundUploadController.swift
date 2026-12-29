@@ -22,8 +22,9 @@ import Vapor
 /// speaks the draft resumable-upload protocol, and a 501 says no. Saying yes
 /// would mean answering mid-request with a 104, which DSM's reverse proxy can't
 /// be relied on to pass through. So iOS sends each file whole, and starts over
-/// if a transfer drops. Photos are small, and a long video that keeps failing
-/// is picked up by the app's own chunked upload the next time it opens.
+/// if a transfer drops. Photos are small. For a long video, what arrived is
+/// kept, and the app's own chunked upload continues from it the next time it
+/// opens (`InterruptedUploads`).
 struct BackgroundUploadController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
         // Unauthenticated: iOS asks before it sends anything of the app's.
@@ -61,10 +62,21 @@ struct BackgroundUploadController: RouteCollection {
                 req.body, into: store.uploadDataPath(uploadID: stagingID),
                 threadPool: req.application.threadPool
             )
+        } catch let cut as Interrupted {
+            await InterruptedUploads.keep(
+                stagingID: stagingID, receivedBytes: cut.bytes,
+                byteSize: input.byteSize ?? Self.contentLength(of: req),
+                sourceLocalID: input.commit.sourceLocalID, device: device, req: req
+            )
+            throw cut.cause
         } catch {
             store.discardStaging(uploadID: stagingID)
             throw error
         }
+        // All of it is here, so nothing kept of an earlier try is needed.
+        await InterruptedUploads.forget(
+            sourceLocalID: input.commit.sourceLocalID, device: device, req: req
+        )
         guard received.bytes > 0 else {
             store.discardStaging(uploadID: stagingID)
             throw Abort(.badRequest, reason: "Empty upload.")
@@ -95,14 +107,14 @@ struct BackgroundUploadController: RouteCollection {
         }
 
         let fileExtension = BlobStore.fileExtension(for: input.filename)
-        let blob = try await req.application.threadPool.runIfActive {
+        let stored = try await req.application.threadPool.runIfActive {
             try store.keepStaged(uploadID: stagingID, sha256: sha, fileExtension: fileExtension)
         }
         // As in `commit`: lean, and a read that fails costs the photo nothing.
         var probed: MediaProbe.Metadata?
         do {
             probed = try await MediaProbe.probe(
-                url: blob, mediaType: input.commit.mediaType, dumpExif: false
+                url: stored.url, mediaType: input.commit.mediaType, dumpExif: false
             )
         } catch {
             req.logger.warning("inline metadata probe failed for \(input.filename): \(error)")
@@ -116,7 +128,7 @@ struct BackgroundUploadController: RouteCollection {
         // upload of the same file got there first. See `UploadController.record`.
         let outcome: BackgroundUploadResult = result.changeSeq == 0 ? .have : .stored
         req.logger.info(
-            "background upload \(input.filename) (\(received.bytes) bytes): \(outcome.rawValue)"
+            "background upload \(input.filename) (\(received.bytes) bytes): \(outcome.rawValue), waited \(stored.waitedForDisk.formatted(.units(allowed: [.seconds, .milliseconds], width: .narrow))) for the disk"
         )
         return Self.respond(outcome, result)
     }
@@ -147,6 +159,17 @@ struct BackgroundUploadController: RouteCollection {
         let bytes: Int64
     }
 
+    /// A body that stopped arriving partway, with what had been written of it.
+    struct Interrupted: Error {
+        let bytes: Int64
+        let cause: any Error
+    }
+
+    /// How long the request said its body would be.
+    private static func contentLength(of req: Request) -> Int64? {
+        req.headers.first(name: .contentLength).flatMap(Int64.init)
+    }
+
     /// How much of a body is gathered before it's written. A body arrives in
     /// pieces of tens of kilobytes, and a trip to the thread pool for each one
     /// would be most of the time a long video took.
@@ -154,13 +177,27 @@ struct BackgroundUploadController: RouteCollection {
 
     /// Writes a request body to `destination` as it arrives, hashing it on the
     /// way, never holding more than a few megabytes of it.
+    ///
+    /// Throws `Interrupted` when it's the body that stopped. Trouble writing it
+    /// down is thrown as it is: what's on the disk then isn't worth keeping.
     static func receive(
         _ body: Request.Body, into destination: URL, threadPool: NIOThreadPool
     ) async throws -> Received {
         let sink = try FileSink(creating: destination)
         do {
             var pending = ByteBuffer()
-            for try await var piece in body {
+            var pieces = body.makeAsyncIterator()
+            while true {
+                var piece: ByteBuffer
+                do {
+                    guard let next = try await pieces.next() else { break }
+                    piece = next
+                } catch {
+                    // Down to the last byte that came: see `InterruptedUploads`.
+                    let rest = Data(pending.readableBytesView)
+                    try await threadPool.runIfActive { try sink.write(rest) }
+                    throw Interrupted(bytes: sink.written, cause: error)
+                }
                 pending.writeBuffer(&piece)
                 if pending.readableBytes >= writeBytes {
                     let data = Data(pending.readableBytesView)
@@ -186,6 +223,8 @@ struct BackgroundUploadController: RouteCollection {
         private let handle: FileHandle
         private var hasher = SHA256()
         private var count: Int64 = 0
+        /// How much of the body is in the file.
+        var written: Int64 { count }
 
         init(creating url: URL) throws {
             try FileManager.default.createDirectory(
@@ -198,8 +237,10 @@ struct BackgroundUploadController: RouteCollection {
         }
 
         func write(_ data: Data) throws {
+            guard !data.isEmpty else { return }
             hasher.update(data: data)
             try handle.write(contentsOf: data)
+            BlobStore.startWriting(handle.fileDescriptor, from: off_t(count), count: data.count)
             count += Int64(data.count)
         }
 

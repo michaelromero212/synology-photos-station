@@ -165,7 +165,7 @@ curl -s http://127.0.0.1:8099/v1/me -H "Authorization: Bearer <token>"
 | PUT/DELETE | `/v1/devices/push-token` | Bearer | Register or drop the APNs token |
 | PUT | `/v1/devices/backup-state` | Bearer | Items still to back up, so the NAS can wake a stalled phone |
 | POST | `/v1/uploads/probe` | Bearer | Hash-first: `have` (skip transfer) / `need` / `partial` (resume) |
-| PUT | `/v1/uploads/:id/chunk/:n` | Bearer | Upload one 16 MB chunk |
+| PUT | `/v1/uploads/:id/chunk/:n` | Bearer | Upload one chunk, 16 MB unless the probe agreed on less |
 | POST | `/v1/uploads/:id/commit` | Bearer | Verify hash, store blob, create asset + placement |
 | POST | `/v1/spaces/:id/assets/:assetID` | Bearer | Link an existing blob into a space (no copy) |
 | GET | `/v1/assets/:id/thumb?size=256\|512` | Bearer | Pre-generated thumbnail; `202` while still queued |

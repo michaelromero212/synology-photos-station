@@ -143,6 +143,32 @@ final class CodingContractTests: XCTestCase {
         XCTAssertEqual(response.missingChunks, [1])
     }
 
+    /// An app from before phones could ask for a chunk size sends no
+    /// `chunkSize`, and has to go on getting the size it always had.
+    func testProbeWithoutAChunkSizeGetsTheUsualOne() throws {
+        let json = #"""
+        {
+          "spaceID": "11111111-2222-3333-4444-555555555555",
+          "sha256": "ab",
+          "byteSize": 100000000,
+          "filename": "IMG_0001.MOV"
+        }
+        """#
+        let probe = try FrameStationCoding.decoder.decode(
+            UploadProbeRequest.self, from: Data(json.utf8)
+        )
+        XCTAssertNil(probe.chunkSize)
+        XCTAssertEqual(UploadChunkSize.agreed(probe.chunkSize), 16 * 1024 * 1024)
+    }
+
+    func testChunkSizeStaysWithinBounds() {
+        XCTAssertEqual(UploadChunkSize.agreed(UploadChunkSize.metered), UploadChunkSize.metered)
+        XCTAssertEqual(UploadChunkSize.agreed(1), UploadChunkSize.smallest)
+        XCTAssertEqual(UploadChunkSize.agreed(-5), UploadChunkSize.smallest)
+        XCTAssertEqual(UploadChunkSize.agreed(.max), UploadChunkSize.standard)
+        XCTAssertEqual(UploadChunkSize.agreed(8 * 1024 * 1024 + 17), 8 * 1024 * 1024)
+    }
+
     /// A share answered by a server from before `alreadySharedAssetIDs` still
     /// decodes, with nil there rather than an empty list. The app counts the
     /// photos that didn't arrive when it can't name them, and an empty list

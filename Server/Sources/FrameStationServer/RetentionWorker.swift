@@ -186,9 +186,10 @@ actor RetentionWorker {
     static let strayStagingAge: TimeInterval = 2 * 24 * 3600
 
     /// Deletes unfinished uploads nothing has been added to in
-    /// `abandonedUploadDays`, with their staging folders, and any staging
-    /// folder in `incoming/` that no unfinished upload owns and nothing has
-    /// written to in `strayStagingAge`. Returns how many of each went.
+    /// `abandonedUploadDays`, and what was kept of interrupted ones that long
+    /// ago (`InterruptedUploads`), with their staging folders, and any staging
+    /// folder in `incoming/` that neither owns and nothing has written to in
+    /// `strayStagingAge`. Returns how many of each went.
     ///
     /// Nothing removed these before. An upload the phone never came back to
     /// left its session row and its half-sent file for good, and so did a
@@ -216,7 +217,14 @@ actor RetentionWorker {
               AND updated_at < now() - (\(bind: abandonedUploadDays) * interval '1 day')
             RETURNING id
             """).all(decoding: IDRow.self)
-        for row in abandoned {
+        // And what's kept of files iOS was cut off sending, which the app never
+        // came back for. See `InterruptedUploads`.
+        let interrupted = try await sql.raw("""
+            DELETE FROM interrupted_uploads
+            WHERE created_at < now() - (\(bind: abandonedUploadDays) * interval '1 day')
+            RETURNING id
+            """).all(decoding: IDRow.self)
+        for row in abandoned + interrupted {
             store.discardStaging(uploadID: row.id)
         }
 
@@ -246,13 +254,18 @@ actor RetentionWorker {
             guard let written, written < cutoff else { continue }
             stale[id] = entry
         }
-        guard !stale.isEmpty else { return (abandoned.count, 0) }
+        let unfinished = abandoned.count + interrupted.count
+        guard !stale.isEmpty else { return (unfinished, 0) }
 
         // An unfinished upload still owns its folder however long it has been
-        // quiet: that one is for the session window above to judge.
+        // quiet, and so does an interrupted one: those are for the window above
+        // to judge.
         let owned = try await sql.raw("""
             SELECT id FROM upload_sessions
             WHERE id = ANY(\(bind: Array(stale.keys))::uuid[]) AND committed_at IS NULL
+            UNION ALL
+            SELECT id FROM interrupted_uploads
+            WHERE id = ANY(\(bind: Array(stale.keys))::uuid[])
             """).all(decoding: IDRow.self)
         for row in owned { stale[row.id] = nil }
         var removed = 0
@@ -260,7 +273,7 @@ actor RetentionWorker {
             // One that won't go is tried again on the next pass.
             if (try? fm.removeItem(at: folder)) != nil { removed += 1 }
         }
-        return (abandoned.count, removed)
+        return (unfinished, removed)
     }
 
     /// `forget`, with a failure logged rather than thrown, so one kind failing

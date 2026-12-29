@@ -12,9 +12,13 @@ extension CommitUploadResponse: @retroactive Content {}
 extension LinkAssetRequest: @retroactive Content {}
 
 struct UploadController: RouteCollection {
-    /// Uniform 16 MB chunks. Small photos land in a single chunk, so there's no
-    /// need for a separate single-shot path.
-    static let chunkSize = 16 * 1024 * 1024
+    /// Uniform chunks, 16 MB unless the phone asked for smaller ones when it
+    /// opened the upload (`UploadProbeRequest.chunkSize`). Small photos land in
+    /// a single chunk, so there's no need for a separate single-shot path.
+    ///
+    /// The size is the upload's own, kept with it: read `SessionRow.chunkSize`,
+    /// never this, for anything about an upload already open.
+    static let chunkSize = UploadChunkSize.standard
 
     func boot(routes: any RoutesBuilder) throws {
         let protected = routes
@@ -39,6 +43,7 @@ struct UploadController: RouteCollection {
         let sha256: String
         let byteSize: Int64
         let filename: String
+        let chunkSize: Int
         let chunkCount: Int
         let committed: Bool
         /// Another request holds the claim to finish it (`claimFinish`).
@@ -145,13 +150,12 @@ struct UploadController: RouteCollection {
             )
         }
 
-        let chunkCount = Int(
-            (input.byteSize + Int64(Self.chunkSize) - 1) / Int64(Self.chunkSize)
-        )
+        let wantedSize = UploadChunkSize.agreed(input.chunkSize)
+        let wantedCount = Int((input.byteSize + Int64(wantedSize) - 1) / Int64(wantedSize))
         // Bound as bytea directly rather than built in SQL: Swift Ints bind as
         // bigint and Postgres has no repeat(text, bigint) overload. It must be a
         // ByteBuffer — [UInt8] binds as a Postgres array, not bytea.
-        let emptyMask = ByteBuffer(bytes: [UInt8](repeating: 0, count: (chunkCount + 7) / 8))
+        let emptyMask = ByteBuffer(bytes: [UInt8](repeating: 0, count: (wantedCount + 7) / 8))
         // Kept so the NAS can commit the file the moment its last chunk lands
         // (`autoCommit`). A re-probe replaces it, nil included: the latest
         // prober's word is the one that counts, and an older app that probes
@@ -166,7 +170,19 @@ struct UploadController: RouteCollection {
         // The phone's next request finds no session, and it starts the file
         // again. The commit that records the photo still waits, and its wait
         // makes this row durable too, since the log is written in order.
-        let session = try await req.withPinnedConnection { sql -> IDRow in
+        //
+        // An upload already open keeps the chunks it began with, whatever this
+        // probe asked for: iOS may still be sending some of them, cut to that
+        // size. So what the answer says comes from the row, not the request.
+        struct OpenedRow: Decodable {
+            let id: UUID
+            let chunkSize: Int
+            let chunkCount: Int
+            /// Opened by this probe, so nothing has been written for it yet.
+            let isNew: Bool
+        }
+        let sourceLocalID = input.commit?.sourceLocalID
+        let (session, continued) = try await req.withPinnedConnection { sql -> (OpenedRow, Int64) in
             try await sql.raw("BEGIN").run()
             do {
                 try await sql.raw("SET LOCAL synchronous_commit TO OFF").run()
@@ -177,33 +193,81 @@ struct UploadController: RouteCollection {
                     VALUES
                         (\(bind: device.userID), \(bind: input.spaceID), \(bind: device.deviceID),
                          \(bind: sha), \(bind: input.byteSize), \(bind: input.filename),
-                         \(bind: Self.chunkSize), \(bind: chunkCount),
+                         \(bind: wantedSize), \(bind: wantedCount),
                          \(bind: emptyMask), \(bind: pendingCommit)::jsonb)
                     ON CONFLICT (user_id, sha256) WHERE committed_at IS NULL
                     DO UPDATE SET updated_at = now(), space_id = EXCLUDED.space_id,
                                   commit_request = EXCLUDED.commit_request
-                    RETURNING id
-                    """).first(decoding: IDRow.self) else {
+                    RETURNING id, chunk_size AS "chunkSize", chunk_count AS "chunkCount",
+                              (xmax = 0) AS "isNew"
+                    """).first(decoding: OpenedRow.self) else {
                     throw Abort(.internalServerError, reason: "Could not open upload session.")
                 }
+                // iOS may have been cut off partway through sending this very
+                // file with the app closed. What it got here is the start of
+                // this upload. See `InterruptedUploads`.
+                var received: Int64 = 0
+                if row.isNew, let sourceLocalID {
+                    received = try await InterruptedUploads.take(
+                        for: row.id, sourceLocalID: sourceLocalID, byteSize: input.byteSize,
+                        chunkSize: row.chunkSize, device: device, on: sql, req: req
+                    )
+                    if received > 0 {
+                        let mask = Self.mask(
+                            ofFirst: Self.wholeChunks(
+                                in: received, byteSize: input.byteSize,
+                                chunkSize: row.chunkSize, chunkCount: row.chunkCount
+                            ),
+                            of: row.chunkCount
+                        )
+                        try await sql.raw("""
+                            UPDATE upload_sessions SET received_mask = \(bind: mask)
+                            WHERE id = \(bind: row.id)
+                            """).run()
+                    }
+                }
                 try await sql.raw("COMMIT").run()
-                return row
+                return (row, received)
             } catch {
                 try? await sql.raw("ROLLBACK").run()
                 throw error
             }
         }
 
-        let missing = try await missingChunks(uploadID: session.id, chunkCount: chunkCount, on: req.sql)
+        let missing = try await missingChunks(
+            uploadID: session.id, chunkCount: session.chunkCount, on: req.sql
+        )
+        if continued > 0 {
+            req.logger.info(
+                "upload of \(input.filename) continues from an interrupted background upload: \(session.chunkCount - missing.count) of \(session.chunkCount) chunks already here"
+            )
+        }
 
         return UploadProbeResponse(
-            status: missing.count == chunkCount ? .need : .partial,
+            status: missing.count == session.chunkCount ? .need : .partial,
             assetID: nil,
             uploadID: session.id,
-            chunkSize: Self.chunkSize,
-            chunkCount: chunkCount,
+            chunkSize: session.chunkSize,
+            chunkCount: session.chunkCount,
             missingChunks: missing
         )
+    }
+
+    /// How many of a file's chunks its first `received` bytes hold whole. The
+    /// last chunk is whatever length is left, so it's whole only when every
+    /// byte is there.
+    private static func wholeChunks(
+        in received: Int64, byteSize: Int64, chunkSize: Int, chunkCount: Int
+    ) -> Int {
+        received >= byteSize ? chunkCount : Int(received / Int64(chunkSize))
+    }
+
+    /// `received_mask` with the first `whole` of `count` chunks marked, the way
+    /// Postgres numbers bits in `set_bit`: from the right within each byte.
+    private static func mask(ofFirst whole: Int, of count: Int) -> ByteBuffer {
+        var bytes = [UInt8](repeating: 0, count: (count + 7) / 8)
+        for index in 0..<whole { bytes[index / 8] |= 1 << (index % 8) }
+        return ByteBuffer(bytes: bytes)
     }
 
     /// Whether the person removed these bytes from this library on purpose.
@@ -279,8 +343,8 @@ struct UploadController: RouteCollection {
         // the client learns which specific chunk to retry.
         let isLast = index == session.chunkCount - 1
         let expected = isLast
-            ? Int(session.byteSize) - index * Self.chunkSize
-            : Self.chunkSize
+            ? Int(session.byteSize) - index * session.chunkSize
+            : session.chunkSize
         guard buffer.readableBytes == expected else {
             throw Abort(.badRequest,
                         reason: "Chunk \(index) should be \(expected) bytes, got \(buffer.readableBytes).")
@@ -294,7 +358,7 @@ struct UploadController: RouteCollection {
         let bytes = Data(buffer.readableBytesView)
         try await req.application.threadPool.runIfActive {
             try store.writeChunk(
-                uploadID: uploadID, index: index, chunkSize: Self.chunkSize, bytes: bytes
+                uploadID: uploadID, index: index, chunkSize: session.chunkSize, bytes: bytes
             )
         }
 
@@ -607,7 +671,7 @@ struct UploadController: RouteCollection {
     ) async throws -> CommitUploadResponse {
         let uploadID = session.id
         let fileExtension = BlobStore.fileExtension(for: session.filename)
-        let blob: URL
+        let stored: BlobStore.Stored
         do {
             // On the thread pool — see `uploadChunk`. This reads the whole
             // upload back to hash it: for a large video, seconds of disk that
@@ -615,7 +679,7 @@ struct UploadController: RouteCollection {
             // waiting on.
             let store = req.blobStore
             let sha256 = session.sha256
-            blob = try await req.application.threadPool.runIfActive {
+            stored = try await req.application.threadPool.runIfActive {
                 try store.assemble(
                     uploadID: uploadID,
                     expectedSHA256: sha256,
@@ -630,7 +694,9 @@ struct UploadController: RouteCollection {
             throw Abort(.unprocessableEntity, reason: String(describing: error))
         }
 
+        let blob = stored.url
         timing.mark("assemble")
+        timing.note("of it waiting for the disk", stored.waitedForDisk)
 
         // Read before the photo is recorded rather than after, so that what it
         // finds is recorded with it — see the transaction below. Lean on
@@ -661,6 +727,10 @@ struct UploadController: RouteCollection {
         )
 
         timing.mark("record")
+        // Anything still kept of iOS's own try at this photo isn't needed now.
+        await InterruptedUploads.forget(
+            sourceLocalID: input.sourceLocalID, device: device, req: req
+        )
         return result
     }
 
@@ -933,6 +1003,11 @@ struct UploadController: RouteCollection {
             last = now
         }
 
+        /// A part of the step just marked, worth naming on its own.
+        mutating func note(_ part: String, _ duration: Duration) {
+            steps.append((part, duration))
+        }
+
         var summary: String {
             let total = Self.seconds(ContinuousClock.now - start)
             let parts = steps.map { "\($0.0) \(Self.seconds($0.1))" }
@@ -1142,6 +1217,7 @@ struct UploadController: RouteCollection {
                    sha256,
                    byte_size   AS "byteSize",
                    filename,
+                   chunk_size  AS "chunkSize",
                    chunk_count AS "chunkCount",
                    (committed_at IS NOT NULL) AS committed,
                    (commit_claimed_at IS NOT NULL

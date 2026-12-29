@@ -124,6 +124,45 @@ struct BlobStore: Sendable {
                 written += result
             }
         }
+        Self.startWriting(descriptor, from: offset, count: bytes.count)
+    }
+
+    /// Asks the kernel to start putting freshly written bytes on the disk, and
+    /// doesn't wait for it.
+    ///
+    /// Left to itself Linux holds them in memory for up to half a minute, and
+    /// a commit now waits for the whole file to be on the disk (`sync`). Started
+    /// as each piece arrives, most of a long video is there by the time its
+    /// last one lands, and the wait at the end is short.
+    static func startWriting(_ descriptor: Int32, from offset: off_t, count: Int) {
+        #if canImport(Glibc)
+        _ = syncFileRange?(descriptor, Int64(offset), Int64(count), 2 /* SYNC_FILE_RANGE_WRITE */)
+        #endif
+    }
+
+    #if canImport(Glibc)
+    /// Linux's own call for this, looked up by name: glibc has it, but its
+    /// header offers it only to code compiled with GNU extensions, which
+    /// Swift's import of glibc isn't. Without it nothing is lost but the head
+    /// start.
+    private static let syncFileRange = dlsym(nil, "sync_file_range").map {
+        unsafeBitCast($0, to: (@convention(c) (Int32, Int64, Int64, UInt32) -> Int32).self)
+    }
+    #endif
+
+    /// Makes one upload's staged file the start of another's, and says whether
+    /// it could. A rename, so nothing is copied. See `InterruptedUploads`.
+    func adoptStaging(from old: UUID, for uploadID: UUID) -> Bool {
+        defer { discardStaging(uploadID: old) }
+        do {
+            try fm.createDirectory(
+                at: stagingDirectory(uploadID: uploadID), withIntermediateDirectories: true
+            )
+            try fm.moveItem(at: uploadDataPath(uploadID: old), to: uploadDataPath(uploadID: uploadID))
+            return true
+        } catch {
+            return false
+        }
     }
 
     func discardStaging(uploadID: UUID) {
@@ -140,19 +179,19 @@ struct BlobStore: Sendable {
     ///
     /// One read and a rename. The chunks are already in place in one file (see
     /// `writeChunk`), so this reads it once to check it and moves it into
-    /// `blobs/`, which is the same volume, so nothing is copied.
+    /// `blobs/`, which is the same volume, so nothing is copied. On the disk
+    /// before it returns: see `store`.
     @discardableResult
     func assemble(
         uploadID: UUID,
         expectedSHA256: String,
         fileExtension: String
-    ) throws -> URL {
+    ) throws -> Stored {
         let destination = blobPath(sha256: expectedSHA256, fileExtension: fileExtension)
 
         // Another upload of the same content won the race; nothing to do.
         if fm.fileExists(atPath: destination.path) {
-            discardStaging(uploadID: uploadID)
-            return destination
+            return try alreadyStored(at: destination, uploadID: uploadID)
         }
 
         // Every chunk noted as received and still no file: the staging folder
@@ -178,13 +217,79 @@ struct BlobStore: Sendable {
             throw BlobStoreError.hashMismatch(expected: expectedSHA256, actual: digest)
         }
 
-        try fm.createDirectory(
-            at: destination.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        return try store(staged, at: destination, uploadID: uploadID)
+    }
+
+    /// A file in the blob store, and how long the wait for the disk was.
+    struct Stored {
+        let url: URL
+        let waitedForDisk: Duration
+    }
+
+    /// Moves a checked file into `blobs/`, on the disk before it returns.
+    ///
+    /// "Stored" used to mean written, and written means in the NAS's memory:
+    /// Linux puts it on the disk when it gets round to it, up to half a minute
+    /// later, while the database's record of the photo waits for the disk at
+    /// once. A power cut in between left a photo the library listed and nobody
+    /// had, on the NAS or, once the phone had been told it was safe, anywhere
+    /// the family would think to look. So the file is waited for first, then
+    /// the folders that name it, and only then is anything recorded.
+    ///
+    /// Synced before the move and not after: a name in `blobs/` is taken as
+    /// proof of the whole file (`alreadyStored`), so it must never appear
+    /// ahead of the bytes.
+    private func store(_ staged: URL, at destination: URL, uploadID: UUID) throws -> Stored {
+        let started = ContinuousClock.now
+        do {
+            try Self.sync(staged)
+        } catch {
+            discardStaging(uploadID: uploadID)
+            throw error
+        }
+        var waited = ContinuousClock.now - started
+
+        let folder = destination.deletingLastPathComponent()
+        let isNewFolder = !fm.fileExists(atPath: folder.path)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try fm.moveItem(at: staged, to: destination)
+
+        let named = ContinuousClock.now
+        try Self.sync(folder)
+        if isNewFolder {
+            // The folder's own name, and its parent's, which may be new too.
+            let shard = folder.deletingLastPathComponent()
+            try Self.sync(shard)
+            try Self.sync(shard.deletingLastPathComponent())
+        }
+        waited += ContinuousClock.now - named
         discardStaging(uploadID: uploadID)
-        return destination
+        return Stored(url: destination, waitedForDisk: waited)
+    }
+
+    /// The same bytes are already here, so the copy that just arrived goes.
+    ///
+    /// The upload that brought them may have moved them a moment ago and still
+    /// be waiting for the folder to reach the disk, so this waits for it too.
+    private func alreadyStored(at destination: URL, uploadID: UUID) throws -> Stored {
+        discardStaging(uploadID: uploadID)
+        let started = ContinuousClock.now
+        try Self.sync(destination.deletingLastPathComponent())
+        return Stored(url: destination, waitedForDisk: ContinuousClock.now - started)
+    }
+
+    /// Waits until a file, or a folder's list of names, is on the disk.
+    private static func sync(_ url: URL) throws {
+        let descriptor = open(url.path, O_RDONLY)
+        guard descriptor >= 0 else { throw BlobStoreError.cannotSync(url.path, errno) }
+        defer { close(descriptor) }
+        while fsync(descriptor) != 0 {
+            if errno == EINTR { continue }
+            // A file system that can't do this for folders says so, and there
+            // is nothing more to ask of it. Btrfs and ext4 can.
+            if errno == EINVAL || errno == ENOTSUP { return }
+            throw BlobStoreError.cannotSync(url.path, errno)
+        }
     }
 
     /// Streams a file through SHA-256.
@@ -218,19 +323,14 @@ struct BlobStore: Sendable {
     /// background upload, which has no chunks to check. Moved into `blobs/`,
     /// the same volume, so nothing is copied. If the same bytes are already
     /// stored, the copy that just arrived is dropped and the stored one kept.
+    /// On the disk before it returns, as `assemble`'s is.
     @discardableResult
-    func keepStaged(uploadID: UUID, sha256: String, fileExtension: String) throws -> URL {
+    func keepStaged(uploadID: UUID, sha256: String, fileExtension: String) throws -> Stored {
         let destination = blobPath(sha256: sha256, fileExtension: fileExtension)
         if fm.fileExists(atPath: destination.path) {
-            discardStaging(uploadID: uploadID)
-            return destination
+            return try alreadyStored(at: destination, uploadID: uploadID)
         }
-        try fm.createDirectory(
-            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        try fm.moveItem(at: uploadDataPath(uploadID: uploadID), to: destination)
-        discardStaging(uploadID: uploadID)
-        return destination
+        return try store(uploadDataPath(uploadID: uploadID), at: destination, uploadID: uploadID)
     }
 
     static func fileExtension(for filename: String) -> String {
@@ -244,6 +344,7 @@ struct BlobStore: Sendable {
 enum BlobStoreError: Error, CustomStringConvertible {
     case cannotCreate(String)
     case cannotWrite(String, Int32)
+    case cannotSync(String, Int32)
     case nothingStaged
     case hashMismatch(expected: String, actual: String)
 
@@ -253,6 +354,8 @@ enum BlobStoreError: Error, CustomStringConvertible {
             return "Could not create \(path)."
         case .cannotWrite(let path, let code):
             return "Could not write \(path): \(String(cString: strerror(code)))."
+        case .cannotSync(let path, let code):
+            return "Could not get \(path) onto the disk: \(String(cString: strerror(code)))."
         case .nothingStaged:
             return "None of this upload's bytes are on the server any more."
         case .hashMismatch(let expected, let actual):
