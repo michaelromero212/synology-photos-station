@@ -32,9 +32,14 @@ public enum UploadChunkSize {
     /// Over HTTP/2 iOS starts about seven of a file's chunks at once and feeds
     /// a couple at a time. The proxy in front of the NAS gives up on one that
     /// has sent nothing for a minute, and on a few megabits a second the last
-    /// of seven 16 MB chunks waits longer than that. Smaller ones each get
-    /// their turn in time.
-    public static let metered = 8 * 1024 * 1024
+    /// of seven 16 MB chunks waits longer than that.
+    ///
+    /// And a chunk that's cut off starts over, so nothing lands at all unless
+    /// one can get across between two breaks. In a simulation of 3 Mbps with
+    /// the connection dropping every 45 seconds, 4 MB chunks delivered the
+    /// file, and 8 MB and 16 MB ones never delivered a single chunk. On a
+    /// steady connection the size made no difference to the time.
+    public static let metered = 4 * 1024 * 1024
     /// The smallest a server will agree to. Each chunk is a request, a file on
     /// the phone and a row on the NAS, so there's a floor to how many make
     /// sense.

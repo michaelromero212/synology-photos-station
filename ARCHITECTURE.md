@@ -988,10 +988,12 @@ and renames rather than copying. This is not optional at 3,000 videos. Chunking 
 than threshold-gated: a small photo is simply a one-chunk upload, so there is no
 second code path to get wrong.
 
-**8 MB on cellular or a hotspot**, for files over 16 MB. iOS opens about seven
+**4 MB on cellular or a hotspot**, for files over 16 MB. iOS opens about seven
 chunks at once and feeds them a few at a time, and DSM's proxy gives up on one
 that has waited a minute for its next byte. At 10 Mbps that refused the last of
-seven 16 MB chunks, and at 5 Mbps three of them. A probe may ask for a size
+seven 16 MB chunks, and at 5 Mbps three of them. A chunk that's cut off also
+starts over: simulated at 3 Mbps with the connection dropping every 45 seconds,
+4 MB chunks delivered the file and 8 MB ones never landed one. A probe may ask for a size
 (`chunkSize`, `UploadChunkSize`); the server answers with the one it agreed to,
 and a session keeps its size for life, since its bitmap counts in it. An older
 app never asks and gets 16 MB, and so does a newer one asking an older server.
