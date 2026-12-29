@@ -261,9 +261,10 @@ extension View {
     /// screen from the start, holding a remote that then did nothing, and Back
     /// would have left this week for the far end of the library.
     ///
-    /// Here the bar follows a scroll view of its own, with nothing in it: away
-    /// while the remote is on the page, and back over the photos on Back, when
-    /// `onBack` takes the grid to where it opened.
+    /// Here the bar follows a scroll view of its own, with nothing in it, which
+    /// never moves. So the bar stays up over the photos as they scroll, and
+    /// Back goes straight to it, when `onBack` takes the grid to where it
+    /// opened.
     func tabBarStaysInReach(onBack: @escaping () -> Void) -> some View {
         background { TabBarReach(onBack: onBack).accessibilityHidden(true) }
     }
@@ -285,8 +286,7 @@ private struct TabBarReach: UIViewControllerRepresentable {
     }
 
     final class Controller: UIViewController {
-        /// What the tab bar follows. At the top the bar shows; scrolled, it's
-        /// away. The system scrolls it back up itself on Back.
+        /// What the tab bar follows. Always at the top, where the bar shows.
         private let stand = UIScrollView()
         private var isOnPage = false
         var onBack: () -> Void = {}
@@ -306,7 +306,7 @@ private struct TabBarReach: UIViewControllerRepresentable {
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             stand.frame = view.bounds
-            stand.contentSize = CGSize(width: view.bounds.width, height: view.bounds.height * 3)
+            stand.contentSize = view.bounds.size
             claim()
         }
 
@@ -318,6 +318,7 @@ private struct TabBarReach: UIViewControllerRepresentable {
         /// On every controller between here and the tab bar, since which of
         /// them it asks is the system's business.
         func claim() {
+            whiten(tabBarController?.tabBar)
             var above = parent
             while let controller = above, !(controller is UITabBarController) {
                 if controller.contentScrollView(for: .top) !== stand {
@@ -325,6 +326,28 @@ private struct TabBarReach: UIViewControllerRepresentable {
                 }
                 above = controller.parent
             }
+        }
+
+        /// The tab you're in, told apart by its lozenge and not a color, as on
+        /// the phone's bar. The app's red was hard to read over photos. In the
+        /// bar's appearance, since its tint is set back to the app's as the
+        /// tabs change; with no background of its own, which keeps the
+        /// system's glass.
+        private func whiten(_ bar: UITabBar?) {
+            guard let bar, bar.standardAppearance.inlineLayoutAppearance.selected.iconColor != .label
+            else { return }
+            let look = UITabBarAppearance()
+            look.configureWithTransparentBackground()
+            look.selectionIndicatorTintColor = .label.withAlphaComponent(0.2)
+            for items in [look.inlineLayoutAppearance, look.stackedLayoutAppearance,
+                          look.compactInlineLayoutAppearance] {
+                items.selected.iconColor = .label
+                items.selected.titleTextAttributes = [.foregroundColor: UIColor.label]
+                items.focused.iconColor = .black
+                items.focused.titleTextAttributes = [.foregroundColor: UIColor.black]
+            }
+            bar.standardAppearance = look
+            bar.scrollEdgeAppearance = look
         }
 
         @objc private func focusMoved(_ note: Notification) {
@@ -336,17 +359,6 @@ private struct TabBarReach: UIViewControllerRepresentable {
             let onBar = (next as? UIView)?.isDescendant(of: bar) ?? false
             if onBar, isOnPage { onBack() }
             isOnPage = !onBar
-            move(barShown: onBar)
-        }
-
-        private func move(barShown: Bool) {
-            let target = CGPoint(x: 0, y: barShown ? 0 : view.bounds.height)
-            guard stand.contentOffset != target else { return }
-            // Stops the system's own scroll first. A click on the tab sends the
-            // remote back into the page while Back is still bringing the bar
-            // down, and the bar stayed there over the photos.
-            stand.setContentOffset(stand.contentOffset, animated: false)
-            UIView.animate(withDuration: 0.3) { [stand] in stand.contentOffset = target }
         }
     }
 }
