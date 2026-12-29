@@ -70,7 +70,8 @@ enum FileUpload {
     ///
     /// On iOS, `handOff` queues every chunk of the file with iOS at once rather
     /// than a couple at a time — see `handOffChunks` for why that is what makes
-    /// cellular as quick as Wi-Fi. `preparation`, when given, is released the
+    /// cellular as quick as Wi-Fi. Not when the app is itself running on in the
+    /// background: see `BackgroundTransfers.hasGrantedTime`. `preparation`, when given, is released the
     /// moment the file is in iOS's hands, so the caller's next file can start
     /// getting ready while this one is still on the wire. `sourceIsScratch`
     /// says `file` is a copy made for this upload and may be deleted as soon as
@@ -147,7 +148,16 @@ enum FileUpload {
         case .need, .partial:
             guard let uploadID = probe.uploadID else { throw UploadError.noUploadSession }
             #if os(iOS)
-            if handOff {
+            // Running on in the background, the app does better sending a file
+            // itself, unless iOS already has some of it from before.
+            var handsOver = handOff
+            if handsOver, !isAutomaticBackup,
+               await BackgroundTransfers.shared.shouldCarryItself() {
+                handsOver = await !BackgroundTransfers.shared.outstandingChunks(
+                    uploadID: uploadID, missing: Set(probe.missingChunks), backup: false
+                ).isEmpty
+            }
+            if handsOver {
                 try await handOffChunks(
                     probe: probe, uploadID: uploadID, file: file, client: client,
                     total: size, onlyUnmetered: onlyUnmetered,

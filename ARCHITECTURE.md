@@ -517,6 +517,22 @@ the file's run, and the next try exported and hashed the whole video again to
 send the one chunk. "Stops the rest" above is what happens when that doesn't
 help.
 
+**Photos added by hand.** The + on iPhone and iPad (`PendingUploads`) and files
+dropped on the Mac (`MacUploads`) share one rule, `AddRetry`. While the NAS can't
+be reached they wait, however long that is, and it costs a file nothing. A file
+is given up on after failing three times by itself, or when its transfer breaks
+five times with the NAS there and nothing more getting across, and then it's
+kept with a Try Again. The Mac holds off sleep while files are moving, and for
+15 minutes into an outage.
+
+On iOS 26 and later, adding a video or more than ten items asks for a
+`BGContinuedProcessingTask` (`AddingTime`), so the app keeps running after it's
+left and the Lock Screen shows how far it has got. Files it starts then go over
+its own connection, two chunks at a time, and not to iOS's queue: iOS treats
+whatever is queued from the background as discretionary, granted time or not.
+When the time ends, by iOS or by someone stopping it, chunks already with iOS
+still go and the rest waits for the app to be opened.
+
 Wake-ups use two kinds of request, and both run the same wake-up
 (`BackupRuntime.wake`). A `BGProcessingTask` gets minutes and can require external
 power, which is what a backlog needs; iOS decides when, typically overnight on

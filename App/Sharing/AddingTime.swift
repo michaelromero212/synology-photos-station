@@ -59,7 +59,9 @@ final class AddingTime {
         }
     }
 
-    private var granted: Granted?
+    private var granted: Granted? {
+        didSet { BackgroundTransfers.shared.hasGrantedTime = granted != nil }
+    }
     private var isRegistered = false
     /// Asked for and not yet answered.
     private var isAsking = false

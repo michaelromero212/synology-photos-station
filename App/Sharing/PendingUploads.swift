@@ -137,10 +137,10 @@ final class PendingUploads {
         for row in rows where row.state == .uploading { row.state = .pending }
         try? context.save()
 
-        items = rows.filter { $0.state != .failed }.map {
+        enqueue(rows.filter { $0.state != .failed }.map {
             Item(localIdentifier: $0.localIdentifier, capturedAt: $0.capturedAt,
                  spaceID: $0.spaceID, state: .pending)
-        }
+        })
         failures = rows.filter { $0.state == .failed }.map {
             Failure(localIdentifier: $0.localIdentifier, capturedAt: $0.capturedAt,
                     spaceID: $0.spaceID, reason: $0.lastError ?? "")
@@ -164,6 +164,7 @@ final class PendingUploads {
         gaveUp.removeAll()
         queuedInRun = 0
         finishedInRun = 0
+        isWaitingForServer = false
         server.stop()
         time.finish(success: false)
         let waiting = watchers
@@ -410,7 +411,7 @@ final class PendingUploads {
 
     private var progressSubtitle: String {
         if isWaitingForServer { return "Waiting for your NAS" }
-        return finishedInRun == 0 ? "Uploading" : "\(finishedInRun) of \(queuedInRun) added"
+        return finishedInRun == 0 ? "Uploading" : "\(finishedInRun) of \(queuedInRun) done"
     }
 
     private func showProgress() {

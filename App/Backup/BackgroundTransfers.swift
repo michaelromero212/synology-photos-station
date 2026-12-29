@@ -100,6 +100,26 @@ final class BackgroundTransfers: NSObject {
     /// the same second one. See `resend`.
     private var successors: [Key: ChunkTransfer] = [:]
     private var bodies: [Key: Data] = [:]
+    private var _hasGrantedTime = false
+
+    /// Whether iOS is letting the app run on behind another one, for as long
+    /// as what was just added takes. See `AddingTime`.
+    ///
+    /// It changes who should carry a chunk. Anything handed to iOS from the
+    /// background is discretionary, granted time or not, and on cellular it
+    /// can sit there until there's Wi-Fi. The app itself is running, though,
+    /// so it sends what comes up then on its own connection, at full speed.
+    var hasGrantedTime: Bool {
+        get { lock.withLock { _hasGrantedTime } }
+        set { lock.withLock { _hasGrantedTime = newValue } }
+    }
+
+    /// Whether a file started now is better sent by the app itself than handed
+    /// to iOS whole.
+    func shouldCarryItself() async -> Bool {
+        guard hasGrantedTime else { return false }
+        return await MainActor.run { UIApplication.shared.applicationState == .background }
+    }
 
     private var _bytesSent: Int64 = 0
 
@@ -309,10 +329,15 @@ final class BackgroundTransfers: NSObject {
     /// it failed. The first to ask sends it; the other is given the same
     /// transfer. Nil when the caller has been told to stop meanwhile: once a
     /// pause has cancelled this upload's chunks, none may appear after it.
+    ///
+    /// Sent by the app itself when it's running on in the background, since
+    /// iOS would put it behind everything else. Never for backup: a chunk of
+    /// that has to be where Pause can find it (`cancelBackupChunks`).
     func resend(_ failed: ChunkTransfer, fromFile fileURL: URL) async -> ChunkTransfer? {
-        let deferred = await MainActor.run {
+        let inBackground = await MainActor.run {
             UIApplication.shared.applicationState == .background
         }
+        let own = inBackground && hasGrantedTime ? foregroundSession : nil
         return lock.withLock { () -> ChunkTransfer? in
             guard !Task.isCancelled else { return nil }
             var latest = failed
@@ -324,12 +349,14 @@ final class BackgroundTransfers: NSObject {
             guard let request = latest.task.originalRequest,
                   let tag = ChunkTag(latest.task.taskDescription)
             else { return nil }
-            let task = latest.session.uploadTask(with: request, fromFile: fileURL)
+            let carrier = tag.backup ? latest.session : own ?? latest.session
+            let task = carrier.uploadTask(with: request, fromFile: fileURL)
             // Whoever owned the last one owns this one: see `outstandingChunks`.
             task.taskDescription = ChunkTag(
-                uploadID: tag.uploadID, index: tag.index, deferred: deferred, backup: tag.backup
+                uploadID: tag.uploadID, index: tag.index,
+                deferred: inBackground && carrier !== own, backup: tag.backup
             ).description
-            let next = ChunkTransfer(task: task, session: latest.session)
+            let next = ChunkTransfer(task: task, session: carrier)
             noteSuccessor(next, of: Key(latest.session, latest.task))
             task.resume()
             return next
@@ -496,8 +523,9 @@ final class BackgroundTransfers: NSObject {
     /// moment of `.inactive` — Control Center pulled down, a banner tapped, the
     /// app switcher — used to send that chunk out of process in the middle of a
     /// burst, for no gain: the app is still running and will be again in a
-    /// second.
+    /// second. The same goes for the time iOS grants (`hasGrantedTime`).
     private func transport() async -> URLSession {
+        guard !hasGrantedTime else { return foregroundSession }
         let background = await MainActor.run {
             UIApplication.shared.applicationState == .background
         }
