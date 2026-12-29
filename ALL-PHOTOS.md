@@ -1,7 +1,7 @@
 # All Photos: every library in one grid
 
-Status: built 2026-12-17 (NAS, iPhone/iPad, Mac; TV unchanged), checked in
-the iPhone simulator against the dev library. Not committed or shipped yet.
+Status: built and shipped 2026-12-17 for the NAS, iPhone/iPad and Mac, and
+2026-12-29 for the Apple TV.
 
 ## 1. What he decided (2026-12-17)
 
@@ -14,7 +14,7 @@ the iPhone simulator against the dev library. Not committed or shipped yet.
   (`line.3.horizontal.decrease`) beside Add on the iPhone/iPad grid's top
   bar, and first among the Mac toolbar's buttons, holding Zoom In / Zoom Out
   (a step that has run out is dimmed). The iPhone had no zoom control at all
-  from 8216b7d (2026-09-09) until this. The TV keeps its `ZoomBar` pill. The
+  from 8216b7d (2026-09-09) until this. The TV keeps its `ZoomBar`. The
   three zoom levels are kept; only their names leave the screen.
 - **All means every library you're in:** your own, Family Shared (every
   shared library), and every shared album, now and in the future. "This app is
@@ -117,7 +117,13 @@ New routes, behind the device token, with the caller's libraries from
   change. It stays a floating overlay: the
   grid's insets never change with it (see `ScrollProgress`). Reduce Motion
   cross-fades instead of morphing.
-- **TV:** unchanged.
+- **TV** (2026-12-29, "an easy way to add a way to switch between personal and
+  all media much like we can on other devices"): Personal | All is in the row
+  under the newest photos, beside the zoom (`TVGridEnd`), one press down from
+  where the grid opens. It changes on a click, not as the remote passes over
+  it. The bell and Recent Activity left the TV the same day, at his word. With
+  no photos of your own the switch is on the "No photos yet" page, since there
+  is no row to put it in.
 
 ## 5. Tests
 

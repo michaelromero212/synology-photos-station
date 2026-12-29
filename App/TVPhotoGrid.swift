@@ -38,6 +38,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
     let library: UUID
     let buckets: [TimelineBucket]
     let items: [String: [TimelineItem]]
+    let badges: FamilyBadges
     let rowHeight: CGFloat
     let headerHeight: CGFloat
     let areaHeaderHeight: CGFloat
@@ -85,7 +86,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
         private let cache = MacGridLayoutCache()
         private var layout = MacGridLayout()
         private let placed = TVGridLayout()
-        private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: placed)
+        private lazy var collection = TVGridCollection(frame: .zero, collectionViewLayout: placed)
         private let end: UIHostingController<AnyView>
         private let timeline: TVTimelineHost
         /// What stays where it is on screen when the heights around it change.
@@ -156,6 +157,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator
         ) {
             super.didUpdateFocus(in: context, with: coordinator)
+            collection.keepsOn = context.nextFocusedItem.flatMap { isInside($0, end.view) ? end.view : nil }
             way.isEnabled = !(context.nextFocusedItem.map { isInside($0, view) } ?? false)
         }
 
@@ -243,6 +245,9 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
                 redrawVisible(from: old)
             } else {
                 collection.reloadData()
+                // Other days, or Personal | All: the same places on screen can
+                // be days that haven't been asked for.
+                wantedAround = nil
             }
             collection.contentInset = UIEdgeInsets(
                 top: grid.topClearance - origin, left: 0, bottom: Self.bottomClearance, right: 0
@@ -394,7 +399,8 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             guard let cell = cell as? TVPhotoGridCell else { return }
             let entry = layout.days[path.section].entries[path.item]
             let height = row(of: path, in: layout)?.height ?? grid.rowHeight
-            let drawn = TVPhotoGridCell.Drawn(entry: entry, height: height)
+            let badge = if case .item(let item) = entry { grid.badges.marks(item) } else { false }
+            let drawn = TVPhotoGridCell.Drawn(entry: entry, height: height, familyBadge: badge)
             guard cell.drawn != drawn else { return }
             cell.drawn = drawn
             let size = CGSize(
@@ -404,7 +410,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             cell.content = { state in
                 AnyView(
                     TVPhotoTile(
-                        entry: entry, size: size, loader: loader,
+                        entry: entry, size: size, loader: loader, familyBadge: badge,
                         isFocused: state.isFocused, isPressed: state.isHighlighted
                     )
                     .id(entry.id)
@@ -468,13 +474,24 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
 
         /// Up and Down go to the next row, always. Left to itself the remote
         /// goes to whatever is straight above or below, and from the right of
-        /// a full row that skipped a short one, and the day it was on.
+        /// a full row that skipped a short one, and the day it was on. From the
+        /// page's buttons, over a day or two of only a few photos, it went to
+        /// the tab bar.
         func collectionView(
             _ collectionView: UICollectionView, shouldUpdateFocusIn context: UICollectionViewFocusUpdateContext
         ) -> Bool {
             let step = context.focusHeading.contains(.up) ? -1 : context.focusHeading.contains(.down) ? 1 : 0
-            guard step != 0, let from = context.previouslyFocusedIndexPath,
-                  let current = rowIndex(of: from, in: layout) else { return true }
+            guard step != 0 else { return true }
+            let current: Int, middle: CGFloat
+            if let from = context.previouslyFocusedIndexPath {
+                guard let row = rowIndex(of: from, in: layout),
+                      let frame = placed.layoutAttributesForItem(at: from)?.frame else { return true }
+                (current, middle) = (row, frame.midX)
+            } else if step < 0, let from = context.previouslyFocusedItem, isInside(from, end.view) {
+                (current, middle) = (layout.rows.count, end.view.frame.maxX)
+            } else {
+                return true
+            }
             var next = current + step
             while layout.rows.indices.contains(next) {
                 if case .tiles = layout.rows[next].kind { break }
@@ -486,7 +503,6 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             if let to = context.nextFocusedIndexPath, to.section == section, range.contains(to.item) {
                 return true
             }
-            guard let middle = placed.layoutAttributesForItem(at: from)?.frame.midX else { return true }
             let nearest = range.min { one, other in
                 distance(from: middle, to: IndexPath(item: one, section: section))
                     < distance(from: middle, to: IndexPath(item: other, section: section))
@@ -534,6 +550,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
 
         /// The one that had it last, or the newest.
         private func askForPhoto() {
+            collection.keepsOn = nil
             asked = nil
             asked = indexPathForPreferredFocusedView(in: collection).map(place(at:))
             if timeline.isOpen {
@@ -607,6 +624,18 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
     }
 }
 
+/// The grid's photos, and the page's buttons under them.
+private final class TVGridCollection: UICollectionView {
+    /// The buttons, while the remote is on them. Given new photos the grid asks
+    /// again where the remote goes, and the answer was a photo: a click on All
+    /// took the remote off the switch it was on.
+    weak var keepsOn: UIView?
+
+    override var preferredFocusEnvironments: [UIFocusEnvironment] {
+        keepsOn.map { [$0] } ?? super.preferredFocusEnvironments
+    }
+}
+
 /// A photo, or a line of words, in the television's grid.
 ///
 /// With a hosting controller of its own, not `UIHostingConfiguration`. That
@@ -616,6 +645,7 @@ private final class TVPhotoGridCell: UICollectionViewCell {
     struct Drawn: Equatable {
         let entry: GridEntry
         let height: CGFloat
+        let familyBadge: Bool
     }
 
     var drawn: Drawn?
@@ -646,13 +676,14 @@ private struct TVPhotoTile: View {
     let entry: GridEntry
     let size: CGSize
     let loader: ThumbnailLoader?
+    let familyBadge: Bool
     let isFocused: Bool
     let isPressed: Bool
 
     var body: some View {
         Group {
             switch entry {
-            case .item(let item): PhotoCell(item: item, loader: loader, size: size)
+            case .item(let item): PhotoCell(item: item, loader: loader, size: size, familyBadge: familyBadge)
             case .placeholder: Rectangle().fill(.quaternary)
             }
         }

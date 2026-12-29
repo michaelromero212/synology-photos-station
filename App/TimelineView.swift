@@ -164,14 +164,10 @@ struct TimelineView: View {
     }
 
     /// What this grid shows: your library, or every library you're in. See
-    /// `LibraryScope.effective`. A television shows your library, as before.
+    /// `LibraryScope.effective`.
     private var scope: LibraryScope {
-        #if os(tvOS)
-        return .personal
-        #else
         guard isLibraryHome else { return .personal }
         return LibraryScope.effective(chosenScope, session: session)
-        #endif
     }
 
     /// Whether Personal | All is offered: your library's grid, on a NAS that
@@ -206,11 +202,9 @@ struct TimelineView: View {
         item.spaceID == space.id ? space : session.library(of: item, known: space)
     }
     @State private var store: TimelineStore?
-    #if !os(tvOS)
     /// Personal or All, as this device was last left. Read through `scope`,
     /// which knows when All can't be had. See `LibraryScope`.
     @AppStorage(LibraryScope.storageKey) private var chosenScope: LibraryScope = .personal
-    #endif
     /// What the date editor is about to act on. Held here rather than read off
     /// the selection because macOS has no multi-select — there it's whichever
     /// one photo was right-clicked — and one sheet serving both is better than
@@ -219,15 +213,18 @@ struct TimelineView: View {
     @State private var showDateEditor = false
     /// Follows the zoom — see TimelineZoom.columns.
     private var columns: Int { (store?.zoom ?? .day).columns }
-    @State private var activity: ActivityStore?
     #if os(tvOS)
     /// Where the remote is. See `TVTimelineBrowser`.
     @State private var tvPosition = TVTimelinePosition()
     @State private var tvController = TVGridController()
     /// The photo that's open, and its day's.
     @State private var tvOpened: TVOpened?
-    #endif
+    /// Personal | All, when there are no photos to put it under.
+    @FocusState private var tvScopeFocus: TVGridEnd.Spot?
+    #else
+    @State private var activity: ActivityStore?
     @State private var showActivity = false
+    #endif
     #if os(macOS)
     /// Files on their way up from this Mac. No automatic backup and no Focused
     /// Backup here — a Mac is not suspended out from under a transfer, and it
@@ -626,7 +623,8 @@ struct TimelineView: View {
             isPresented: $showLibrarySettings,
             leave: leave, reload: { await store?.refresh() }
         ))
-        #endif
+        // Not on a television, which has no bell: news of what others added is
+        // for the devices you carry.
         .sheet(isPresented: $showActivity) {
             if let activity {
                 ActivityInboxView(session: session, store: activity) { item in
@@ -643,6 +641,7 @@ struct TimelineView: View {
             activity = store
             await store.refresh()
         }
+        #endif
         #if os(iOS)
         // A finished backup should show up without the user having to think
         // about it; the cloud badges survive until they pull to refresh.
@@ -841,9 +840,11 @@ struct TimelineView: View {
     /// The zoom comes along too. It's how close you're standing, not which
     /// photos are in front of you.
     private func switchTimeline(from outgoing: TimelineStore, to incoming: TimelineStore) async {
+        #if !os(tvOS)
         // Read before anything moves, as `apply` reads it.
         let anchor = outgoing.buckets.bucket(atFraction: scrollProgress.fraction)?.key
         let atNewest = scrollProgress.fraction >= 0.995
+        #endif
         if incoming.zoom != outgoing.zoom {
             await incoming.setZoom(outgoing.zoom)
             guard !Task.isCancelled else { return }
@@ -859,10 +860,16 @@ struct TimelineView: View {
         // in place. The refresh below ends the catch-up.
         incoming.beginCatchUp()
         store = incoming
+        #if os(tvOS)
+        // The switch is under the newest day, so that's where the remote is,
+        // and the grid keeps its end where it is by itself.
+        tvPosition.reset()
+        #else
         if !atNewest, let anchor, !incoming.buckets.contains(where: { $0.key == anchor }),
            let next = Self.day(after: anchor, in: incoming.buckets) {
             pendingJump = next
         }
+        #endif
         await incoming.refresh()
     }
 
@@ -907,18 +914,18 @@ struct TimelineView: View {
             ProgressView("Loading library…")
 
         case .failed(let reason):
-            ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(reason))
+            noPhotos("Couldn't load", systemImage: "exclamationmark.triangle", description: reason)
 
         // Queued-but-not-yet-uploaded photos still count as content: on a fresh
         // library the whole camera roll is pending, and "No photos yet" while
         // the backup is visibly running is just wrong.
         case .loaded where store.buckets.isEmpty && !hasQueuedItems:
-            ContentUnavailableView(
+            noPhotos(
                 "No photos yet",
                 systemImage: "square.on.square",
-                description: Text(space.kind == .shared
+                description: space.kind == .shared
                     ? "Photos added to \(space.name) will appear here."
-                    : "Photos backed up to \(space.name) will appear here.")
+                    : "Photos backed up to \(space.name) will appear here."
             )
 
         case .loaded:
@@ -938,6 +945,25 @@ struct TimelineView: View {
             // (`zoomMenu`), where Photos keeps them.
             #else
             tvGrid(store)
+            #endif
+        }
+    }
+
+    /// What's shown in place of the photos when there are none.
+    ///
+    /// With the switch, on a television, where it's otherwise in the grid that
+    /// isn't there: someone with no photos of their own still has the family's
+    /// to see in All.
+    private func noPhotos(_ title: String, systemImage: String, description: String) -> some View {
+        ContentUnavailableView {
+            Label(title, systemImage: systemImage)
+        } description: {
+            Text(description)
+        } actions: {
+            #if os(tvOS)
+            if offersScopeSwitch {
+                TVScopeSwitch(scope: scope, focused: $tvScopeFocus) { chosenScope = $0 }
+            }
             #endif
         }
     }
@@ -2336,40 +2362,6 @@ struct TimelineView: View {
             Task { await store.loadBucket(days[near]) }
         }
     }
-
-    /// How many photos, and the grid's two buttons, under the newest day,
-    /// where the grid opens: one press down from the last photo.
-    ///
-    /// They were a pill floating over the bottom of the photos and a bell in
-    /// the corner, and the remote had to cross the whole grid to reach the one.
-    /// A shared library or album says its name here too, since the top of the
-    /// page is its oldest day.
-    private func tvEndRow(_ store: TimelineStore) -> some View {
-        HStack(alignment: .center, spacing: 24) {
-            // The row has its own margin already.
-            TVScreenTitle().padding(.leading, -14)
-            Text("\(store.total.formatted(.number)) \(store.total == 1 ? "Item" : "Items")")
-                .font(.headline)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-            Spacer()
-            ZoomBar(zoom: store.zoom) { apply($0) }
-            if space.kind == .personal, albumID == nil {
-                let unread = activity?.unreadCount ?? 0
-                Button {
-                    showActivity = true
-                } label: {
-                    Image(systemName: unread > 0 ? "bell.badge.fill" : "bell")
-                }
-                .accessibilityLabel(
-                    unread > 0 ? "Recent activity, \(unread) new" : "Recent activity"
-                )
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 20)
-        .focusSection()
-    }
     #endif
 
     #if os(iOS)
@@ -2791,7 +2783,9 @@ struct TimelineView: View {
     /// `TVPhotoGrid` and `TVTimelineBrowser`.
     private func tvGrid(_ store: TimelineStore) -> some View {
         TVPhotoGrid(
-            library: space.id, buckets: store.buckets, items: store.items,
+            // All Photos is a grid of its own. See `TimelineSource.gridID`.
+            library: store.source.gridID, buckets: store.buckets, items: store.items,
+            badges: familyBadges,
             rowHeight: PhotoGridMetrics.targetRowHeight(for: store.zoom),
             headerHeight: headerHeight, areaHeaderHeight: areaHeaderHeight,
             topClearance: isPushed ? 60 : 150, takesRemote: isPushed,
@@ -2803,7 +2797,10 @@ struct TimelineView: View {
             )),
             isTimelineOpen: tvPosition.isOpen, controller: tvController,
             header: { AnyView(header($0)) }, areaHeader: { AnyView(areaHeader($0)) },
-            end: AnyView(tvEndRow(store)),
+            end: AnyView(TVGridEnd(
+                count: store.total, scope: offersScopeSwitch ? scope : nil, zoom: store.zoom,
+                onScope: { chosenScope = $0 }, onZoom: { apply($0) }
+            )),
             load: { day in
                 await store.loadBucket(day)
                 await prefetchThumbnails(for: day, in: store)
@@ -2822,8 +2819,12 @@ struct TimelineView: View {
         }
         .navigationDestination(item: $tvOpened) { opened in
             AssetDetailView(
-                item: opened.item, space: space, session: session, dayItems: opened.dayItems
+                item: opened.item, space: library(of: opened.item), session: session,
+                dayItems: opened.dayItems
             )
+            // Each photo in its own library, which in All Photos isn't always
+            // this grid's.
+            .spaces(library(of:))
             // Left and right on the remote go through the whole grid, fetching
             // the days ahead as they get near.
             .paging(tvPagedItems) { item in loadDays(around: item) }

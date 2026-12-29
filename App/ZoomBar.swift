@@ -1,7 +1,8 @@
 import FrameStationAPI
 import SwiftUI
 
-/// Bigger photos, or more of them — floating above the tab bar.
+#if os(tvOS)
+/// Bigger photos, or more of them — under the newest day on a television.
 ///
 /// This used to name its three stops Year / Month / Day. The stops themselves
 /// haven't moved: the control still changes how the server groups the timeline
@@ -22,6 +23,7 @@ import SwiftUI
 /// menu is somewhere the remote has to travel to and the bar is not.
 struct ZoomBar: View {
     let zoom: TimelineZoom
+    let focused: FocusState<TVGridEnd.Spot?>.Binding
     let onChange: (TimelineZoom) -> Void
 
     var body: some View {
@@ -30,8 +32,8 @@ struct ZoomBar: View {
                 // Minus left, plus right: the direction every stepper, map and
                 // zoom control already agrees on, so the pair reads correctly
                 // before either word is actually read.
-                step(to: zoom.zoomedOut, symbol: "minus.magnifyingglass", label: "Zoom Out")
-                step(to: zoom.zoomedIn, symbol: "plus.magnifyingglass", label: "Zoom In")
+                step(to: zoom.zoomedOut, symbol: "minus.magnifyingglass", label: "Zoom Out", spot: .zoomOut)
+                step(to: zoom.zoomedIn, symbol: "plus.magnifyingglass", label: "Zoom In", spot: .zoomIn)
             }
             .padding(4)
             .glassCapsule(interactive: false, fallback: .regularMaterial)
@@ -62,7 +64,7 @@ struct ZoomBar: View {
     /// is one people have to poke at to re-learn.
     @ViewBuilder
     private func step(
-        to destination: TimelineZoom?, symbol: String, label: String
+        to destination: TimelineZoom?, symbol: String, label: String, spot: TVGridEnd.Spot
     ) -> some View {
         if let destination {
             Button {
@@ -74,16 +76,15 @@ struct ZoomBar: View {
                     .frame(height: 30)
                     .contentShape(Capsule())
             }
-            // tvOS keeps its own button style: `.plain` strips the focus ring,
+            // The system's own button style: `.plain` strips the focus ring,
             // and on a television the focus ring is the only thing telling you
             // which control the remote is pointing at.
-            #if !os(tvOS)
-            .buttonStyle(.plain)
-            #endif
+            .focused(focused, equals: spot)
             .transition(.opacity.combined(with: .scale(scale: 0.85)))
         }
     }
 }
+#endif
 
 /// Zoom In / Zoom Out in a menu at the top of the grid, behind one button,
 /// the way Photos keeps them in View Options beside Select.

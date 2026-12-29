@@ -222,22 +222,34 @@ struct PhotoCell: View {
                 HStack(spacing: 0) {
                     if item.isFavorite {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: Self.bottomMark.heart))
                     }
                     Spacer(minLength: 0)
                     if familyBadge {
                         Image(systemName: "person.2.fill")
-                            .font(.system(size: 10))
+                            .font(.system(size: Self.bottomMark.people))
                             .accessibilityLabel("From a shared library")
                     }
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .padding(.bottom, 5)
+                .padding(.horizontal, Self.bottomMark.side)
+                .padding(.bottom, Self.bottomMark.below)
             }
-            .frame(height: 28)
+            .frame(height: Self.bottomMark.band)
         }
     }
+
+    /// The bottom marks' sizes. A television is read from across the room, and
+    /// its focus ring covers the outer 10 points of the tile the remote is on.
+    #if os(tvOS)
+    private static let bottomMark = (
+        heart: CGFloat(24), people: CGFloat(22), side: CGFloat(18), below: CGFloat(16), band: CGFloat(64)
+    )
+    #else
+    private static let bottomMark = (
+        heart: CGFloat(11), people: CGFloat(10), side: CGFloat(6), below: CGFloat(5), band: CGFloat(28)
+    )
+    #endif
 
     private func load() async {
         // The blur first, and off this thread — see `init`. Before the fetch
