@@ -129,7 +129,7 @@ private struct TVScreenTitleKey: EnvironmentKey {
 
 extension EnvironmentValues {
     /// Set by `screenTitle`, for the page to draw where it scrolls.
-    fileprivate var tvScreenTitle: String {
+    var tvScreenTitle: String {
         get { self[TVScreenTitleKey.self] }
         set { self[TVScreenTitleKey.self] = newValue }
     }
@@ -194,15 +194,7 @@ private struct TVFocusStyle: ButtonStyle {
                     .shadow(color: .black.opacity(isFocused ? 0.5 : 0), radius: 18, y: 10)
                     .scaleEffect(isFocused ? 1.05 : 1)
             case .photo:
-                configuration.label
-                    .overlay {
-                        if isFocused {
-                            // The dark line inside keeps the white one visible
-                            // on a white photo.
-                            Rectangle().strokeBorder(.white, lineWidth: 8)
-                            Rectangle().inset(by: 8).strokeBorder(.black.opacity(0.55), lineWidth: 2)
-                        }
-                    }
+                configuration.label.focusRing(isFocused)
             case .pill:
                 configuration.label
                     .background {
@@ -253,6 +245,17 @@ private struct TVFocusStyle: ButtonStyle {
 import UIKit
 
 extension View {
+    /// The ring around the photo the remote is on. The dark line inside keeps
+    /// the white one visible on a white photo.
+    func focusRing(_ isFocused: Bool) -> some View {
+        overlay {
+            if isFocused {
+                Rectangle().strokeBorder(.white, lineWidth: 8)
+                Rectangle().inset(by: 8).strokeBorder(.black.opacity(0.55), lineWidth: 2)
+            }
+        }
+    }
+
     /// Keeps the tab bar within reach of a grid that opens at its far end.
     ///
     /// A television ties its tab bar to the page's scroll view: the bar sits
@@ -267,11 +270,6 @@ extension View {
     /// opened.
     func tabBarStaysInReach(onBack: @escaping () -> Void) -> some View {
         background { TabBarReach(onBack: onBack).accessibilityHidden(true) }
-    }
-
-    /// Turned over, top to bottom. See `TimelineView.tvGrid`.
-    func upsideDown() -> some View {
-        scaleEffect(x: 1, y: -1)
     }
 }
 

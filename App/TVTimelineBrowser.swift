@@ -1,0 +1,451 @@
+#if os(tvOS)
+import FrameStationAPI
+import SwiftUI
+import UIKit
+
+/// A photo in the television's grid: its section, its row and itself.
+struct TVPlace: Equatable {
+    let day: String
+    let row: String
+    let photo: String
+}
+
+/// Where the remote is among the photos, and whether the timeline is open.
+///
+/// An object of its own so that only the timeline redraws as the remote moves:
+/// in the grid's own state, every press would have laid out the whole library
+/// again.
+@Observable
+@MainActor
+final class TVTimelinePosition {
+    /// The photo that has the remote, or had it last. Nil is the newest.
+    private(set) var place: TVPlace?
+    /// The list of years is up, and has the remote.
+    var isOpen = false
+
+    /// When the remote last reached each of the rows just passed.
+    @ObservationIgnored private var passed: [(row: String, at: ContinuousClock.Instant)] = []
+
+    /// The remote reached a photo. Going through rows in a hurry, which is Up
+    /// or Down held or a few quick swipes, opens the timeline, as in Apple's
+    /// Photos on a television. Told by how fast the rows go by rather than by
+    /// the press, so that it's the same for every way of doing it.
+    func reached(_ new: TVPlace) {
+        place = new
+        guard !isOpen, passed.last?.row != new.row else { return }
+        let now = ContinuousClock.now
+        passed.removeAll { $0.at.duration(to: now) > .milliseconds(1500) }
+        passed.append((new.row, now))
+        // Pressing over and over by hand is about four a second.
+        guard passed.count >= 8 else { return }
+        passed = []
+        isOpen = true
+    }
+
+    func reset() {
+        place = nil
+        passed = []
+        isOpen = false
+    }
+}
+
+/// The library's years and months, down the right side of a television.
+///
+/// Closed, it says where you are, in type that reads from a couch: every year,
+/// with the one on screen large and its month under it. Open, it's a list of
+/// years and the months of the one chosen, each a full-size line the remote
+/// goes through as it does any list, and the photos follow. A click or Left
+/// stays there; Back returns to the photo it was opened from.
+///
+/// It replaced a thin rail moved a month at a time, which was hard to get to
+/// and hard to read.
+struct TVTimelineBrowser: View {
+    let buckets: [TimelineBucket]
+    let position: TVTimelinePosition
+    /// Take the photos to this section.
+    let onGo: (String) -> Void
+    /// Give the remote to this section's first photo.
+    let onLeave: (String) -> Void
+    /// Give it back to the photo it came from.
+    let onReturn: () -> Void
+
+    /// Both to the edge of the screen.
+    static let closedWidth: CGFloat = 290
+    static let openWidth: CGFloat = 780
+
+    var body: some View {
+        TVTimelineList(
+            years: TVTimelineYear.all(in: buckets), position: position,
+            onGo: onGo, onLeave: onLeave, onReturn: onReturn
+        )
+    }
+}
+
+/// A year, and its months with photos in them. Oldest first, as the grid is.
+struct TVTimelineYear: Identifiable, Equatable {
+    struct Month: Identifiable, Equatable {
+        /// "2026-10", or "2026" where the grid is zoomed out to years.
+        let id: String
+        let name: String
+        /// Its oldest section, which is the first you come to.
+        let firstDay: String
+    }
+
+    let id: String
+    var months: [Month]
+
+    static func all(in buckets: [TimelineBucket]) -> [TVTimelineYear] {
+        var years: [TVTimelineYear] = []
+        for bucket in buckets {
+            let month = String(bucket.key.prefix(7)), year = String(bucket.key.prefix(4))
+            if years.last?.id != year { years.append(TVTimelineYear(id: year, months: [])) }
+            guard years[years.count - 1].months.last?.id != month else { continue }
+            years[years.count - 1].months.append(
+                Month(id: month, name: name(of: month), firstDay: bucket.key)
+            )
+        }
+        return years
+    }
+
+    private static let names = Calendar.autoupdatingCurrent.standaloneMonthSymbols
+
+    private static func name(of month: String) -> String {
+        guard month.count == 7, let number = Int(month.suffix(2)), names.indices.contains(number - 1)
+        else { return "" }
+        return names[number - 1]
+    }
+}
+
+private struct TVTimelineList: View {
+    let years: [TVTimelineYear]
+    let position: TVTimelinePosition
+    let onGo: (String) -> Void
+    let onLeave: (String) -> Void
+    let onReturn: () -> Void
+
+    private enum Line: Hashable {
+        case year(String)
+        case month(String)
+    }
+
+    @FocusState private var line: Line?
+    /// The month the photos are at. Nil until something else is chosen, when
+    /// they're where the remote left them.
+    @State private var chosen: String?
+    /// The jump waiting for the remote to slow down. See `go`.
+    @State private var pending: Task<Void, Never>?
+    @State private var lastJump = ContinuousClock.now
+
+    private var month: String {
+        chosen ?? position.place.map { String($0.day.prefix(7)) } ?? years.last?.months.last?.id ?? ""
+    }
+    private var year: String { String(month.prefix(4)) }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            if position.isOpen {
+                open.transition(.opacity)
+            } else {
+                closed.transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .animation(.easeOut(duration: 0.2), value: position.isOpen)
+        .onChange(of: position.isOpen) { _, isOpen in
+            pending?.cancel()
+            chosen = nil
+            if isOpen {
+                take(.year(year))
+            } else {
+                line = nil
+            }
+        }
+        .onDisappear { pending?.cancel() }
+    }
+
+    // MARK: Closed
+
+    private var closed: some View {
+        // Right from the end of a row comes here, and it opens.
+        Button { position.isOpen = true } label: {
+            VStack(alignment: .trailing, spacing: 0) {
+                ForEach(shownYears) { item in
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(item.id)
+                            .font(.system(size: item.id == year ? 46 : 25, weight: item.id == year ? .bold : .medium))
+                            .foregroundStyle(item.id == year ? .primary : .secondary)
+                            .monospacedDigit()
+                        if item.id == year, let name = item.months.first(where: { $0.id == month })?.name,
+                           !name.isEmpty {
+                            Text(name)
+                                .font(.system(size: 27, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: 74)
+                    .layoutPriority(item.id == year ? 1 : 0)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .padding(.trailing, 140)
+            .padding(.top, 150)
+            .padding(.bottom, 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Quiet(onFocus: { position.isOpen = true }))
+        .accessibilityLabel("Timeline")
+        .accessibilityValue(year)
+    }
+
+    /// Every year while there's room, and past that every second or third, and
+    /// always the one you're in.
+    private var shownYears: [TVTimelineYear] {
+        let step = (years.count + 19) / 20
+        guard step > 1 else { return years }
+        return years.enumerated().filter { ($0.offset % step == 0) || $0.element.id == year }.map(\.element)
+    }
+
+    // MARK: Open
+
+    private var open: some View {
+        HStack(alignment: .center, spacing: 30) {
+            column(years.map { ($0.id, $0.id) }, at: year, size: 50, line: { .year($0) })
+                .frame(width: 230)
+            column(
+                (years.first { $0.id == year }?.months ?? []).filter { !$0.name.isEmpty }.map { ($0.id, $0.name) },
+                at: month, size: 36, line: { .month($0) }
+            )
+            .frame(width: 290)
+        }
+        .padding(.trailing, 130)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .background {
+            // Black under white type, whatever the photos are, and gone by the
+            // left edge so that they aren't cut off by a box.
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0), .init(color: .black.opacity(0.8), location: 0.18),
+                    .init(color: .black.opacity(0.92), location: 1),
+                ],
+                startPoint: .leading, endPoint: .trailing
+            )
+        }
+        .environment(\.colorScheme, .dark)
+        .onExitCommand {
+            pending?.cancel()
+            onReturn()
+        }
+        .onMoveCommand { direction in
+            switch (direction, line) {
+            case (.right, .year): if !(years.first { $0.id == year }?.months.first?.name.isEmpty ?? true) { take(.month(month)) }
+            case (.left, .month): take(.year(year))
+            case (.left, .year): leave()
+            default: break
+            }
+        }
+        .onChange(of: line) { _, line in
+            switch line {
+            case .year(let id) where id != year:
+                go(to: years.first { $0.id == id }?.months.first)
+            case .month(let id) where id != month:
+                go(to: years.flatMap(\.months).first { $0.id == id })
+            default: break
+            }
+        }
+    }
+
+    private func column(
+        _ items: [(id: String, title: String)], at current: String, size: CGFloat,
+        line of: @escaping (String) -> Line
+    ) -> some View {
+        ScrollViewReader { scroller in
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(items, id: \.id) { item in
+                        Button(action: leave) {
+                            Text(item.title)
+                                .font(.system(size: size, weight: .semibold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                        }
+                        .buttonStyle(ListLine(isCurrent: item.id == current))
+                        .focused($line, equals: of(item.id))
+                        .id(item.id)
+                    }
+                }
+                .padding(.top, 180)
+                .padding(.bottom, 60)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: UIScreen.main.bounds.height)
+            }
+            .scrollIndicators(.hidden)
+            // Gone before they reach the tab bar.
+            .mask {
+                LinearGradient(
+                    stops: [.init(color: .clear, location: 0.12), .init(color: .black, location: 0.18)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            .onAppear { scroller.scrollTo(current, anchor: .center) }
+        }
+    }
+
+    /// Moves the remote to a line. Asked until it's there to take it.
+    private func take(_ target: Line) {
+        Task {
+            for _ in 0..<20 {
+                guard position.isOpen, line != target else { return }
+                line = target
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+        }
+    }
+
+    private func leave() {
+        pending?.cancel()
+        guard let chosen, let found = years.flatMap(\.months).first(where: { $0.id == chosen })
+        else { return onReturn() }
+        onLeave(found.firstDay)
+    }
+
+    /// Moves the photos at most eight times a second. Held down, the remote
+    /// names a year faster than that, and laying out every one on the way
+    /// would make it lag. The last one always gets there.
+    private func go(to month: TVTimelineYear.Month?) {
+        guard let month else { return }
+        chosen = month.id
+        pending?.cancel()
+        let gap = Duration.milliseconds(120)
+        let since = lastJump.duration(to: .now)
+        guard since < gap else {
+            lastJump = .now
+            onGo(month.firstDay)
+            return
+        }
+        pending = Task {
+            try? await Task.sleep(for: gap - since)
+            guard !Task.isCancelled else { return }
+            lastJump = .now
+            onGo(month.firstDay)
+        }
+    }
+}
+
+/// Draws nothing of its own, and says when the remote comes.
+private struct Quiet: ButtonStyle {
+    let onFocus: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background { Watch(onFocus: onFocus) }
+    }
+
+    private struct Watch: View {
+        let onFocus: () -> Void
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
+            Color.clear.onChange(of: isFocused) { _, focused in if focused { onFocus() } }
+        }
+    }
+}
+
+/// A year or a month: white where the remote is, and outlined where the photos
+/// are when the remote is in the other column.
+private struct ListLine: ButtonStyle {
+    let isCurrent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Drawn(isCurrent: isCurrent, configuration: configuration)
+    }
+
+    private struct Drawn: View {
+        let isCurrent: Bool
+        let configuration: Configuration
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(isFocused ? Color.black : .white.opacity(isCurrent ? 1 : 0.6))
+                .background {
+                    Capsule().fill(.white.opacity(isFocused ? 1 : isCurrent ? 0.22 : 0))
+                }
+                .scaleEffect(isFocused ? 1.08 : 1)
+        }
+    }
+}
+
+/// Keeps the remote on the timeline while it's open.
+///
+/// Up from the first year would have gone to the tab bar, which takes the grid
+/// back to the newest, and Left to whichever photo was across from it. So
+/// moves out of here by direction are refused; SwiftUI hears of those as move
+/// commands, and hands the remote over itself.
+final class TVTimelineHost: UIHostingController<AnyView> {
+    var isOpen = false
+    /// The remote has gone back to the photos.
+    var onLeft: () -> Void = {}
+
+    var hasRemote: Bool {
+        guard let item = UIFocusSystem.focusSystem(for: self)?.focusedItem else { return false }
+        return isInside(item)
+    }
+
+    private func isInside(_ item: UIFocusItem) -> Bool {
+        var environment: UIFocusEnvironment? = item
+        while let here = environment {
+            if here === self || here === view { return true }
+            environment = here.parentFocusEnvironment
+        }
+        return false
+    }
+
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        guard isOpen, let from = context.previouslyFocusedItem, isInside(from) else {
+            // Coming here opens it, so only Right does, from the end of a
+            // row. Not the system finding the remote a place to be.
+            if !isOpen, let next = context.nextFocusedItem, isInside(next),
+               !context.focusHeading.contains(.right) { return false }
+            return super.shouldUpdateFocus(in: context)
+        }
+        if !context.focusHeading.isDisjoint(with: [.left, .right]) { return false }
+        if !context.focusHeading.isDisjoint(with: [.up, .down]),
+           !(context.nextFocusedItem.map { isInside($0) && isSameColumn(from, $0) } ?? false) {
+            return false
+        }
+        return super.shouldUpdateFocus(in: context)
+    }
+
+    private func isSameColumn(_ one: UIFocusItem, _ other: UIFocusItem) -> Bool {
+        guard let a = one.focusItemContainerFrame(in: view), let b = other.focusItemContainerFrame(in: view)
+        else { return true }
+        return abs(a.midX - b.midX) < 100
+    }
+
+    override func didUpdateFocus(
+        in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator
+    ) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        guard isOpen, let from = context.previouslyFocusedItem, isInside(from),
+              let next = context.nextFocusedItem, !isInside(next) else { return }
+        onLeft()
+    }
+}
+
+extension UIFocusItem {
+    /// Its frame in a view, for an item of any kind.
+    fileprivate func focusItemContainerFrame(in view: UIView) -> CGRect? {
+        if let own = self as? UIView { return own.convert(own.bounds, to: view) }
+        var environment: UIFocusEnvironment? = parentFocusEnvironment
+        while let here = environment {
+            if let space = here.focusItemContainer?.coordinateSpace { return space.convert(frame, to: view) }
+            environment = here.parentFocusEnvironment
+        }
+        return nil
+    }
+}
+#endif

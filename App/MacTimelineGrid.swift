@@ -1,4 +1,5 @@
-#if os(macOS)
+// The layout is the television's too. See `TVPhotoGrid`.
+#if os(macOS) || os(tvOS)
 import FrameStationAPI
 import FrameStationKit
 import SwiftUI
@@ -436,6 +437,9 @@ final class MacGridLayoutCache {
     }
 }
 
+#endif
+
+#if os(macOS)
 // MARK: - Moving the grid from outside
 
 /// How the rest of the timeline moves the grid: the scrubber, a zoom keeping

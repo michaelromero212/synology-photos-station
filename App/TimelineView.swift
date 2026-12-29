@@ -221,16 +221,11 @@ struct TimelineView: View {
     private var columns: Int { (store?.zoom ?? .day).columns }
     @State private var activity: ActivityStore?
     #if os(tvOS)
-    /// The remote is on the newest photo: where a shared library or album
-    /// starts, which has no tab bar for it to be on first.
-    @FocusState private var tvOnNewest: Bool
-    @State private var tvHasStarted = false
-    /// Which day the remote is on. See `TVTimelineRail`.
+    /// Where the remote is. See `TVTimelineBrowser`.
     @State private var tvPosition = TVTimelinePosition()
-    /// The day whose first photo takes the remote as it leaves the rail.
-    @State private var tvTarget: String?
-    @FocusState private var tvOnTarget: Bool
-    @State private var tvReturn: Task<Void, Never>?
+    @State private var tvController = TVGridController()
+    /// The photo that's open, and its day's.
+    @State private var tvOpened: TVOpened?
     #endif
     @State private var showActivity = false
     #if os(macOS)
@@ -1072,22 +1067,8 @@ struct TimelineView: View {
             #endif
         }
         #else
-        NavigationLink {
-            AssetDetailView(
-                    item: item, space: space, session: session,
-                    dayItems: dayItems
-                )
-                // Left and right on the remote go through the whole grid,
-                // fetching the days ahead as they get near. Asked for each
-                // time rather than handed over here: this is built with every
-                // tile, and the list is every photo loaded.
-                .paging(tvPagedItems) { item in loadDays(around: item) }
-                .continuing(daysThroughNextVideo(after:))
-        } label: {
-            PhotoCell(item: item, loader: session.loader, size: size)
-                .background { TVReportsDay(position: tvPosition) }
-        }
-        .contentButton(.photo)
+        // A television's grid draws its own. See `TVPhotoGrid`.
+        PhotoCell(item: item, loader: session.loader, size: size)
         #endif
     }
 
@@ -1836,7 +1817,6 @@ struct TimelineView: View {
         case .placeholder:
             Rectangle().fill(.quaternary)
                 .frame(width: size.width, height: size.height)
-                .remoteStop()
         #if os(iOS)
         case .pending(let localIdentifier, let state):
             PendingTile(localIdentifier: localIdentifier, state: state, size: size)
@@ -2345,24 +2325,6 @@ struct TimelineView: View {
         return sections(store).flatMap { store.items[$0.key] ?? [] }
     }
 
-    /// Fetches the days a remote could reach next, before it gets there.
-    ///
-    /// The remote can only stop on a photo, and it goes up the library as fast
-    /// as somebody swipes. Among days still on their way it had nothing to hold
-    /// and was put back at the end of the grid. A day that has arrived is also
-    /// the right height already, so the photos below it stay where they are.
-    /// Nearest first, and those already here cost nothing.
-    private func loadDaysAhead(of key: String, in store: TimelineStore) async {
-        let days = store.buckets.map(\.key)
-        guard let index = days.firstIndex(of: key) else { return }
-        for distance in 1...8 {
-            for near in [index - distance, index + distance] where days.indices.contains(near) {
-                guard !Task.isCancelled else { return }
-                await store.loadBucket(days[near])
-            }
-        }
-    }
-
     /// Fetches the days either side of the photo the viewer is on.
     private func loadDays(around item: TimelineItem) {
         guard let store else { return }
@@ -2825,200 +2787,47 @@ struct TimelineView: View {
     #endif
 
     #if os(tvOS)
-    /// The library on a television: the phone's order, oldest at the top and
-    /// open on the newest, so a trip runs forward from day to day.
-    ///
-    /// Drawn upside down, with everything in it turned the right way up again,
-    /// so the end it opens on is the end the stack is laid out from. Laid out
-    /// from the oldest day and scrolled to the newest, the stack had only
-    /// guessed at everything above. Swiping up through that right after
-    /// opening left the remote on a row that was never built, with nothing
-    /// lit and nowhere to go. This way older days are only ever added past
-    /// the far end, and nothing on screen moves as they arrive.
+    /// The library on a television, and its years down the side. See
+    /// `TVPhotoGrid` and `TVTimelineBrowser`.
     private func tvGrid(_ store: TimelineStore) -> some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width - TVTimelineRail.width
-            ScrollViewReader { scroller in
-            HStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    tvEndRow(store).upsideDown().id(Self.tvEnd)
-                    ForEach(store.buckets.reversed()) { bucket in
-                        let items = store.items[bucket.key] ?? []
-                        let all = entries(for: bucket, items: items)
-                        ForEach(tvRows(of: bucket, entries: all, width: width, zoom: store.zoom)) { row in
-                            tvRow(
-                                row, entries: all, dayItems: items,
-                                isNewest: row.isLast && bucket.key == store.buckets.last?.key,
-                                isTarget: row.range.lowerBound == 0 && bucket.key == tvTarget
-                            )
-                                .environment(\.tvDay, bucket.key)
-                                .upsideDown()
-                                .task {
-                                    await store.loadBucket(bucket.key)
-                                    if isPushed, !tvHasStarted, bucket.key == store.buckets.last?.key {
-                                        tvHasStarted = true
-                                        // Asked again until its photo is there to
-                                        // take it: the first ask can come before.
-                                        // Never after, or it would pull the
-                                        // remote back from where it went next.
-                                        Task {
-                                            for _ in 0..<10 {
-                                                tvOnNewest = true
-                                                try? await Task.sleep(for: .milliseconds(50))
-                                                if tvOnNewest { break }
-                                            }
-                                        }
-                                    }
-                                    if row.isLast { await prefetchThumbnails(for: bucket.key, in: store) }
-                                    await loadDaysAhead(of: bucket.key, in: store)
-                                }
-                        }
-                        header(bucket).upsideDown().id(Self.tvDate(bucket.key))
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-            // To the edges of the screen whether the tab bar is there or not.
-            // Its coming and going changes the safe area, which moved every
-            // photo as the remote set off. These are what keep the first and
-            // last rows clear of the bar and the edge of the picture.
-            .contentMargins(.top, 60, for: .scrollContent)
-            .contentMargins(.bottom, isPushed ? 60 : 150, for: .scrollContent)
-            .frame(width: width)
-            .ignoresSafeArea(edges: .vertical)
-            .upsideDown()
-            TVTimelineRail(
+        TVPhotoGrid(
+            library: space.id, buckets: store.buckets, items: store.items,
+            rowHeight: PhotoGridMetrics.targetRowHeight(for: store.zoom),
+            headerHeight: headerHeight, areaHeaderHeight: areaHeaderHeight,
+            topClearance: isPushed ? 60 : 150, takesRemote: isPushed,
+            loader: session.loader, position: tvPosition,
+            timeline: AnyView(TVTimelineBrowser(
                 buckets: store.buckets, position: tvPosition,
-                onGo: { tvGo(to: $0, in: store, with: scroller) },
-                onLeave: { tvGo(to: $0, in: store, with: scroller, takingRemote: true) }
+                onGo: tvController.show, onLeave: tvController.giveRemote,
+                onReturn: tvController.giveRemoteBack
+            )),
+            isTimelineOpen: tvPosition.isOpen, controller: tvController,
+            header: { AnyView(header($0)) }, areaHeader: { AnyView(areaHeader($0)) },
+            end: AnyView(tvEndRow(store)),
+            load: { day in
+                await store.loadBucket(day)
+                await prefetchThumbnails(for: day, in: store)
+            },
+            open: { tvOpened = TVOpened(item: $0, dayItems: $1) }
+        )
+        // To the edges of the screen whether the tab bar is there or not. Its
+        // coming and going changes the safe area, which moved every photo as
+        // the remote set off.
+        .ignoresSafeArea()
+        // Back goes to where the page opens, as it does all over a television,
+        // and here that's the newest.
+        .tabBarStaysInReach {
+            tvPosition.reset()
+            tvController.returnToNewest()
+        }
+        .navigationDestination(item: $tvOpened) { opened in
+            AssetDetailView(
+                item: opened.item, space: space, session: session, dayItems: opened.dayItems
             )
-            // Clear of the tab bar, and level with it where there is none.
-            .padding(.top, isPushed ? 20 : 90)
-            .padding(.bottom, 20)
-            }
-            // Back goes to where the page opens, as it does all over a
-            // television, and here that's the newest. The top, since this is
-            // upside down.
-            .tabBarStaysInReach {
-                tvReturn?.cancel()
-                tvPosition.day = nil
-                scroller.scrollTo(Self.tvEnd, anchor: .top)
-            }
-            }
-        }
-    }
-
-    private static let tvEnd = "end"
-
-    /// Starts the screen with a day's date, clear of the tab bar, and then
-    /// gives the remote to its first photo if it's leaving the rail for it.
-    ///
-    /// More than once, because a stack this long only knows a day it hasn't
-    /// built by the day's own name, and going to that can land partway into a
-    /// busy one, or a day out. By the next turn the date is there to be gone
-    /// to. Again once the days around it have loaded, since a day's rows change
-    /// height when its photos' shapes arrive.
-    private func tvGo(
-        to day: String, in store: TimelineStore, with scroller: ScrollViewProxy,
-        takingRemote: Bool = false
-    ) {
-        tvReturn?.cancel()
-        // Measured from the bottom, since this is upside down.
-        let place = UnitPoint(x: 0.5, y: isPushed ? 0.96 : 0.91)
-        scroller.scrollTo(day, anchor: place)
-        tvReturn = Task {
-            func settle() async -> Bool {
-                for _ in 0..<3 {
-                    try? await Task.sleep(for: .milliseconds(20))
-                    guard !Task.isCancelled else { return false }
-                    scroller.scrollTo(Self.tvDate(day), anchor: place)
-                }
-                return true
-            }
-            guard await settle() else { return }
-            if let index = store.buckets.firstIndex(where: { $0.key == day }) {
-                for near in store.buckets[max(index - 1, 0)...min(index + 2, store.buckets.count - 1)] {
-                    await store.loadBucket(near.key)
-                }
-            }
-            guard await settle(), takingRemote else { return }
-            tvTarget = day
-            // Asked until it's there to take it.
-            for _ in 0..<20 {
-                try? await Task.sleep(for: .milliseconds(30))
-                guard !Task.isCancelled, !tvOnTarget else { return }
-                tvOnTarget = true
-            }
-        }
-    }
-
-    private static func tvDate(_ day: String) -> String { "\(day)#date" }
-
-    /// One row of a day's photos, from its newest up.
-    private struct TVRow: Identifiable {
-        /// Its day, and where it starts among the day's photos. The stack
-        /// takes every day's rows as one list, so a number alone was the same
-        /// row over again and only the first was drawn.
-        let id: String
-        let range: Range<Int>
-        let height: CGFloat
-        /// The place it opens, for a day spent in more than one.
-        let area: String?
-        let isLast: Bool
-    }
-
-    /// A day's rows, last first: the order the upside-down stack takes them.
-    private func tvRows(
-        of bucket: TimelineBucket, entries: [GridEntry], width: CGFloat, zoom: TimelineZoom
-    ) -> [TVRow] {
-        return Self.areaRuns(for: bucket, entries: entries).flatMap { run in
-            JustifiedLayout.rows(
-                aspectRatios: entries[run.start..<(run.start + run.count)].map(\.aspectRatio),
-                width: Double(width),
-                targetHeight: Double(PhotoGridMetrics.targetRowHeight(for: zoom)),
-                spacing: Double(spacing)
-            ).map { row in
-                let range = (run.start + row.range.lowerBound)..<(run.start + row.range.upperBound)
-                return TVRow(
-                    id: "\(bucket.key)#\(range.lowerBound)", range: range, height: CGFloat(row.height),
-                    area: run.start > 0 && row.range.lowerBound == 0 ? run.name : nil,
-                    isLast: range.upperBound == entries.count
-                )
-            }
-        }
-        .reversed()
-    }
-
-    private func tvRow(
-        _ row: TVRow, entries: [GridEntry], dayItems: [TimelineItem], isNewest: Bool,
-        isTarget: Bool
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let area = row.area { areaHeader(area) }
-            HStack(spacing: spacing) {
-                ForEach(entries[row.range]) { entry in
-                    cell(
-                        entry,
-                        size: CGSize(
-                            width: JustifiedLayout.width(forRatio: entry.aspectRatio, height: row.height),
-                            height: row.height
-                        ),
-                        dayItems: dayItems, badges: familyBadges
-                    )
-                    .modifier(TakesRemote(
-                        focus: $tvOnNewest, isTaker: isNewest && entry.id == entries.last?.id
-                    ))
-                    .modifier(TakesRemote(
-                        focus: $tvOnTarget, isTaker: isTarget && entry.id == entries.first?.id
-                    ))
-                }
-            }
-            // A row is somewhere for the remote to go from anywhere above or
-            // below it. See `PhotoGridSection`.
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .focusSection()
-            .padding(.bottom, row.isLast ? 0 : spacing)
+            // Left and right on the remote go through the whole grid, fetching
+            // the days ahead as they get near.
+            .paging(tvPagedItems) { item in loadDays(around: item) }
+            .continuing(daysThroughNextVideo(after:))
         }
     }
     #else
@@ -4046,47 +3855,24 @@ struct TimelineView: View {
     private static let monthKeyParser = keyParser("yyyy-MM")
     private static let dayKeyParser = keyParser("yyyy-MM-dd")
     private static let monthDisplay = keyDisplay("MMMM yyyy")
+    #if os(tvOS)
+    /// With its year. The other devices name the year at the top of the screen
+    /// as you scroll; a television has only the dates.
+    private static let dayDisplay = keyDisplay("MMM d, yyyy")
+    #else
     private static let dayDisplay = keyDisplay("MMM d")
+    #endif
 }
 
 #if os(tvOS)
-private struct TVDayKey: EnvironmentKey {
-    static let defaultValue: String? = nil
-}
+/// A photo opened from the television's grid.
+private struct TVOpened: Identifiable, Hashable {
+    let item: TimelineItem
+    let dayItems: [TimelineItem]
+    var id: UUID { item.id }
 
-extension EnvironmentValues {
-    /// The section a photo in the television's grid belongs to.
-    fileprivate var tvDay: String? {
-        get { self[TVDayKey.self] }
-        set { self[TVDayKey.self] = newValue }
-    }
-}
-
-/// Says which day the remote is on, from inside the photo that has it.
-private struct TVReportsDay: View {
-    let position: TVTimelinePosition
-    @Environment(\.isFocused) private var isFocused
-    @Environment(\.tvDay) private var day
-
-    var body: some View {
-        Color.clear.onChange(of: isFocused, initial: true) { _, focused in
-            if focused, let day { position.day = day }
-        }
-    }
-}
-
-/// Marks the one photo `tvOnNewest` or `tvOnTarget` is about.
-private struct TakesRemote: ViewModifier {
-    let focus: FocusState<Bool>.Binding
-    let isTaker: Bool
-
-    func body(content: Content) -> some View {
-        if isTaker {
-            content.focused(focus)
-        } else {
-            content
-        }
-    }
+    static func == (one: TVOpened, other: TVOpened) -> Bool { one.id == other.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 #endif
 
