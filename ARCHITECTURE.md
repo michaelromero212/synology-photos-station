@@ -523,7 +523,11 @@ one more for every round that lands (`ChunkPace`). All together they never got a
 16 MB chunk across between cuts four seconds apart. iOS paces its own queue, but
 after an outage it waits up to half a minute and more between tries, so when the
 NAS is back and nothing in a queue has moved for three seconds, the app queues
-its chunks again (`BackgroundTransfers.retryStalledChunks`).
+its chunks again (`BackgroundTransfers.retryStalledChunks`). With a drop every
+few seconds that isn't enough, since iOS tries four together each time. So for
+files added by hand, while iOS's queue stands still and the app is running, the
+app takes chunks back one at a time and sends them itself (`watchForStalls`).
+The one it has goes back to iOS when the app is left.
 
 **Photos added by hand.** The + on iPhone and iPad (`PendingUploads`) and files
 dropped on the Mac (`MacUploads`) share one rule, `AddRetry`. While the NAS can't

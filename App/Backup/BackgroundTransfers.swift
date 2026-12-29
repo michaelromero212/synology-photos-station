@@ -92,7 +92,7 @@ final class BackgroundTransfers: NSObject {
     /// Chunk tasks that finished with nobody waiting, kept briefly for a run
     /// that found the task a moment before it finished. See `completion(of:)`.
     private var unclaimed: [Key: Result<URLResponse, any Error>] = [:]
-    /// Tasks replaced by `promoteDeferredChunks`: stopped on purpose, with
+    /// Tasks replaced by `swap`: stopped on purpose, with
     /// their waiter and their file passed to the replacement.
     private var superseded: Set<Key> = []
     /// What took over from a chunk task: queued again from the front, or sent
@@ -220,9 +220,9 @@ final class BackgroundTransfers: NSObject {
     }
 
     /// Every task iOS holds for us, in either queue, with the session that
-    /// holds it.
+    /// holds it, and the chunks the app has taken back from it.
     private func backgroundTasks() async -> [ChunkTransfer] {
-        var all: [ChunkTransfer] = []
+        var all: [ChunkTransfer] = await takenBack()
         for lane in Lane.allCases {
             let session = self.session(lane)
             all += await session.allTasks.map { ChunkTransfer(task: $0, session: session) }
@@ -242,7 +242,7 @@ final class BackgroundTransfers: NSObject {
             guard let self else { return }
             Task.detached(priority: .userInitiated) {
                 await self.promoteDeferredChunks()
-                await self.retryStalledChunks()
+                await self.retryStalledChunks(afterOutage: false)
             }
         }
     }
@@ -264,7 +264,9 @@ final class BackgroundTransfers: NSObject {
                   task.countOfBytesSent == 0,
                   let request = task.originalRequest
             else { continue }
-            if queueAgain(task, in: session, tag: tag, request: request) { promoted += 1 }
+            if swap(task, in: session, for: session, tag: tag, request: request) != nil {
+                promoted += 1
+            }
         }
         if promoted > 0 {
             logger.info("queued \(promoted) chunk(s) again from the front, so iOS sends them now")
@@ -276,29 +278,31 @@ final class BackgroundTransfers: NSObject {
         }
     }
 
-    /// Swaps a queued chunk for a new task from the front, which takes over
-    /// everything about the old one. False for a chunk that isn't wanted or
-    /// whose file has gone.
-    private func queueAgain(
-        _ task: URLSessionTask, in session: URLSession, tag: ChunkTag, request: URLRequest
-    ) -> Bool {
-        if tag.backup && BackupSettings.pauseRequested { return false }
+    /// Swaps a queued chunk for a new task, in the same session or another,
+    /// which takes over everything about the old one. Nil for a chunk that
+    /// isn't wanted or whose file has gone.
+    private func swap(
+        _ task: URLSessionTask, in session: URLSession, for carrier: URLSession,
+        tag: ChunkTag, request: URLRequest, deferred: Bool = false
+    ) -> ChunkTransfer? {
+        if tag.backup && BackupSettings.pauseRequested { return nil }
         let file = ChunkTag.fileURL(uploadID: tag.uploadID, index: tag.index)
-        guard FileManager.default.fileExists(atPath: file.path) else { return false }
-        let replacement = session.uploadTask(with: request, fromFile: file)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let replacement = carrier.uploadTask(with: request, fromFile: file)
         replacement.taskDescription = ChunkTag(
-            uploadID: tag.uploadID, index: tag.index, deferred: false, backup: tag.backup
+            uploadID: tag.uploadID, index: tag.index, deferred: deferred, backup: tag.backup
         ).description
+        let next = ChunkTransfer(task: replacement, session: carrier)
         let old = Key(session, task)
-        let new = Key(session, replacement)
+        let new = Key(carrier, replacement)
         lock.withLock {
             superseded.insert(old)
-            noteSuccessor(ChunkTransfer(task: replacement, session: session), of: old)
+            noteSuccessor(next, of: old)
             if let waiting = waiters.removeValue(forKey: old) { waiters[new] = waiting }
         }
         task.cancel()
         replacement.resume()
-        return true
+        return next
     }
 
     /// Sends the queued chunks now if iOS has left them for later, once the NAS
@@ -310,7 +314,11 @@ final class BackgroundTransfers: NSObject {
     /// back, and a longer outage would mean a longer wait. The app knows better
     /// than that when to try. Only a queue where nothing at all has moved for a
     /// few seconds: in one that's going, the rest are only waiting their turn.
-    func retryStalledChunks() async {
+    ///
+    /// A chunk that has all been sent may be waiting for the NAS to put the
+    /// file together, and is left to it. Not `afterOutage`, though: what was
+    /// said on that connection is lost, and iOS goes on counting the bytes.
+    func retryStalledChunks(afterOutage: Bool) async {
         guard await isInFront() else { return }
         let before = await sentSoFar()
         guard !before.isEmpty else { return }
@@ -329,13 +337,13 @@ final class BackgroundTransfers: NSObject {
                 guard let tag = ChunkTag(task.taskDescription),
                       task.state == .running || task.state == .suspended,
                       let request = task.originalRequest,
-                      // All sent, and the NAS is putting the file together.
-                      task.countOfBytesSent == 0
-                        || task.countOfBytesSent < task.countOfBytesExpectedToSend,
+                      afterOutage || !Self.isAllSent(task),
                       // Held back on purpose: "Wi-Fi Only", and this isn't.
                       !isMetered || request.allowsExpensiveNetworkAccess
                 else { continue }
-                if queueAgain(task, in: session, tag: tag, request: request) { again += 1 }
+                if swap(task, in: session, for: session, tag: tag, request: request) != nil {
+                    again += 1
+                }
             }
         }
         guard again > 0 else { return }
@@ -343,6 +351,115 @@ final class BackgroundTransfers: NSObject {
         await MainActor.run { [again] in
             Diagnostics.shared.log(
                 .backup, "queued \(again) chunk(s) again: nothing was moving, and iOS was waiting before its next try"
+            )
+        }
+    }
+
+    private static func isAllSent(_ task: URLSessionTask) -> Bool {
+        task.countOfBytesSent > 0 && task.countOfBytesSent >= task.countOfBytesExpectedToSend
+    }
+
+    // MARK: - Taking a chunk back from iOS
+
+    /// Takes chunks of manual uploads back from iOS, one at a time, while its
+    /// queue stands still, and sends them on the app's own connection.
+    ///
+    /// iOS copes with one drop, and with an outage that ends. With a drop every
+    /// few seconds it gets nowhere: it tries four chunks together, they share
+    /// the link, none gets across in time, and it waits twice as long before
+    /// trying the same four together again. On 12-29, with a cut every eight
+    /// seconds, two videos were no further after eight minutes. One chunk with
+    /// the link to itself does get across.
+    ///
+    /// The rest stay with iOS, so leaving the app loses nothing, and the one
+    /// taken back returns to it then (`handBackToSystem`). Backup's chunks are
+    /// left alone: nobody is waiting for them, and they have to be where Pause
+    /// can find them (`cancelBackupChunks`).
+    func watchForStalls(while isNeeded: @escaping @MainActor () -> Bool) async {
+        var seen: [Lane: [Int: Int64]] = [:]
+        /// Looks in a row at which nothing in a queue had moved.
+        var stillFor: [Lane: Int] = [:]
+        var isGoingWell = false
+        while await isNeeded(), !Task.isCancelled {
+            // Straight on to the next after one that got across.
+            if !isGoingWell { try? await Task.sleep(for: .seconds(4)) }
+            isGoingWell = false
+            let now = await sentSoFar()
+            let before = seen
+            seen = now
+            for lane in Lane.allCases {
+                let isStill = now[lane]?.allSatisfy { before[lane]?[$0.key] == $0.value } ?? false
+                stillFor[lane] = isStill ? stillFor[lane, default: 0] + 1 : 0
+            }
+            guard await canSendItself(), await takenBack().isEmpty else { continue }
+            for lane in Lane.allCases where stillFor[lane, default: 0] > 0 {
+                // Four looks is a quarter of a minute, long enough to doubt
+                // that the NAS is still working on one that's all sent.
+                guard let taken = await takeBack(
+                    from: lane, evenAllSent: stillFor[lane, default: 0] >= 4
+                ) else { continue }
+                let response = try? await completion(of: taken) { _ in }
+                isGoingWell = (response as? HTTPURLResponse).map {
+                    (200..<300).contains($0.statusCode)
+                } ?? false
+                break
+            }
+        }
+    }
+
+    /// Whether the app is running and there's a NAS to send to.
+    private func canSendItself() async -> Bool {
+        let isOnline = await MainActor.run {
+            BackupRuntime.shared.connection.map { $0.state == .online } ?? true
+        }
+        guard isOnline else { return false }
+        if hasGrantedTime { return true }
+        return await isInFront()
+    }
+
+    /// The chunk that has got least far, so that the least is sent twice.
+    private func takeBack(from lane: Lane, evenAllSent: Bool) async -> ChunkTransfer? {
+        let session = self.session(lane)
+        let own = foregroundSession
+        let candidates = await session.allTasks
+            .filter { $0.state == .running || $0.state == .suspended }
+            .filter { evenAllSent || !Self.isAllSent($0) }
+            .sorted { ($0.countOfBytesSent, $0.taskIdentifier) < ($1.countOfBytesSent, $1.taskIdentifier) }
+        for task in candidates {
+            guard let tag = ChunkTag(task.taskDescription), !tag.backup,
+                  let request = task.originalRequest,
+                  let taken = swap(task, in: session, for: own, tag: tag, request: request)
+            else { continue }
+            logger.info("took chunk \(tag.index) back from iOS: its queue had stopped")
+            return taken
+        }
+        return nil
+    }
+
+    /// The chunks the app is sending itself that iOS had before.
+    private func takenBack() async -> [ChunkTransfer] {
+        let own = foregroundSession
+        return await own.allTasks.compactMap { task in
+            // Backup's are the ones `upload` sends, which look after themselves.
+            guard task.state != .completed, let tag = ChunkTag(task.taskDescription), !tag.backup
+            else { return nil }
+            return ChunkTransfer(task: task, session: own)
+        }
+    }
+
+    /// Gives them back to iOS, which goes on sending after the app is
+    /// suspended. For when that's about to happen.
+    func handBackToSystem() async {
+        guard !hasGrantedTime, await !isInFront() else { return }
+        let queue = session(.large)
+        for transfer in await takenBack() {
+            guard let tag = ChunkTag(transfer.task.taskDescription),
+                  let request = transfer.task.originalRequest
+            else { continue }
+            // Queued again when the app is next in front, if it's still there.
+            _ = swap(
+                transfer.task, in: transfer.session, for: queue,
+                tag: tag, request: request, deferred: true
             )
         }
     }
@@ -405,14 +522,17 @@ final class BackgroundTransfers: NSObject {
     /// transfer. Nil when the caller has been told to stop meanwhile: once a
     /// pause has cancelled this upload's chunks, none may appear after it.
     ///
-    /// Sent by the app itself when it's running on in the background, since
-    /// iOS would put it behind everything else. Never for backup: a chunk of
-    /// that has to be where Pause can find it (`cancelBackupChunks`).
+    /// By iOS, or by the app itself: when that's who sent it before, and when
+    /// the app is running on in the background, since iOS would put it behind
+    /// everything else. Never for backup: a chunk of that has to be where Pause
+    /// can find it (`cancelBackupChunks`).
     func resend(_ failed: ChunkTransfer, fromFile fileURL: URL) async -> ChunkTransfer? {
         let inBackground = await MainActor.run {
             UIApplication.shared.applicationState == .background
         }
-        let own = inBackground && hasGrantedTime ? foregroundSession : nil
+        let own = foregroundSession
+        let queue = session(.large)
+        let isRunningOn = inBackground && hasGrantedTime
         return lock.withLock { () -> ChunkTransfer? in
             guard !Task.isCancelled else { return nil }
             var latest = failed
@@ -424,7 +544,12 @@ final class BackgroundTransfers: NSObject {
             guard let request = latest.task.originalRequest,
                   let tag = ChunkTag(latest.task.taskDescription)
             else { return nil }
-            let carrier = tag.backup ? latest.session : own ?? latest.session
+            let carrier: URLSession
+            if latest.session === own {
+                carrier = !inBackground || isRunningOn ? own : queue
+            } else {
+                carrier = isRunningOn && !tag.backup ? own : latest.session
+            }
             let task = carrier.uploadTask(with: request, fromFile: fileURL)
             // Whoever owned the last one owns this one: see `outstandingChunks`.
             task.taskDescription = ChunkTag(
@@ -442,7 +567,8 @@ final class BackgroundTransfers: NSObject {
     private func noteSuccessor(_ next: ChunkTransfer, of old: Key) {
         // Bounded, as `unclaimed` is. Losing the record only means two lanes
         // waiting on one chunk could each send it, and the NAS takes either.
-        if successors.count > 512 { successors.removeAll() }
+        // Room for every 4 MB chunk of a 16 GB video.
+        if successors.count > 4096 { successors.removeAll() }
         successors[old] = next
     }
 
@@ -487,13 +613,18 @@ final class BackgroundTransfers: NSObject {
     func completion(
         of transfer: ChunkTransfer, onProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> URLResponse {
-        let task = transfer.task
-        let key = Key(transfer.session, task)
+        let first = Key(transfer.session, transfer.task)
         let id = UUID()
         let (_, response) = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<(Data, URLResponse), any Error>) in
                 lock.lock()
+                // Swapped for another since the caller found it. The first will
+                // never be heard from again: see `swap`.
+                var latest = transfer
+                while let next = successors[Key(latest.session, latest.task)] { latest = next }
+                let task = latest.task
+                let key = Key(latest.session, task)
                 if let finished = unclaimed.removeValue(forKey: key) {
                     lock.unlock()
                     continuation.resume(with: finished.map { (Data(), $0) })
@@ -525,7 +656,7 @@ final class BackgroundTransfers: NSObject {
                 }
             }
         } onCancel: {
-            stopWaiting(key, id)?.resume(throwing: CancellationError())
+            stopWaiting(first, id)?.resume(throwing: CancellationError())
         }
         return response
     }
@@ -684,7 +815,7 @@ extension BackgroundTransfers: URLSessionDataDelegate {
     ) {
         let key = Key(session, task)
         lock.lock()
-        // Replaced by `promoteDeferredChunks`, which handed its waiter and its
+        // Replaced by `swap`, which handed its waiter and its
         // file to the replacement. Nothing of it is left to tidy.
         if superseded.remove(key) != nil {
             bodies.removeValue(forKey: key)

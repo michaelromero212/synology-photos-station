@@ -331,7 +331,9 @@ final class PendingUploads {
     }
 
     func appWentToBackground() {
-        if !items.isEmpty { time.appWentToBackground() }
+        guard !items.isEmpty else { return }
+        time.appWentToBackground()
+        Task { await BackgroundTransfers.shared.handBackToSystem() }
     }
 
     private let server = ServerWait()
@@ -462,6 +464,7 @@ final class PendingUploads {
     /// it would have if nothing had happened.
     private func startLanes() {
         guard client != nil else { return }
+        watchForStalls()
         let waiting = items.lazy.filter { !self.claimed.contains($0.id) }.count
         for _ in 0..<min(waiting, UploadConcurrency.maxLanes - lanes) {
             lanes += 1
@@ -472,6 +475,20 @@ final class PendingUploads {
                 }
                 if started == generation { lanes -= 1 }
             }
+        }
+    }
+
+    @ObservationIgnored private var watch: Task<Void, Never>?
+
+    /// Keeps an eye on iOS's queue for as long as there's something in this
+    /// one. See `BackgroundTransfers.watchForStalls`.
+    private func watchForStalls() {
+        guard watch == nil, !items.isEmpty else { return }
+        watch = Task { [weak self] in
+            await BackgroundTransfers.shared.watchForStalls { self?.items.isEmpty == false }
+            self?.watch = nil
+            // For what was added while it was finishing.
+            self?.watchForStalls()
         }
     }
 

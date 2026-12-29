@@ -50,7 +50,7 @@ final class BackupRuntime {
             // First, since the backup's run is waited for.
             session?.pendingUploads.checkNow()
             Task.detached(priority: .userInitiated) {
-                await BackgroundTransfers.shared.retryStalledChunks()
+                await BackgroundTransfers.shared.retryStalledChunks(afterOutage: true)
             }
             await created?.start()
             await self?.onReconnect?()

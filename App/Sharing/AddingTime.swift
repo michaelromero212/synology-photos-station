@@ -99,8 +99,12 @@ final class AddingTime {
         ) { [weak self] task in
             let time = Granted(task)
             task.expirationHandler = { [weak self] in
-                time.finish(success: false)
-                Task { @MainActor in self?.ended(time) }
+                Task { @MainActor in
+                    self?.ended(time)
+                    // The app is suspended as soon as this is answered.
+                    await BackgroundTransfers.shared.handBackToSystem()
+                    time.finish(success: false)
+                }
             }
             MainActor.assumeIsolated { self?.began(time) }
         }
