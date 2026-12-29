@@ -278,8 +278,7 @@ final class MacUploads {
                     giveUp(item, because: "Sign in again, then try again.")
                     return
                 case .giveUp:
-                    giveUp(item, because: failure == .unreachable
-                        ? "The connection kept dropping partway." : error.localizedDescription)
+                    giveUp(item, because: TransferFailure.reason(for: error))
                     return
                 }
             }

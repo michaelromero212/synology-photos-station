@@ -517,6 +517,14 @@ the file's run, and the next try exported and hashed the whole video again to
 send the one chunk. "Stops the rest" above is what happens when that doesn't
 help.
 
+Chunks the app sends on its own connection (the Mac, and iOS while the app is
+running on in the background) also slow down after a drop: one at a time, then
+one more for every round that lands (`ChunkPace`). All together they never got a
+16 MB chunk across between cuts four seconds apart. iOS paces its own queue, but
+after an outage it waits up to half a minute and more between tries, so when the
+NAS is back and nothing in a queue has moved for three seconds, the app queues
+its chunks again (`BackgroundTransfers.retryStalledChunks`).
+
 **Photos added by hand.** The + on iPhone and iPad (`PendingUploads`) and files
 dropped on the Mac (`MacUploads`) share one rule, `AddRetry`. While the NAS can't
 be reached they wait, however long that is, and it costs a file nothing. A file
@@ -1004,7 +1012,7 @@ and renames rather than copying. This is not optional at 3,000 videos. Chunking 
 than threshold-gated: a small photo is simply a one-chunk upload, so there is no
 second code path to get wrong.
 
-**4 MB on cellular or a hotspot**, for files over 16 MB. iOS opens about seven
+**4 MB on cellular or a hotspot**, a Mac's included, for files over 16 MB. iOS opens about seven
 chunks at once and feeds them a few at a time, and DSM's proxy gives up on one
 that has waited a minute for its next byte. At 10 Mbps that refused the last of
 seven 16 MB chunks, and at 5 Mbps three of them. A chunk that's cut off also

@@ -10,6 +10,7 @@ import CryptoKit
 import FrameStationAPI
 import FrameStationKit
 import Foundation
+import Network
 import os
 
 /// The resumable upload, from a file on disk to a committed asset.
@@ -222,6 +223,11 @@ enum FileUpload {
         }
         return isMetered ? UploadChunkSize.metered : nil
         #else
+        // A Mac on an iPhone's hotspot.
+        guard size > Int64(UploadChunkSize.standard) else { return nil }
+        for await path in NWPathMonitor() {
+            return path.isExpensive ? UploadChunkSize.metered : nil
+        }
         return nil
         #endif
     }
@@ -266,6 +272,9 @@ enum FileUpload {
     /// received, and the three upload lanes already share one Wi-Fi link. Two
     /// keeps the link busy, and more would mostly queue at the NAS.
     static let chunksInFlight = 2
+
+    /// Fewer than that, across every file, while the connection keeps dropping.
+    private static let pace = ChunkPace(most: UploadConcurrency.maxLanes * chunksInFlight)
 
     /// Sends only the chunks the server says are missing, so a resumed upload
     /// continues instead of restarting a large video from zero.
@@ -350,14 +359,25 @@ enum FileUpload {
                     var tries = 1
                     var landedBefore = progress.landed
                     while true {
+                        try await pace.start()
                         do {
+                            // Its turn may have been a while coming.
+                            if let shouldContinue, await !shouldContinue() {
+                                throw UploadError.pausedByCaller
+                            }
                             try await sendChunk(
                                 part, index: index, uploadID: uploadID, client: client,
                                 total: total, onlyUnmetered: onlyUnmetered, progress: progress,
                                 shouldContinue: shouldContinue, onPhase: onPhase
                             )
+                            await pace.landed()
                             break
-                        } catch where isWorthResending(error) {
+                        } catch {
+                            guard isWorthResending(error) else {
+                                await pace.stopped()
+                                throw error
+                            }
+                            await pace.dropped()
                             if progress.landed > landedBefore {
                                 tries = 1
                                 landedBefore = progress.landed
@@ -366,9 +386,6 @@ enum FileUpload {
                             _ = progress.sending(index, sent: 0)
                             try await Task.sleep(for: chunkPause(after: tries))
                             tries += 1
-                            if let shouldContinue, await !shouldContinue() {
-                                throw UploadError.pausedByCaller
-                            }
                         }
                     }
                     onPhase?(.sending(sent: progress.finished(index, bytes: sent), total: total))

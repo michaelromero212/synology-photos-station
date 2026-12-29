@@ -49,6 +49,9 @@ final class BackupRuntime {
         monitor.onReconnect = { [weak created, weak self, weak session] in
             // First, since the backup's run is waited for.
             session?.pendingUploads.checkNow()
+            Task.detached(priority: .userInitiated) {
+                await BackgroundTransfers.shared.retryStalledChunks()
+            }
             await created?.start()
             await self?.onReconnect?()
         }

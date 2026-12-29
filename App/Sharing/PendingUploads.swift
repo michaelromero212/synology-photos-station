@@ -522,8 +522,7 @@ final class PendingUploads {
                     time.finish(success: false)
                     return
                 case .giveUp:
-                    giveUp(item, because: failure == .unreachable
-                        ? "The connection kept dropping partway." : error.localizedDescription)
+                    giveUp(item, because: TransferFailure.reason(for: error))
                     return
                 }
             }

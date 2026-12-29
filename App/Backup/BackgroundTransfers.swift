@@ -240,7 +240,10 @@ final class BackgroundTransfers: NSObject {
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
         ) { [weak self] _ in
             guard let self else { return }
-            Task.detached(priority: .userInitiated) { await self.promoteDeferredChunks() }
+            Task.detached(priority: .userInitiated) {
+                await self.promoteDeferredChunks()
+                await self.retryStalledChunks()
+            }
         }
     }
 
@@ -261,23 +264,7 @@ final class BackgroundTransfers: NSObject {
                   task.countOfBytesSent == 0,
                   let request = task.originalRequest
             else { continue }
-            if tag.backup && BackupSettings.pauseRequested { continue }
-            let file = ChunkTag.fileURL(uploadID: tag.uploadID, index: tag.index)
-            guard FileManager.default.fileExists(atPath: file.path) else { continue }
-            let replacement = session.uploadTask(with: request, fromFile: file)
-            replacement.taskDescription = ChunkTag(
-                uploadID: tag.uploadID, index: tag.index, deferred: false, backup: tag.backup
-            ).description
-            let old = Key(session, task)
-            let new = Key(session, replacement)
-            lock.withLock {
-                superseded.insert(old)
-                noteSuccessor(ChunkTransfer(task: replacement, session: session), of: old)
-                if let waiting = waiters.removeValue(forKey: old) { waiters[new] = waiting }
-            }
-            task.cancel()
-            replacement.resume()
-            promoted += 1
+            if queueAgain(task, in: session, tag: tag, request: request) { promoted += 1 }
         }
         if promoted > 0 {
             logger.info("queued \(promoted) chunk(s) again from the front, so iOS sends them now")
@@ -287,6 +274,94 @@ final class BackgroundTransfers: NSObject {
                 )
             }
         }
+    }
+
+    /// Swaps a queued chunk for a new task from the front, which takes over
+    /// everything about the old one. False for a chunk that isn't wanted or
+    /// whose file has gone.
+    private func queueAgain(
+        _ task: URLSessionTask, in session: URLSession, tag: ChunkTag, request: URLRequest
+    ) -> Bool {
+        if tag.backup && BackupSettings.pauseRequested { return false }
+        let file = ChunkTag.fileURL(uploadID: tag.uploadID, index: tag.index)
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        let replacement = session.uploadTask(with: request, fromFile: file)
+        replacement.taskDescription = ChunkTag(
+            uploadID: tag.uploadID, index: tag.index, deferred: false, backup: tag.backup
+        ).description
+        let old = Key(session, task)
+        let new = Key(session, replacement)
+        lock.withLock {
+            superseded.insert(old)
+            noteSuccessor(ChunkTransfer(task: replacement, session: session), of: old)
+            if let waiting = waiters.removeValue(forKey: old) { waiters[new] = waiting }
+        }
+        task.cancel()
+        replacement.resume()
+        return true
+    }
+
+    /// Sends the queued chunks now if iOS has left them for later, once the NAS
+    /// is back or the app is opened.
+    ///
+    /// iOS tries a dropped background transfer again by itself, and waits twice
+    /// as long each time: 1, 2, 4, 8, 16, then 32 seconds, on 12-29. After 40
+    /// seconds without the NAS, nothing moved until 28 seconds after it was
+    /// back, and a longer outage would mean a longer wait. The app knows better
+    /// than that when to try. Only a queue where nothing at all has moved for a
+    /// few seconds: in one that's going, the rest are only waiting their turn.
+    func retryStalledChunks() async {
+        guard await isInFront() else { return }
+        let before = await sentSoFar()
+        guard !before.isEmpty else { return }
+        try? await Task.sleep(for: .seconds(3))
+        let after = await sentSoFar()
+        let isMetered = await MainActor.run { BackupRuntime.shared.connection?.isMetered ?? false }
+        // Not from the background, where these would become the discretionary
+        // kind that `promoteDeferredChunks` is for.
+        guard await isInFront() else { return }
+
+        var again = 0
+        for (lane, sent) in after where before[lane] == sent {
+            let session = self.session(lane)
+            let tasks = await session.allTasks.sorted { $0.taskIdentifier < $1.taskIdentifier }
+            for task in tasks {
+                guard let tag = ChunkTag(task.taskDescription),
+                      task.state == .running || task.state == .suspended,
+                      let request = task.originalRequest,
+                      // All sent, and the NAS is putting the file together.
+                      task.countOfBytesSent == 0
+                        || task.countOfBytesSent < task.countOfBytesExpectedToSend,
+                      // Held back on purpose: "Wi-Fi Only", and this isn't.
+                      !isMetered || request.allowsExpensiveNetworkAccess
+                else { continue }
+                if queueAgain(task, in: session, tag: tag, request: request) { again += 1 }
+            }
+        }
+        guard again > 0 else { return }
+        logger.info("queued \(again) chunk(s) again that iOS was leaving for later")
+        await MainActor.run { [again] in
+            Diagnostics.shared.log(
+                .backup, "queued \(again) chunk(s) again: nothing was moving, and iOS was waiting before its next try"
+            )
+        }
+    }
+
+    private func isInFront() async -> Bool {
+        await MainActor.run { UIApplication.shared.applicationState != .background }
+    }
+
+    /// Which chunks each queue is holding and how much of each has gone, to see
+    /// whether anything is moving. Only queues that hold some.
+    private func sentSoFar() async -> [Lane: [Int: Int64]] {
+        var all: [Lane: [Int: Int64]] = [:]
+        for lane in Lane.allCases {
+            for task in await session(lane).allTasks
+            where ChunkTag(task.taskDescription) != nil && task.state != .completed {
+                all[lane, default: [:]][task.taskIdentifier] = task.countOfBytesSent
+            }
+        }
+        return all
     }
 
     // MARK: - Handing a whole file to iOS

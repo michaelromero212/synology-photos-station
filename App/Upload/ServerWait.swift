@@ -60,5 +60,19 @@ extension TransferFailure {
         }
         return classify(error)
     }
+
+    /// Why a file couldn't be added, in words for the person who added it.
+    static func reason(for error: any Error) -> String {
+        if ofUpload(error) == .unreachable { return "The connection kept dropping partway." }
+        switch error {
+        case FrameStationClientError.http(_, nil), UploadError.chunkRejected:
+            return "Your NAS didn't accept it."
+        case let error as NSError where error.domain.contains("Photo"):
+            // PhotoKit's own errors name a domain and a number and no more.
+            return "Photos couldn't get the original. It may still be in iCloud."
+        default:
+            return error.localizedDescription
+        }
+    }
 }
 #endif
