@@ -69,6 +69,11 @@ private final class HostedPageViewController: UIPageViewController {
     }
 }
 
+/// One page, which knows whose it is after the coordinator has let go of it.
+private final class PageController<Page: View>: UIHostingController<Page> {
+    var itemID: UUID?
+}
+
 /// A pager that can actually be told where to go.
 ///
 /// `TabView(.page)` cannot, and that is why video auto-advance dead-ended: it
@@ -160,15 +165,22 @@ struct PagerView<Page: View>: UIViewControllerRepresentable {
             [target], direction: to >= from ? .forward : .reverse,
             animated: !focus.consumeCut()
         )
+        context.coordinator.keepPages(near: focus.currentID)
     }
 
     @MainActor
     final class Coordinator: NSObject, UIPageViewControllerDataSource,
                              UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
         var parent: PagerView
-        /// Built once per item and kept, so paging back to a photo doesn't
-        /// re-download its preview.
-        private var hosted: [UUID: UIHostingController<Page>] = [:]
+        /// The page on screen and those close to it, kept so that paging back
+        /// finds them as they were. See `keepPages`.
+        private var kept: [UUID: PageController<Page>] = [:]
+        /// How many are kept each side.
+        private let reach = 2
+        /// Every page there still is. UIKit holds on to a page or two of its
+        /// own, and handed a second one for the same photo it would show the
+        /// one while the viewer looked for the other.
+        private let alive = NSMapTable<NSUUID, PageController<Page>>.strongToWeakObjects()
         private var dismissPan: UIPanGestureRecognizer?
         private weak var pagingPan: UIPanGestureRecognizer?
 
@@ -276,20 +288,40 @@ struct PagerView<Page: View>: UIViewControllerRepresentable {
             recognizer === dismissPan && other !== pagingPan
         }
 
-        func controller(for id: UUID) -> UIHostingController<Page>? {
+        func controller(for id: UUID) -> UIViewController? {
             guard let item = parent.items.first(where: { $0.id == id }) else { return nil }
-            if let existing = hosted[id] { return existing }
-            let created = UIHostingController(rootView: parent.page(item))
+            if let existing = alive.object(forKey: id as NSUUID) {
+                kept[id] = existing
+                return existing
+            }
+            let created = PageController(rootView: parent.page(item))
+            created.itemID = id
             created.view.backgroundColor = parent.transparent ? .clear : .black
             // The viewer runs edge to edge under floating chrome.
             created.safeAreaRegions = []
-            hosted[id] = created
+            alive.setObject(created, forKey: id as NSUUID)
+            kept[id] = created
             return created
         }
 
         func index(of controller: UIViewController) -> Int? {
-            guard let id = hosted.first(where: { $0.value === controller })?.key else { return nil }
+            guard let id = (controller as? PageController<Page>)?.itemID else { return nil }
             return parent.items.firstIndex { $0.id == id }
+        }
+
+        /// Lets go of the pages well behind the one on screen.
+        ///
+        /// They were all kept for as long as the viewer was open. Each holds a
+        /// picture, and one left by a cut to the next clip still holds that
+        /// clip's player: off screen by then, it never hears that it should
+        /// put it down.
+        func keepPages(near id: UUID) {
+            guard let index = parent.items.firstIndex(where: { $0.id == id }) else { return }
+            let near = parent.items[
+                max(0, index - reach)...min(parent.items.count - 1, index + reach)
+            ]
+            let wanted = Set(near.map(\.id))
+            kept = kept.filter { wanted.contains($0.key) }
         }
 
         // MARK: - Data source
@@ -342,6 +374,7 @@ struct PagerView<Page: View>: UIViewControllerRepresentable {
             guard completed, let showing = controller.viewControllers?.first,
                   let index = index(of: showing) else { return }
             parent.focus.currentID = parent.items[index].id
+            keepPages(near: parent.items[index].id)
         }
     }
 }

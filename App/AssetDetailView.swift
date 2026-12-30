@@ -247,11 +247,13 @@ final class ViewerModelCache {
         return created
     }
 
-    /// Lets go of the pictures of every photo but these. A television pages
-    /// through an album for as long as somebody holds the remote, and each
-    /// picture is several megabytes of memory it never gave back.
-    func releaseImages(except kept: Set<UUID>) {
-        for (id, model) in byID where !kept.contains(id) { model.releaseImages() }
+    /// Lets go of the pictures of every photo more than four away. People page
+    /// through an album for as long as they like, and each picture is several
+    /// megabytes of memory it never gave back.
+    func releaseImages(farFrom id: UUID, in pages: [TimelineItem]) {
+        guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
+        let near = Set(pages[max(0, index - 4)...min(pages.count - 1, index + 4)].map(\.id))
+        for (id, model) in byID where !near.contains(id) { model.releaseImages() }
     }
 }
 
@@ -984,10 +986,8 @@ struct AssetDetailView: View {
         await cache.model(for: item, spaceID: space(of: item).id)
             .load(loader: session.loader, client: session.client)
         let pages = tvPages
-        guard !Task.isCancelled, let index = pages.firstIndex(where: { $0.id == item.id })
-        else { return }
-        let near = pages[max(0, index - 4)...min(pages.count - 1, index + 4)]
-        cache.releaseImages(except: Set(near.map(\.id)))
+        guard !Task.isCancelled, pages.contains(where: { $0.id == item.id }) else { return }
+        cache.releaseImages(farFrom: item.id, in: pages)
         await joinNextDays()
         for offset in [1, -1] {
             guard !Task.isCancelled, let next = neighbor(by: offset), next.mediaType != .video
@@ -1766,7 +1766,9 @@ struct AssetDetailView: View {
         focusReport?.cancel()
         focusReport = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, reportedFocus != currentItem.id else { return }
+            guard !Task.isCancelled else { return }
+            cache.releaseImages(farFrom: currentItem.id, in: pages)
+            guard reportedFocus != currentItem.id else { return }
             reportedFocus = currentItem.id
             onFocus(currentItem)
         }

@@ -47,6 +47,42 @@ struct TelevisionCouldNotPlay: LocalizedError {
 }
 #endif
 
+/// A player's clock, ten times a second, for as long as this is held.
+///
+/// The player keeps itself alive until its clock is taken away again, clip and
+/// all. Closing the viewer drops its clips without stopping them, so every one
+/// watched stayed open until the app was quit: a phone back in the app asked
+/// the NAS for forty of them at once (2026-12-29).
+private final class PlayerClock {
+    private let player: AVPlayer
+    private let token: Any
+
+    init(_ player: AVPlayer, tick: @escaping (CMTime) -> Void) {
+        self.player = player
+        token = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main, using: tick
+        )
+    }
+
+    deinit { player.removeTimeObserver(token) }
+}
+
+/// Something a clip watches for, for as long as this is held.
+///
+/// The system keeps what it is told to call until it is told to stop, and some
+/// of these hold the clip. See `PlayerClock`.
+private final class Watch {
+    private let token: any NSObjectProtocol
+
+    init(_ name: Notification.Name, of object: AnyObject?, act: @escaping (Notification) -> Void) {
+        token = NotificationCenter.default.addObserver(
+            forName: name, object: object, queue: .main, using: act
+        )
+    }
+
+    deinit { NotificationCenter.default.removeObserver(token) }
+}
+
 /// Fetches a signed URL and plays it.
 ///
 /// Direct play: the stored file is streamed as-is over HTTP Range, so a 4K clip
@@ -89,15 +125,16 @@ final class VideoPlaybackModel {
     /// after a reconnect starts the way it was left.
     private(set) var isMuted = false
 
-    @ObservationIgnored private var observer: Any?
-    @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
+    /// The player's clock, telling this clip where it is. See `PlayerClock`.
+    @ObservationIgnored private var observer: PlayerClock?
+    @ObservationIgnored private var endObserver: Watch?
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
-    @ObservationIgnored private var stallObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var stallObserver: Watch?
     /// Notes in the log that a stalled clip has enough to go on. See
     /// `trackItem`.
     @ObservationIgnored private var recoveryObserver: NSKeyValueObservation?
     /// Records each stutter for the exported report.
-    @ObservationIgnored private var stalledObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var stalledObserver: Watch?
     /// The link the player holds, so a stall can be asked about. See
     /// `checkLinkWhileStalled`.
     @ObservationIgnored private var linkURL: URL?
@@ -109,16 +146,16 @@ final class VideoPlaybackModel {
     @ObservationIgnored private var waitingSince: Date?
     @ObservationIgnored private var startObserver: NSKeyValueObservation?
     /// Each size a stream ladder plays, as the player changes it.
-    @ObservationIgnored private var accessLogObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var accessLogObserver: Watch?
     /// Jumps made with a television's own controls. See `noteJump`.
-    @ObservationIgnored private var jumpObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var jumpObserver: Watch?
     @ObservationIgnored private var loggedVariantBitrate: Double = 0
     #if DEBUG
     // Streaming diagnostics, console-only — see `diagnose`.
     @ObservationIgnored private var diagBufferEmpty: NSKeyValueObservation?
     @ObservationIgnored private var diagKeepUp: NSKeyValueObservation?
     @ObservationIgnored private var diagTimeControl: NSKeyValueObservation?
-    @ObservationIgnored private var diagStalled: (any NSObjectProtocol)?
+    @ObservationIgnored private var diagStalled: Watch?
     #endif
     /// The newest position asked for while a seek is already running.
     @ObservationIgnored private var pendingSeek: CMTime = .invalid
@@ -221,7 +258,7 @@ final class VideoPlaybackModel {
     @ObservationIgnored private var soundOutages = 0
     @ObservationIgnored private var installedAt = Date.distantPast
     /// Play and pause pressed on the remote. See `trackRemote`.
-    @ObservationIgnored private var remoteObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var remoteObserver: Watch?
 
     /// Every clip the app holds, for what happens to all of them at once: the
     /// sound system going down, and the app being left.
@@ -647,7 +684,6 @@ final class VideoPlaybackModel {
     /// screen as `outgoing` if it has a picture there to keep. One already
     /// covering for an earlier link stays, and this one, never shown, goes.
     private func handOver(from previous: AVPlayer) {
-        if let observer { previous.removeTimeObserver(observer) }
         observer = nil
         startObserver?.invalidate()
         startObserver = nil
@@ -1268,9 +1304,7 @@ final class VideoPlaybackModel {
     /// here, a clip paused with it stays paused when it has to be opened again,
     /// and one played with it is watched for getting stuck.
     private func trackRemote(_ player: AVPlayer) {
-        remoteObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayer.rateDidChangeNotification, object: player, queue: .main
-        ) { [weak self] note in
+        remoteObserver = Watch(AVPlayer.rateDidChangeNotification, of: player) { [weak self] note in
             // A clip that stopped for any other reason still wants to play.
             let isPressed = note.userInfo?[AVPlayer.rateDidChangeReasonKey]
                 as? AVPlayer.RateDidChangeReason == .setRateCalled
@@ -1285,7 +1319,6 @@ final class VideoPlaybackModel {
     }
 
     private func untrackRemote() {
-        if let remoteObserver { NotificationCenter.default.removeObserver(remoteObserver) }
         remoteObserver = nil
     }
 
@@ -1359,9 +1392,7 @@ final class VideoPlaybackModel {
     }
 
     private func track(_ player: AVPlayer) {
-        observer = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main
-        ) { [weak self] time in
+        observer = PlayerClock(player) { [weak self] time in
             MainActor.assumeIsolated {
                 // Ignored while a seek is in flight, as well as while a finger
                 // owns the scrubber. `skip` moves `position` to where it is
@@ -1406,10 +1437,7 @@ final class VideoPlaybackModel {
     /// the same player — is watched the same way. See `install`.
     private func trackItem(_ item: AVPlayerItem, on player: AVPlayer) {
         untrackItem()
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item, queue: .main
-        ) { [weak self] _ in
+        endObserver = Watch(.AVPlayerItemDidPlayToEndTime, of: item) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.isPlaying = false
                 self?.hasFinished = true
@@ -1456,9 +1484,7 @@ final class VideoPlaybackModel {
         // thing still to be fixed and it happens where Xcode cannot watch, so
         // each one is recorded with what the connection was managing at the
         // time — `measure` reads AVFoundation's own accounting.
-        stalledObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
-        ) { [weak self] _ in
+        stalledObserver = Watch(.AVPlayerItemPlaybackStalled, of: item) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 Diagnostics.shared.log(.stall, "Stalled at \(Self.mmss(self.position))")
@@ -1470,15 +1496,11 @@ final class VideoPlaybackModel {
             }
         }
 
-        jumpObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main
-        ) { [weak self] _ in
+        jumpObserver = Watch(AVPlayerItem.timeJumpedNotification, of: item) { [weak self] _ in
             MainActor.assumeIsolated { self?.noteJump() }
         }
 
-        accessLogObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemNewAccessLogEntry, object: item, queue: .main
-        ) { [weak self] _ in
+        accessLogObserver = Watch(.AVPlayerItemNewAccessLogEntry, of: item) { [weak self] _ in
             MainActor.assumeIsolated { self?.noteVariant(item) }
         }
 
@@ -1486,10 +1508,7 @@ final class VideoPlaybackModel {
         diagnose(player)
         #endif
 
-        stallObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: item, queue: .main
-        ) { [weak self] note in
+        stallObserver = Watch(.AVPlayerItemFailedToPlayToEndTime, of: item) { [weak self] note in
             let failure = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? (any Error)
             MainActor.assumeIsolated {
                 self?.itemFailed(item, failure, while: "playing")
@@ -1671,11 +1690,6 @@ final class VideoPlaybackModel {
     }
 
     private func untrackItem() {
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
-        if let stalledObserver { NotificationCenter.default.removeObserver(stalledObserver) }
-        if let accessLogObserver { NotificationCenter.default.removeObserver(accessLogObserver) }
-        if let jumpObserver { NotificationCenter.default.removeObserver(jumpObserver) }
         statusObserver?.invalidate()
         recoveryObserver?.invalidate()
         linkCheck?.cancel()
@@ -1977,9 +1991,9 @@ final class VideoPlaybackModel {
         diagBufferEmpty = item.observe(\.isPlaybackBufferEmpty, options: [.new]) { item, _ in
             if item.isPlaybackBufferEmpty { print("🎬 buffer EMPTY (stalling)") }
         }
-        diagStalled = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
-        ) { _ in print("🎬 PLAYBACK STALLED — buffer ran dry mid-play") }
+        diagStalled = Watch(.AVPlayerItemPlaybackStalled, of: item) { _ in
+            print("🎬 PLAYBACK STALLED — buffer ran dry mid-play")
+        }
 
         guard Self.verboseDiagnostics else { return }
 
@@ -2033,7 +2047,6 @@ final class VideoPlaybackModel {
         startWatch?.cancel()
         startWatch = nil
         isReconnecting = false
-        if let observer { player?.removeTimeObserver(observer) }
         observer = nil
         startObserver?.invalidate()
         startObserver = nil
@@ -2043,7 +2056,6 @@ final class VideoPlaybackModel {
         diagBufferEmpty = nil
         diagKeepUp = nil
         diagTimeControl = nil
-        if let diagStalled { NotificationCenter.default.removeObserver(diagStalled) }
         diagStalled = nil
         #endif
         pendingSeek = .invalid
@@ -2053,7 +2065,11 @@ final class VideoPlaybackModel {
         sound = nil
         if let player { TVPlayers.putBack(player, isSound: lastError == nil && !needsFreshPlayer) }
         #else
+        // Emptied, not only paused. Its page may still have the player, and a
+        // player with a clip in it keeps the clip's place in memory and asks
+        // the NAS for more of it whenever the app comes back.
         player?.pause()
+        player?.replaceCurrentItem(with: nil)
         #endif
         player = nil
         isShownOnPage = false

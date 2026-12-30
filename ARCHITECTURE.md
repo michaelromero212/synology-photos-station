@@ -2232,11 +2232,19 @@ pager was in the wrong place and call `setViewControllers` back to the start of
 the swipe, canceling it a frame before it committed. Hence `isTransitioning`.
 
 **Only one video plays at a time**, and that is enforced by `VideoPreloader.playOnly`
-rather than by the player view disappearing. The pages are hosted in view
-controllers built once and kept, so a page scrolling away does not reliably tear
-its player down — a clip left running off-screen keeps its audio going and plays
-itself to the end, so returning to it lands on a black frame at `-0:00`. On an Apple TV
-it closes the others instead of pausing them (see "Video on an Apple TV").
+rather than by the player view disappearing. The pages near the one on screen are
+kept, so a page scrolling away does not reliably tear its player down — a clip
+left running off-screen keeps its audio going and plays itself to the end, so
+returning to it lands on a black frame at `-0:00`. On an Apple TV it closes the
+others instead of pausing them (see "Video on an Apple TV").
+
+**A closed viewer closes its videos.** `AVPlayer` keeps itself alive until its
+time observer is removed, and a notification block that names its item keeps the
+item. Nothing removed either when the viewer closed, so every clip watched stayed
+open until the app was quit, and coming back to the app made the NAS answer for
+all of them at once: 46 on 2026-12-29. `PlayerClock` and `Watch` end with the
+model that holds them. The pager keeps two pages each side of the one on screen
+and lets the rest go.
 
 ### Deletion has two independent axes
 
