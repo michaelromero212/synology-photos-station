@@ -54,8 +54,8 @@ newuser(){
     -d "{\"code\":\"$c\",\"displayName\":\"$1\",\"deviceName\":\"$1-phone\",\"platform\":\"ios\"}" \
     | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["token"],d["personalSpace"]["id"],d["user"]["id"])'
 }
-read -r T1 P1 U1 <<< "$(newuser Michael)"
-read -r T2 P2 U2 <<< "$(newuser Morgan)"
+read -r T1 P1 U1 <<< "$(newuser Liam)"
+read -r T2 P2 U2 <<< "$(newuser Martin)"
 read -r T3 P3 U3 <<< "$(newuser Casey)"
 A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"; A3="Authorization: Bearer $T3"
 
@@ -87,8 +87,8 @@ put(){
 echo "=== 1. token registration ==="
 check "register returns 204" "204" \
   "$(code -X PUT "$API/v1/devices/push-token" -H "$A2" -H 'Content-Type: application/json' \
-      -d '{"apnsToken":"morgan-token-aaaa","environment":"sandbox"}')"
-check "stored on the device row" "morgan-token-aaaa" \
+      -d '{"apnsToken":"martin-token-aaaa","environment":"sandbox"}')"
+check "stored on the device row" "martin-token-aaaa" \
   "$(q "select apns_token from devices where user_id='$U2';")"
 check "environment stored" "sandbox" "$(q "select apns_env from devices where user_id='$U2';")"
 check "empty token rejected" "400" \
@@ -101,15 +101,15 @@ check "unauthenticated rejected" "401" \
 # The same token moving to another install must not leave two rows claiming it,
 # or that phone gets every notification twice.
 curl -s -X PUT "$API/v1/devices/push-token" -H "$A3" -H 'Content-Type: application/json' \
-  -d '{"apnsToken":"morgan-token-aaaa","environment":"sandbox"}' >/dev/null
+  -d '{"apnsToken":"martin-token-aaaa","environment":"sandbox"}' >/dev/null
 check "token moves, not duplicates" "1" \
-  "$(q "select count(*) from devices where apns_token='morgan-token-aaaa';")"
+  "$(q "select count(*) from devices where apns_token='martin-token-aaaa';")"
 check "now owned by the new device" "$(echo "$U3" | tr "A-Z" "a-z")" \
-  "$(q "select user_id from devices where apns_token='morgan-token-aaaa';")"
-# Put things back: Morgan holds a token, Casey does not.
+  "$(q "select user_id from devices where apns_token='martin-token-aaaa';")"
+# Put things back: Martin holds a token, Casey does not.
 curl -s -X DELETE "$API/v1/devices/push-token" -H "$A3" >/dev/null
 curl -s -X PUT "$API/v1/devices/push-token" -H "$A2" -H 'Content-Type: application/json' \
-  -d '{"apnsToken":"morgan-token-bbbb","environment":"sandbox"}' >/dev/null
+  -d '{"apnsToken":"martin-token-bbbb","environment":"sandbox"}' >/dev/null
 check "unregister clears it" "0" "$(q "select count(*) from devices where user_id='$U3' and apns_token is not null;")"
 
 echo
@@ -136,13 +136,13 @@ check "session notified" "1" "$(q "select count(*) from activity_sessions where 
 check "no delivery error" "" "$(q "select coalesce(notify_error,'') from activity_sessions where space_id='$FAM';")"
 
 TAIL=$(tail -n +"$MARK" "$LOG" 2>/dev/null)
-has "message names the uploader and counts" "Michael added 3 photos and 2 videos" "$TAIL"
+has "message names the uploader and counts" "Liam added 3 photos and 2 videos" "$TAIL"
 has "title is the space" "Family Shared" "$TAIL"
-has "sent to the member's token" "morgan-t" "$TAIL"
+has "sent to the member's token" "martin-t" "$TAIL"
 
 echo
 echo "=== 4. who does *not* get told ==="
-# Michael uploaded, so Michael must not be notified; Casey isn't a member.
+# Liam uploaded, so Liam must not be notified; Casey isn't a member.
 check "uploader has no token registered anyway" "0" \
   "$(q "select count(*) from devices where user_id='$U1' and apns_token is not null;")"
 check "exactly one push logged for the burst" "1" \
@@ -176,7 +176,7 @@ for i in $(seq 30); do
   [ "$(q "select count(*) from activity_sessions where space_id='$FAM' and notified_at is not null;")" = "2" ] && break
   sleep 1
 done
-has "singular reads correctly" "Michael added 1 photo" "$(tail -n +"$MARK3" "$LOG" 2>/dev/null)"
+has "singular reads correctly" "Liam added 1 photo" "$(tail -n +"$MARK3" "$LOG" 2>/dev/null)"
 
 MARK4=$(mark)
 put v1 "$FAM" "$A1" video
@@ -185,13 +185,13 @@ for i in $(seq 30); do
   sleep 1
 done
 V=$(tail -n +"$MARK4" "$LOG" 2>/dev/null)
-has "videos-only omits photos" "Michael added 1 video" "$V"
+has "videos-only omits photos" "Liam added 1 video" "$V"
 case "$V" in *"0 photos"*) bad "no zero counts in the text" "no '0 photos'" "$V";; *) ok "no zero counts in the text";; esac
 
 echo
 echo "=== 6. bulk collapses an initial backup ==="
 curl -s -X PUT "$API/v1/devices/push-token" -H "$A1" -H 'Content-Type: application/json' \
-  -d '{"apnsToken":"michael-token-cccc","environment":"production"}' >/dev/null
+  -d '{"apnsToken":"liam-token-cccc","environment":"production"}' >/dev/null
 q "insert into activity_sessions (space_id, user_id, photo_count, video_count, is_bulk, last_at)
    values ('$FAM','$U2',8240,0,true, now() - interval '1 hour');" >/dev/null
 MARK5=$(mark)
@@ -201,33 +201,33 @@ for i in $(seq 30); do
 done
 B=$(tail -n +"$MARK5" "$LOG" 2>/dev/null)
 has "bulk says items, not a photo tally" "backed up 8,240 items" "$B"
-has "names the bulk uploader" "Morgan backed up" "$B"
-# Morgan uploaded this one, so it goes to Michael and not back to Morgan.
+has "names the bulk uploader" "Martin backed up" "$B"
+# Martin uploaded this one, so it goes to Liam and not back to Martin.
 check "one recipient" "1" "$(echo "$B" | grep -c 'would have sent')"
-has "delivered to the other member" "michael-" "$B"
-case "$B" in *"morgan-t"*) bad "uploader not notified" "no 'morgan-t'" "$B";; *) ok "uploader not notified";; esac
+has "delivered to the other member" "liam-" "$B"
+case "$B" in *"martin-t"*) bad "uploader not notified" "no 'martin-t'" "$B";; *) ok "uploader not notified";; esac
 
 echo
 echo "=== 7. in-app activity feed ==="
-# Morgan is a member of Family Shared; Michael did most of the uploading.
+# Martin is a member of Family Shared; Liam did most of the uploading.
 F=$(curl -s "$API/v1/activity" -H "$A2")
-check "feed lists Michael's bursts" "3" "$(echo "$F" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["items"]))')"
+check "feed lists Liam's bursts" "3" "$(echo "$F" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["items"]))')"
 check "all unread at first" "3" "$(echo "$F" | jq '["unreadCount"]')"
-has "same wording as the push" "Michael added 3 photos and 2 videos" \
+has "same wording as the push" "Liam added 3 photos and 2 videos" \
   "$(echo "$F" | python3 -c 'import sys,json;print(" | ".join(i["summary"] for i in json.load(sys.stdin)["items"]))')"
-check "newest first" "Michael added 1 video" \
+check "newest first" "Liam added 1 video" \
   "$(echo "$F" | python3 -c 'import sys,json;print(json.load(sys.stdin)["items"][0]["summary"])')"
 check "names the space" "Family Shared" "$(echo "$F" | jq '["items"][0]["spaceName"]')"
 
-# Morgan's own bulk session must not appear in Morgan's own inbox.
+# Martin's own bulk session must not appear in Martin's own inbox.
 case "$(echo "$F" | python3 -c 'import sys,json;print(" ".join(i["user"]["displayName"] for i in json.load(sys.stdin)["items"]))')" in
-  *Morgan*) bad "own uploads excluded" "no 'Morgan'" "present";;
+  *Martin*) bad "own uploads excluded" "no 'Martin'" "present";;
   *) ok "own uploads excluded";;
 esac
 
-# Michael sees Morgan's bulk burst, and not his own.
+# Liam sees Martin's bulk burst, and not his own.
 FM=$(curl -s "$API/v1/activity" -H "$A1")
-check "Michael sees only Morgan's" "1" "$(echo "$FM" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["items"]))')"
+check "Liam sees only Martin's" "1" "$(echo "$FM" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["items"]))')"
 has "bulk wording carries through" "backed up 8,240 items" "$(echo "$FM" | jq '["items"][0]["summary"]')"
 
 # Casey is in no shared space.

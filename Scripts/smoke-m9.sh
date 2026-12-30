@@ -40,8 +40,8 @@ newuser(){ local c; c=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "In
   curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
    -d "{\"code\":\"$c\",\"displayName\":\"$1\",\"deviceName\":\"$1-phone\",\"platform\":\"ios\"}" \
    | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["token"],d["personalSpace"]["id"],d["user"]["id"])'; }
-read -r T1 P1 U1 <<< "$(newuser Michael)"
-read -r T2 P2 U2 <<< "$(newuser Morgan)"
+read -r T1 P1 U1 <<< "$(newuser Liam)"
+read -r T2 P2 U2 <<< "$(newuser Martin)"
 read -r T3 P3 U3 <<< "$(newuser Casey)"
 A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"; A3="Authorization: Bearer $T3"
 
@@ -103,8 +103,8 @@ check "unauthenticated is rejected" "401" "$(code "$API/v1/albums")"
 
 echo
 echo "=== 4. you can only collect what you can see ==="
-# S1 is Morgan's photo in a space Michael isn't in.
-S1=$(upload "$T2" "$P2" morgans-private)
+# S1 is Martin's photo in a space Liam isn't in.
+S1=$(upload "$T2" "$P2" martins-private)
 check "a stranger's photo is ignored" "2" \
   "$(curl -s -X POST "$API/v1/albums/$ALB/assets" -H "$A1" -H 'Content-Type: application/json' \
       -d "{\"spaceAssetIDs\":[\"$S1\"]}" | jq '["itemCount"]')"
@@ -122,17 +122,17 @@ SH=$(upload "$T1" "$FAM" shared-one)
 check "adding a shared photo works" "3" \
   "$(curl -s -X POST "$API/v1/albums/$ALB/assets" -H "$A1" -H 'Content-Type: application/json' \
       -d "{\"spaceAssetIDs\":[\"$SH\"]}" | jq '["itemCount"]')"
-# Morgan can see that photo in the shared space, but must not see the album.
+# Martin can see that photo in the shared space, but must not see the album.
 check "the photo is visible to the other member" "200" \
   "$(code -H "$A2" "$API/v1/assets/$(q "select asset_id from space_assets where id='$SH';")/original")"
 check "but the album still isn't" "404" "$(code "$API/v1/albums/$ALB" -H "$A2")"
 
 echo
 echo "=== 6. leaving a library takes its photos out of your albums ==="
-# Michael is removed from his own shared space by... make Morgan own one instead.
+# Liam is removed from his own shared space by... make Martin own one instead.
 FAM2=$(curl -s -X POST "$API/v1/spaces" -H "$A2" -H 'Content-Type: application/json' \
-  -d "{\"name\":\"Morgan Shared\",\"memberIDs\":[\"$U1\"]}" | jq '["id"]')
-SH2=$(upload "$T2" "$FAM2" morgan-shared)
+  -d "{\"name\":\"Martin Shared\",\"memberIDs\":[\"$U1\"]}" | jq '["id"]')
+SH2=$(upload "$T2" "$FAM2" martin-shared)
 curl -s -X POST "$API/v1/albums/$ALB/assets" -H "$A1" -H 'Content-Type: application/json' \
   -d "{\"spaceAssetIDs\":[\"$SH2\"]}" >/dev/null
 check "it joins the album" "4" "$(curl -s "$API/v1/albums/$ALB" -H "$A1" | jq '["itemCount"]')"

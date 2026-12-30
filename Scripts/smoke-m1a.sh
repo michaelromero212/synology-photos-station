@@ -76,7 +76,7 @@ CODE=$(invite)
 echo "  invite: $CODE"
 
 REDEEM=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$CODE\",\"displayName\":\"Michael\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
+  -d "{\"code\":\"$CODE\",\"displayName\":\"Liam\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
 TOKEN=$(echo "$REDEEM" | jq_get '["token"]')
 SPACE=$(echo "$REDEEM"  | jq_get '["personalSpace"]["id"]')
 USERID=$(echo "$REDEEM" | jq_get '["user"]["id"]')
@@ -229,7 +229,7 @@ echo
 echo "=== 13. another user cannot touch this session ==="
 CODE2=$(invite)
 T2=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$CODE2\",\"displayName\":\"Morgan\",\"deviceName\":\"iPad\",\"platform\":\"ipados\"}" | jq_get '["token"]')
+  -d "{\"code\":\"$CODE2\",\"displayName\":\"Martin\",\"deviceName\":\"iPad\",\"platform\":\"ipados\"}" | jq_get '["token"]')
 C5=$(curl -s -o /dev/null -w "%{http_code}" -X PUT "$API/v1/uploads/$UPLOAD/chunk/0" \
   -H "Authorization: Bearer $T2" --data-binary "@$FILES/chunks/0")
 check "HTTP 404 on foreign session" "404" "$C5"

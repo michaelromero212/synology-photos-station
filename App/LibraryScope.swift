@@ -83,7 +83,7 @@ extension AppSession {
             ?? SpaceDTO(id: id, kind: .shared, name: "", role: .viewer, memberCount: 0)
     }
 
-    /// A library's name for a sentence — "It stays in Romero Family" — or nil
+    /// A library's name for a sentence — "It stays in Rivera Family" — or nil
     /// for one this device doesn't know by name.
     func libraryName(id: UUID) -> String? {
         if let space = spaces.first(where: { $0.id == id }) { return space.name }

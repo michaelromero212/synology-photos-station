@@ -182,7 +182,7 @@ struct TimelineView: View {
         scope == .all ? .allLibraries(personal: space.id) : .library(space.id)
     }
 
-    /// The grid's name: the library's own ("Personal Space", "Romero Family"),
+    /// The grid's name: the library's own ("Personal Space", "Rivera Family"),
     /// or All Photos.
     private var gridTitle: String {
         scope == .all ? "All Photos" : space.name
@@ -1377,7 +1377,7 @@ struct TimelineView: View {
         }
     }
 
-    /// " from Romero Family": the library everything removed is in, which
+    /// " from Rivera Family": the library everything removed is in, which
     /// outside All Photos is always this grid's. Nothing when All Photos has
     /// picked from more than one; the message says which.
     private func removalPlace(_ targets: [TimelineItem]) -> String {

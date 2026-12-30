@@ -196,21 +196,21 @@ manifest(){ curl -s "$API${3:-/v1/library/timeline}?zoom=${2:-day}" -H "Authoriz
 M(){ $T "$@" < "$ROOT/manifest.json"; }
 
 # ---------------------------------------------------------------------------
-# People: Pat is you. Morgan and Lorie are family; Sam isn't.
+# People: Pat is you. Martin and Laura are family; Sam isn't.
 newuser(){ local c; c=$(cli invite | grep "Invite code:" | awk '{print $3}')
   curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
     -d "{\"code\":\"$c\",\"displayName\":\"$1\",\"deviceName\":\"$1-phone\",\"platform\":\"ios\"}" \
     | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["token"],d["personalSpace"]["id"].lower(),d["user"]["id"].lower())'; }
 read -r TP PP UP <<< "$(newuser "Pat Rivera")"
-read -r TM PM UM <<< "$(newuser "Morgan Hale")"
-read -r TL PL UL <<< "$(newuser "Lorie Hale")"
+read -r TM PM UM <<< "$(newuser "Martin Hale")"
+read -r TL PL UL <<< "$(newuser "Laura Hale")"
 read -r TS PS US <<< "$(newuser "Sam Ortiz")"
 AP="Authorization: Bearer $TP"; AM="Authorization: Bearer $TM"; AL="Authorization: Bearer $TL"
 [ -n "$PP" ] && [ -n "$PM" ] && [ -n "$PL" ] && [ -n "$PS" ] || { echo "setup failed: no library"; tail -20 "$ROOT/server.log"; exit 1; }
 space(){ curl -s -X POST "$API/v1/spaces" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
   -d "{\"name\":\"$2\",\"memberIDs\":$3}" | jq '["id"].lower()'; }
-# Family Shared (Morgan's, with Pat and Lorie) comes before Hale Cousins
-# (Lorie's, with Pat) by name. Grown-ups is Morgan's and Lorie's alone.
+# Family Shared (Martin's, with Pat and Laura) comes before Hale Cousins
+# (Laura's, with Pat) by name. Grown-ups is Martin's and Laura's alone.
 FS=$(space "$TM" "Family Shared" "[\"$UP\",\"$UL\"]")
 HC=$(space "$TL" "Hale Cousins" "[\"$UP\"]")
 GU=$(space "$TM" "Grown-ups" "[\"$UL\"]")
@@ -219,8 +219,8 @@ ALBUM=$(curl -s -X POST "$API/v1/albums" -H "$AM" -H 'Content-Type: application/
   -d "{\"name\":\"Beach friends\",\"memberIDs\":[\"$UP\"],\"spaceAssetIDs\":[]}" | jq '["id"]')
 ALB=$(q "SELECT space_id FROM albums WHERE id = '$ALBUM'")
 [ -n "$FS" ] && [ -n "$HC" ] && [ -n "$GU" ] && [ -n "$ALB" ] || { echo "setup failed: no shared library"; tail -20 "$ROOT/server.log"; exit 1; }
-for pair in "$PP Pat's" "$PM Morgan's" "$PL Lorie's" "$PS Sam's" "$FS FS" "$HC HC" "$GU GU" "$ALB ALB" \
-            "$UP Pat" "$UM Morgan" "$UL Lorie" "$US Sam"; do echo "$pair" >> "$NAMES"; done
+for pair in "$PP Pat's" "$PM Martin's" "$PL Laura's" "$PS Sam's" "$FS FS" "$HC HC" "$GU GU" "$ALB ALB" \
+            "$UP Pat" "$UM Martin" "$UL Laura" "$US Sam"; do echo "$pair" >> "$NAMES"; done
 
 # ---------------------------------------------------------------------------
 # Photos, as rows. put <name> <library> <by> <when> [option…] makes an asset
@@ -267,7 +267,7 @@ flush(){ psql -h 127.0.0.1 -p 55432 -U framestation -d $DB -q -v ON_ERROR_STOP=1
 named(){ echo "$1 $2" >> "$NAMES"; echo "$1 $3" >> "$FILES"; }
 
 echo "Setting the scene"
-# Pat's own: f1 (the family has it too), f8 (Morgan has it in his own
+# Pat's own: f1 (the family has it too), f8 (Martin has it in his own
 # library), two of his alone, a Live Photo, a RAW stacked under its JPEG, and
 # the morning of a two-place day.
 put p_f1   "$PP" "$UP" "2025-06-01 10:00:00" at=RESTON
@@ -283,7 +283,7 @@ put p_d2   "$PP" "$UP" "2026-05-03 11:00:00" at=RESTON
 flush
 # Family Shared: copies of f1, the Live Photo and the stack; f2 (also in
 # Hale Cousins and the album); f5 twice, the later placed first; f6 twice,
-# placed at once; one of Morgan's alone, one of Lorie's alone; the afternoon
+# placed at once; one of Martin's alone, one of Laura's alone; the afternoon
 # of that two-place day (and one with no place); and a day that's all its own.
 put fs_f1   "$FS" "$UM" "2025-06-01 10:00:00" at=RESTON file=p_f1
 put fs_live  "$FS" "$UM" "2025-06-04 09:00:00" at=RESTON live=L1 file=p_live
@@ -307,7 +307,7 @@ put fs_en   "$FS" "$UL" "2026-05-04 13:00:00"
 put fs_e3   "$FS" "$UL" "2026-05-04 14:00:00" at=RICHMOND
 put fs_e4   "$FS" "$UL" "2026-05-04 15:00:00" at=RICHMOND
 put fs_e5   "$FS" "$UL" "2026-05-04 16:00:00" at=RICHMOND
-# Hale Cousins: f2 again, f3 (also in the album), one of Lorie's alone.
+# Hale Cousins: f2 again, f3 (also in the album), one of Laura's alone.
 put hc_f2   "$HC" "$UL" "2025-06-10 12:00:00" at=RICHMOND file=fs_f2
 put hc_f3   "$HC" "$UL" "2025-06-14 12:00:00" at=RICHMOND
 put hc_l2   "$HC" "$UL" "2025-06-15 12:00:00" at=RICHMOND
@@ -316,8 +316,8 @@ put alb_f1  "$ALB" "$UM" "2025-06-01 10:00:00" at=RESTON file=p_f1
 put alb_f2  "$ALB" "$UM" "2025-06-10 12:00:00" at=RICHMOND file=fs_f2
 put alb_f3  "$ALB" "$UM" "2025-06-14 12:00:00" at=RICHMOND file=hc_f3
 put alb_f4  "$ALB" "$UM" "2025-06-16 12:00:00" at=RICHMOND
-# Where Pat isn't: Grown-ups and Sam's library hold f1 too; Morgan's own holds
-# f8 and f9, which he'll share; Lorie's own holds one of hers.
+# Where Pat isn't: Grown-ups and Sam's library hold f1 too; Martin's own holds
+# f8 and f9, which he'll share; Laura's own holds one of hers.
 put gu_f1   "$GU" "$UM" "2025-06-01 10:00:00" at=RESTON file=p_f1
 put gu_g1   "$GU" "$UM" "2025-06-20 12:00:00" at=RICHMOND
 put s_f1    "$PS" "$US" "2025-06-01 10:00:00" at=RESTON file=p_f1
@@ -359,7 +359,7 @@ check "f1: Family Shared and the album, never Grown-ups or Sam's" "FS,ALB" "$(W 
 check "f2: Hale Cousins and the album" "HC,ALB" "$(W others fs_f2)"
 check "f3: the album" "ALB" "$(W others hc_f3)"
 check "f4, only in the album: nothing" "-" "$(W others alb_f4)"
-check "f8: not Morgan's own library" "-" "$(W others p_f8)"
+check "f8: not Martin's own library" "-" "$(W others p_f8)"
 check "a second copy in the same library isn't another library" "-" "$(W others fs_f5b)"
 check "the Live Photo: Family Shared" "FS" "$(W others p_live)"
 check "the stack: Family Shared" "FS" "$(W others p_jpg)"
@@ -379,7 +379,7 @@ check "a key that names no day is an empty page" "[]" "$(curl -s "$API/v1/librar
 
 echo "Day areas"
 manifest "$TP" day
-check "Pat in Reston, Morgan in Richmond: two areas, the photo with no place with Morgan's" "Reston:2 Richmond:4" "$(M areas 2026-05-03)"
+check "Pat in Reston, Martin in Richmond: two areas, the photo with no place with Martin's" "Reston:2 Richmond:4" "$(M areas 2026-05-03)"
 day "$TP" 2026-05-03
 check "and the page groups them the same" "fs_d5:1 fs_dn:1 fs_d4:1 fs_d3:1 p_d2:0 p_d1:0" "$(P grouped)"
 manifest "$TP" day "/v1/spaces/$PP/timeline"
@@ -413,7 +413,7 @@ done
 manifest "$TS" day
 check "his two-place day has its areas" "Reston:1 Richmond:2" "$(M areas 2025-07-01)"
 walk "$TL" day
-check "Lorie sees Grown-ups' too, which Pat doesn't" "True" "$(python3 -c "
+check "Laura sees Grown-ups' too, which Pat doesn't" "True" "$(python3 -c "
 import json; d=json.load(open('$ROOT/walk.json')); print('$S_gu_g1' in [i['id'].lower() for i in d['items']])")"
 
 echo "Changes, as All shows them"
@@ -430,29 +430,29 @@ walk "$TP" day
 check "still 26" "26 26" "$(W total)"
 check "f1 shown from Family Shared" "FS" "$(W field fs_f1 spaceID)"
 check "Pat's own library has one less" "7 7" "$(manifest "$TP" day "/v1/spaces/$PP/timeline"; M total)"
-# Morgan shares the f8 he has, which Pat has too: no new tile.
+# Martin shares the f8 he has, which Pat has too: no new tile.
 share(){ curl -s -o /dev/null -w '%{http_code}' -X POST "$API/v1/spaces/$2/assets/share" -H "Authorization: Bearer $1" \
   -H 'Content-Type: application/json' -d "{\"assetIDs\":[\"$3\"],\"destinationSpaceID\":\"$4\"}"; }
-check "Morgan shares his f8 to Family Shared" "200" "$(share "$TM" "$PM" "$A_m_f8" "$FS")"
+check "Martin shares his f8 to Family Shared" "200" "$(share "$TM" "$PM" "$A_m_f8" "$FS")"
 named "$(q "SELECT id FROM space_assets WHERE space_id = '$FS' AND asset_id = '$A_m_f8'")" fs_f8 p_f8
 changes "$TP" "$CURSOR1"; cp "$ROOT/changes.json" "$ROOT/changes2.json"
 check "Pat's copy stays the one shown: no new tile" "delete:fs_f8 insert:p_f8" "$(C changes)"
 check "his copy now says Family Shared has it" "FS" "$(C carried p_f8 otherLibraries)"
 CURSOR2=$(C page | awk '{print $1}')
-# Morgan shares f9, which Pat hasn't got: a new tile.
-check "Morgan shares f9" "200" "$(share "$TM" "$PM" "$A_m_f9" "$FS")"
+# Martin shares f9, which Pat hasn't got: a new tile.
+check "Martin shares f9" "200" "$(share "$TM" "$PM" "$A_m_f9" "$FS")"
 named "$(q "SELECT id FROM space_assets WHERE space_id = '$FS' AND asset_id = '$A_m_f9'")" fs_f9 m_f9
 changes "$TP" "$CURSOR2"; cp "$ROOT/changes.json" "$ROOT/changes3.json"
 check "it comes in" "insert:fs_f9" "$(C changes)"
 CURSOR3=$(C page | awk '{print $1}')
 # Into a library Pat isn't in: nothing for him.
-check "Morgan shares one to Grown-ups" "200" "$(share "$TM" "$PM" "$A_m_g2" "$GU")"
+check "Martin shares one to Grown-ups" "200" "$(share "$TM" "$PM" "$A_m_g2" "$GU")"
 changes "$TP" "$CURSOR3"
 check "Pat hears nothing of it" "none" "$(C changes)"
 check "and his cursor stays" "$CURSOR3 false 0" "$(C page)"
 named "$(q "SELECT id FROM space_assets WHERE space_id = '$GU' AND asset_id = '$A_m_g2'")" gu_g2 m_g2
 changes "$TM" "$CURSOR3"
-check "Morgan does, and his own copy stays the one shown" "delete:gu_g2 insert:m_g2" "$(C changes)"
+check "Martin does, and his own copy stays the one shown" "delete:gu_g2 insert:m_g2" "$(C changes)"
 walk "$TP" day
 check "27 now" "27 27" "$(W total)"
 check "replaying the changes over the first pages gives the pages now" "$(W shown)" \
@@ -563,8 +563,8 @@ serve "$RBIN" $PORT "$ROOT/scale.log"; SERVER=$STARTED
 psql -h 127.0.0.1 -p 55432 -U framestation -d $DB -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL' || { echo "scale seeding failed"; exit 1; }
 SELECT setseed(0.42);
 INSERT INTO users (id, display_name) VALUES
-  ('00000000-0000-0000-0000-00000000000a', 'Pat'), ('00000000-0000-0000-0000-00000000000b', 'Morgan'),
-  ('00000000-0000-0000-0000-00000000000c', 'Lorie'), ('00000000-0000-0000-0000-00000000000d', 'Sam');
+  ('00000000-0000-0000-0000-00000000000a', 'Pat'), ('00000000-0000-0000-0000-00000000000b', 'Martin'),
+  ('00000000-0000-0000-0000-00000000000c', 'Laura'), ('00000000-0000-0000-0000-00000000000d', 'Sam');
 INSERT INTO devices (user_id, name, platform, token_hash) VALUES
   ('00000000-0000-0000-0000-00000000000a', 'pat', 'ios', encode(sha256('scale-pat'), 'hex'));
 INSERT INTO spaces (id, kind, name, created_by) VALUES
@@ -572,7 +572,7 @@ INSERT INTO spaces (id, kind, name, created_by) VALUES
   ('10000000-0000-0000-0000-00000000000b', 'personal', 'Personal Space', '00000000-0000-0000-0000-00000000000b'),
   ('10000000-0000-0000-0000-00000000000c', 'personal', 'Personal Space', '00000000-0000-0000-0000-00000000000c'),
   ('10000000-0000-0000-0000-00000000000d', 'personal', 'Personal Space', '00000000-0000-0000-0000-00000000000d'),
-  ('20000000-0000-0000-0000-000000000001', 'shared', 'Romero Family', '00000000-0000-0000-0000-00000000000b'),
+  ('20000000-0000-0000-0000-000000000001', 'shared', 'Rivera Family', '00000000-0000-0000-0000-00000000000b'),
   ('30000000-0000-0000-0000-000000000001', 'album', 'Beach Week', '00000000-0000-0000-0000-00000000000b'),
   ('30000000-0000-0000-0000-000000000002', 'album', 'Cousins', '00000000-0000-0000-0000-00000000000c');
 INSERT INTO space_members (space_id, user_id, role) VALUES

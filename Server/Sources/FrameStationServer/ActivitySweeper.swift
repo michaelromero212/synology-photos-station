@@ -79,7 +79,7 @@ actor ActivitySweeper {
     /// `last_at` moves when an asset *finalizes*, and the backup queue uploads
     /// strictly one item at a time — so somebody who adds ten photos and then a
     /// 4 GB video goes silent by this measure for as long as the video takes.
-    /// The session closed mid-batch and the family got "Morgan added 10 photos",
+    /// The session closed mid-batch and the family got "Martin added 10 photos",
     /// then a second push for the video once it landed. One sitting, two
     /// notifications, which is the exact thing the sweeper exists to prevent.
     ///

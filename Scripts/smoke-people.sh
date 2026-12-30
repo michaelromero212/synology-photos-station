@@ -477,9 +477,9 @@ check "two photos of the cake say how old she turned" "Celebrating Emma's 2nd Bi
 lacks "and once read, they aren't listed again" "${BD[1]}" "$(written)"
 
 echo "Named for who it was"
-# The library begins in January 2022; Thomas first appears that May, which is
+# The library begins in January 2022; James first appears that May, which is
 # when he arrived. His birthday party every May 12 after, and a Christmas with
-# Emma, both of them Deems.
+# Emma, both of them Daltons.
 photo "dawn" 770 "2022-01-05" >/dev/null
 KB=(); for i in 1 2 3 4; do KB+=("$(photo "born$i" $((770 + i)) "2022-05-1$i" kid)"); done
 for y in 2023 2024 2025; do
@@ -489,11 +489,11 @@ done
 XM=(); for i in 1 2 3 4; do XM+=("$(photo "xmas$i" $((810 + i)) "2024-12-25" emma kid)"); done
 kid_count(){ q "SELECT count(DISTINCT pf.sha256) FROM person_faces pf WHERE pf.person_id = (SELECT pf2.person_id FROM person_faces pf2 JOIN assets a ON a.sha256 = pf2.sha256 WHERE a.id = '${KB[0]}' AND pf2.state IN ('auto', 'confirmed') LIMIT 1) AND pf.state IN ('auto', 'confirmed')"; }
 until_true 180 '[ "$(kid_count)" = "17" ]'
-check "Thomas is in his photos" "17" "$(kid_count)"
+check "James is in his photos" "17" "$(kid_count)"
 K=$(q "SELECT pf.person_id FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id = '${KB[0]}' AND pf.state IN ('auto', 'confirmed') LIMIT 1")
-curl -s -X PUT "$API/v1/spaces/$P1/people/$K" -H "$A1" -H 'Content-Type: application/json' -d '{"name":"Thomas Deem"}' >/dev/null
+curl -s -X PUT "$API/v1/spaces/$P1/people/$K" -H "$A1" -H 'Content-Type: application/json' -d '{"name":"James Dalton"}' >/dev/null
 curl -s -X PUT "$API/v1/spaces/$P1/people/$K/relation" -H "$A1" -H 'Content-Type: application/json' -d '{"relation":"son"}' >/dev/null
-curl -s -X PUT "$API/v1/spaces/$P1/people/$E" -H "$A1" -H 'Content-Type: application/json' -d '{"name":"Emma Deem"}' >/dev/null
+curl -s -X PUT "$API/v1/spaces/$P1/people/$E" -H "$A1" -H 'Content-Type: application/json' -d '{"name":"Emma Dalton"}' >/dev/null
 PARTIES=$(q "SELECT string_agg(a.id::text, ' ') FROM assets a JOIN person_faces pf ON pf.sha256 = a.sha256 AND pf.person_id = '$K' WHERE to_char(a.local_captured_at, 'MM-DD') = '05-12'")
 CAKES=$(python3 -c 'import json,sys; cake=[{"id":"birthday_cake","confidence":0.92},{"id":"candle","confidence":0.6}]; print(json.dumps({"analysisVersion":1,"modelVersion":"smoke","observations":[{"assetID":a.upper(),"labels":cake,"aesthetic":0.4,"isUtility":False,"peopleCount":1,"animalCount":0} for a in sys.argv[1].split()]}))' "$PARTIES")
 curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' -d "$CAKES" >/dev/null
@@ -501,11 +501,11 @@ TREES=$(python3 -c 'import json,sys; tree=[{"id":"christmas_tree","confidence":0
 curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' -d "$TREES" >/dev/null
 PAGE=$(curl -s "$API/v1/spaces/$P1/collections?date=2026-10-12" -H "$A1")
 OCCASIONS=$(echo "$PAGE" | python3 -c 'import sys,json; print([c["title"] for c in (json.load(sys.stdin).get("allOccasions") or [])])')
-has "a child's birthday says how old he turned" "Celebrating Thomas's 3rd Birthday" "$OCCASIONS"
-has "every year of it" "Celebrating Thomas's 1st Birthday" "$OCCASIONS"
-has "a family's Christmas takes their name" "Deem Christmas 2024" "$OCCASIONS"
-lacks "and no list of names under it" "with Emma and Thomas" "$(echo "$PAGE" | python3 -c 'import sys,json; print([c.get("subtitle") for c in (json.load(sys.stdin).get("allOccasions") or []) if "Christmas" in c["title"]])')"
-has "Over the Years knows whose birthday comes round" "Thomas's Birthday" "$(echo "$PAGE" | python3 -c 'import sys,json; print([t["title"] for t in (json.load(sys.stdin).get("traditions") or [])])')"
+has "a child's birthday says how old he turned" "Celebrating James's 3rd Birthday" "$OCCASIONS"
+has "every year of it" "Celebrating James's 1st Birthday" "$OCCASIONS"
+has "a family's Christmas takes their name" "Dalton Christmas 2024" "$OCCASIONS"
+lacks "and no list of names under it" "with Emma and James" "$(echo "$PAGE" | python3 -c 'import sys,json; print([c.get("subtitle") for c in (json.load(sys.stdin).get("allOccasions") or []) if "Christmas" in c["title"]])')"
+has "Over the Years knows whose birthday comes round" "James's Birthday" "$(echo "$PAGE" | python3 -c 'import sys,json; print([t["title"] for t in (json.load(sys.stdin).get("traditions") or [])])')"
 
 echo "At the cake"
 # A party where his mother is in more of the day's photos than he is, and he
@@ -520,24 +520,24 @@ CAKED=$(python3 -c 'import json,sys; cake=[{"id":"birthday_cake","confidence":0.
 curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' -d "$CAKED" >/dev/null
 until_true 60 '[ "$(q "SELECT count(*) FROM nas_faces f JOIN assets a ON a.sha256 = f.sha256 WHERE a.local_captured_at::date = '"'2026-05-14'"'")" = "12" ]'
 PAGE=$(curl -s "$API/v1/spaces/$P1/collections?date=2026-10-12" -H "$A1")
-check "whose birthday is whoever's at the cake, and how old he turned" "Celebrating Thomas's 4th Birthday" \
+check "whose birthday is whoever's at the cake, and how old he turned" "Celebrating James's 4th Birthday" \
   "$(echo "$PAGE" | python3 -c 'import sys,json; print(" ".join(c["title"] for c in (json.load(sys.stdin).get("allOccasions") or []) if c["key"] == "2026-05-14"))')"
 # His cake says 5 where first appearance says 4: the family's own word wins
 # (decided 2026-11-10). Read again as 2, younger than the four years he's
 # been in the photos, it can't be right, and first appearance stands.
 check "two of his cake photos say 5" "2" "$(wrote 1 5 "${AC[0]}" "${AC[1]}")"
-check "where the cake and first appearance disagree, the cake wins" "Celebrating Thomas's 5th Birthday" "$(party 2026-05-14)"
+check "where the cake and first appearance disagree, the cake wins" "Celebrating James's 5th Birthday" "$(party 2026-05-14)"
 check "read again, they say 2" "2" "$(wrote 2 2 "${AC[0]}" "${AC[1]}")"
-check "never younger than he's been in the photos" "Celebrating Thomas's 4th Birthday" "$(party 2026-05-14)"
+check "never younger than he's been in the photos" "Celebrating James's 4th Birthday" "$(party 2026-05-14)"
 echo "A clean face in each circle"
-# Four new photos of Thomas: a headshot, and three that the biggest face used
+# Four new photos of James: a headshot, and three that the biggest face used
 # to win with but that aren't one: blurry, turned away, at the photo's edge.
 n=860; for kind in side edge soft clean; do
   n=$((n + 1)); HEAD=$(photo "head-$kind" $n "2026-06-01" "kid@$kind")
   [ "$kind" = clean ] && CLEAN=$HEAD
 done
 until_true 180 '[ "$(kid_count)" = "25" ]'
-kid_face(){ curl -s "$API/v1/spaces/$P1/people" -H "$A1" | python3 -c 'import sys,json; print([p["face"] for p in json.load(sys.stdin)["people"] if p.get("name") == "Thomas Deem"][0])'; }
+kid_face(){ curl -s "$API/v1/spaces/$P1/people" -H "$A1" | python3 -c 'import sys,json; print([p["face"] for p in json.load(sys.stdin)["people"] if p.get("name") == "James Dalton"][0])'; }
 check "his circle is the headshot" "$(q "SELECT left(sha256, 12) FROM assets WHERE id = '$CLEAN'")-0-v6" "$(kid_face)"
 check "and its picture is served" "200 image/jpeg" \
   "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$API/v1/spaces/$P1/people/$K/face" -H "$A1")"
@@ -559,9 +559,9 @@ check "the owner's own birthday is the owner's" "Emma's Birthday" \
 curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/people/$E/me" -H "$A1" -H 'Content-Type: application/json' -d '{"isMe":false}'
 
 echo "A card shows whoever it names"
-# His report (2026-12-14): "Greg's Birthday" was a photo of two other people
-# and a dog, and Greg at his cake was "September 25, 2013 · with Greg". Two
-# of Thomas's birthdays, each with his cake photographed badly and two good
+# His report (2026-12-14): "Gavin's Birthday" was a photo of two other people
+# and a dog, and Gavin at his cake was "September 25, 2013 · with Gavin". Two
+# of James's birthdays, each with his cake photographed badly and two good
 # photos of Emma: the photos the page used to put first. One is four photos
 # in one minute, too short to be an album, so it can only be a featured
 # photo, and that photo can only be one of hers.
@@ -582,7 +582,7 @@ curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-
 PAGE=$(curl -s "$API/v1/spaces/$P1/collections?date=2026-10-12" -H "$A1")
 album(){ echo "$PAGE" | python3 -c 'import sys,json; print(" ".join("%s|%s" % (c["title"], c["coverAssetIDs"][0]) for c in (json.load(sys.stdin).get("allOccasions") or []) if c["key"] == sys.argv[1]))' "$1"; }
 LONGCARD=$(album 2024-06-20)
-check "the party long enough to be an album is his" "Thomas's Birthday" "${LONGCARD%%|*}"
+check "the party long enough to be an album is his" "James's Birthday" "${LONGCARD%%|*}"
 check "and its cover shows him, not the better photos of Emma" "yes" "$(shows_kid "${LONGCARD##*|}")"
 check "the short one isn't an album" "" "$(album 2024-06-12)"
 # Which photos are featured is dealt by the date; find a day that deals one
@@ -593,9 +593,9 @@ for n in $(seq 0 150); do
   FEAT=$(curl -s "$API/v1/spaces/$P1/collections?date=$d" -H "$A1" | python3 -c 'import sys,json; print(" ".join("%s|%s" % (c["title"], c["coverAssetIDs"][0]) for c in (json.load(sys.stdin).get("featured") or []) if c["key"] == "2024-06-12"))')
   [ -n "$FEAT" ] && break
 done
-check "a featured photo from a party too short for an album says whose it was" "Thomas's Birthday" "${FEAT%%|*}"
+check "a featured photo from a party too short for an album says whose it was" "James's Birthday" "${FEAT%%|*}"
 check "and shows him, though the photo featured was hers" "yes" "$(shows_kid "${FEAT##*|}")"
-TCOVER=$(echo "$PAGE" | python3 -c 'import sys,json; print(" ".join(t["coverAssetIDs"][0] for t in (json.load(sys.stdin).get("traditions") or []) if t["title"] == sys.argv[1]))' "Thomas's Birthday")
+TCOVER=$(echo "$PAGE" | python3 -c 'import sys,json; print(" ".join(t["coverAssetIDs"][0] for t in (json.load(sys.stdin).get("traditions") or []) if t["title"] == sys.argv[1]))' "James's Birthday")
 check "Over the Years shows whose birthday comes round" "yes" "$(shows_kid "$TCOVER")"
 
 echo "Faces in the family's photos"
@@ -654,7 +654,7 @@ listed = {tuple(line.rstrip("\n").split("\t")[1:]) for line in open(sys.argv[1])
 shown = {(c["key"], c["title"]) for c in (page.get("allTrips") or []) + (page.get("allOccasions") or [])}
 shown |= {(t["id"], t["title"]) for t in page.get("traditions") or []}
 print("nothing on the page" if not shown else "\n".join(sorted(" ".join(c) for c in shown - listed)))' "$ROOT/titles.txt")"
-has "a day too short for an album too" "Thomas's Birthday" "$(grep "2024-06-12" "$ROOT/titles.txt")"
+has "a day too short for an album too" "James's Birthday" "$(grep "2024-06-12" "$ROOT/titles.txt")"
 check "and nothing is saved" "$BEFORE" "$(standing)"
 SAME=$(titles --compare < "$ROOT/titles.txt")
 has "compared with itself, nothing would change" "Nothing would change." "$SAME"
@@ -662,8 +662,8 @@ has "compared with itself, nothing would change" "Nothing would change." "$SAME"
 CANDLES=$(q "SELECT count(*) FILTER (WHERE (l->>'confidence')::real >= 0.8) || ' of ' || count(*) FILTER (WHERE (l->>'confidence')::real >= 0.3)
   FROM nas_observations o, jsonb_array_elements(o.labels) AS l WHERE o.user_id = '$U1' AND l->>'id' = 'blowing_candles'")
 has "and how many photos the NAS read each moment in" "blowing_candles $CANDLES," "$SAME"
-has "compared with another version's, what's renamed is said" "June 12, 2024: Birthday party → Thomas's Birthday" \
-  "$(python3 -c 'import sys; print("".join(l.replace("Thomas\x27s Birthday", "Birthday party") if "2024-06-12" in l else l for l in open(sys.argv[1])))' "$ROOT/titles.txt" | titles --compare)"
+has "compared with another version's, what's renamed is said" "June 12, 2024: Birthday party → James's Birthday" \
+  "$(python3 -c 'import sys; print("".join(l.replace("James\x27s Birthday", "Birthday party") if "2024-06-12" in l else l for l in open(sys.argv[1])))' "$ROOT/titles.txt" | titles --compare)"
 q "UPDATE media_observations o SET tags = b.tags, vocabulary_version = b.vocabulary_version FROM seen_before b WHERE b.user_id = o.user_id AND b.sha256 = o.sha256"
 q "DROP TABLE seen_before"
 

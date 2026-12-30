@@ -352,7 +352,7 @@ faces are used for anything.
      made take them in. Nothing is guessed beyond the photos and what the
      owner said, and a name the owner gave an album is never touched.
      - A birthday party, a graduation, a wedding or a game that's plainly
-       somebody's is named for them: "Thomas's Birthday", "Emma's
+       somebody's is named for them: "James's Birthday", "Emma's
        Graduation", "Sam & Alex's Wedding", "Jack's Soccer Game". The place
        moves to the line under it. Whose it was goes by the photos that show
        it (the next point), and only where nobody is in those by who the
@@ -383,22 +383,22 @@ faces are used for anything.
        missed altogether is one when the NAS saw its moment, with somebody in
        it, in as many photos as the phone would have needed; a birthday, only
        with the cake in them, since families open presents around Christmas.
-     - With a child's age where it's plain: "Celebrating Thomas's 2nd
+     - With a child's age where it's plain: "Celebrating James's 2nd
        Birthday". Only for someone the owner called their child, grandchild,
        niece, nephew or cousin, first photographed at least two months into
        the library (which is when they arrived), and a whole number of years
        from then to within three weeks, 1 to 18.
      - Over the Years: a birthday that's plainly the same child's every year
-       becomes "Thomas's Birthday", and each year takes its age.
+       becomes "James's Birthday", and each year takes its age.
      - Christmas (Eve, Day), Thanksgiving, Easter and the Fourth of July take
-       the last name most of the people there share ("Deem Christmas 2023"),
+       the last name most of the people there share ("Dalton Christmas 2023"),
        or "Family" for three or more of the owner's family. Halloween plainly
-       one child's is "Thomas's Halloween 2023".
+       one child's is "James's Halloween 2023".
      - Otherwise, one or two people who are the focus (each in a third of
        the photos) go in the line under the title, by first name: "with
-       Thomas and Grandma". Never three or more. Since 2026-12-28 that shows
+       James and Grandma". Never three or more. Since 2026-12-28 that shows
        in the open album, not on its card.
-     - A card shows whoever it names (`showing`, 2026-12-14, after "Greg's
+     - A card shows whoever it names (`showing`, 2026-12-14, after "Gavin's
        Birthday" showed two other people and a dog). Its cover is a photo of
        the first person it names, their face big enough to be them (40
        pixels) and where the card shows it, with the others it names where a

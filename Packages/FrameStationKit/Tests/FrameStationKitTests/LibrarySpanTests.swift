@@ -223,7 +223,7 @@ final class LibrarySpanTests: XCTestCase {
     }
 
     func testOneEnormousDayTakesItsShareOfTheRail() {
-        // Romero Family on 2026-12-01: 1,673 photographs on one day of October
+        // Rivera Family on 2026-12-01: 1,673 photographs on one day of October
         // 2022, 213 videos on September 3, 2023, then three ordinary years.
         // Counted by days, 2023 began 2 days into 362 and was squeezed off the
         // top of the rail; measured, the big days are most of the library.

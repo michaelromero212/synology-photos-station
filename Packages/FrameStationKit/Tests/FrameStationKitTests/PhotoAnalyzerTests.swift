@@ -60,15 +60,15 @@ final class PhotoAnalyzerTests: XCTestCase {
 
     func testAnAgeIsReadFromDigitsOrdinalsAndWords() {
         XCTAssertEqual(PhotoAnalyzer.numbers(in: ["2"]), [2])
-        XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Happy 2nd Birthday Thomas!"]), [2])
+        XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Happy 2nd Birthday James!"]), [2])
         XCTAssertEqual(PhotoAnalyzer.numbers(in: ["TWO"]), [2])
         XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Happy Second Birthday"]), [2])
         XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Sweet 16"]), [16])
         XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Wild ONE"]), [1])
         XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Three-Rex"]), [3])
-        XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Thomas is 2 years old"]), [2])
+        XCTAssertEqual(PhotoAnalyzer.numbers(in: ["James is 2 years old"]), [2])
         XCTAssertEqual(PhotoAnalyzer.numbers(in: ["(2)", "\u{201C}Two\u{201D}"]), [2], "One age, said twice")
-        XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Happy Birthday Thomas"]), [])
+        XCTAssertEqual(PhotoAnalyzer.numbers(in: ["Happy Birthday James"]), [])
         XCTAssertEqual(PhotoAnalyzer.numbers(in: []), [])
     }
 
@@ -131,7 +131,7 @@ final class PhotoAnalyzerTests: XCTestCase {
             CTLineDraw(line, context)
         }
         draw("2", size: 240, y: 1300)
-        draw("Happy 2nd Birthday Thomas", size: 48, y: 900)
+        draw("Happy 2nd Birthday James", size: 48, y: 900)
         let image = try XCTUnwrap(context.makeImage())
         let data = NSMutableData()
         let destination = try XCTUnwrap(CGImageDestinationCreateWithData(

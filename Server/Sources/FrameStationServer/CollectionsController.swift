@@ -453,7 +453,7 @@ struct CollectionsController: RouteCollection {
         let people = try await peopleFound
 
         // Named for the people in them, where it plainly fits: "Celebrating
-        // Thomas's 2nd Birthday", "Deem Christmas 2023", "Jack's Soccer
+        // James's 2nd Birthday", "Dalton Christmas 2023", "Jack's Soccer
         // Game". Added as the page is drawn and never kept, so each name the
         // owner gives shows up at once, and goes again with it or with People.
         // A name the owner gave an album is never touched. See `naming`.
@@ -871,7 +871,7 @@ struct CollectionsController: RouteCollection {
         }
 
         /// What a family gathering is called after the people at it: the
-        /// last name most of them share ("Deem"), or "Family" for three or
+        /// last name most of them share ("Dalton"), or "Family" for three or
         /// more of the owner's family. Nil when neither is plain.
         var familyWord: String? {
             let there = ranked.filter { $0.photos >= 2 }
@@ -886,7 +886,7 @@ struct CollectionsController: RouteCollection {
     }
 
     /// The holidays a family gathers for, which a family's name suits:
-    /// "Deem Christmas 2023", "Family Thanksgiving 2024".
+    /// "Dalton Christmas 2023", "Family Thanksgiving 2024".
     static let gatheringHolidays: Set<String> = [
         "Christmas", "Christmas Eve", "Christmas Day", "Thanksgiving", "Easter", "Fourth of July",
     ]
@@ -912,15 +912,15 @@ struct CollectionsController: RouteCollection {
 
     /// A trip or an occasion, named for the people in it where it plainly
     /// fits, and never wordy:
-    /// - a birthday party plainly someone's: "Celebrating Thomas's 2nd
-    ///   Birthday", or "Thomas's Birthday" when his age isn't plain;
+    /// - a birthday party plainly someone's: "Celebrating James's 2nd
+    ///   Birthday", or "James's Birthday" when his age isn't plain;
     /// - a graduation, a wedding or a game: "Emma's Graduation", "Sam &
     ///   Alex's Wedding", "Jack's Soccer Game";
-    /// - a family holiday: "Deem Christmas 2023", "Family Thanksgiving 2024";
-    ///   Halloween plainly one child's: "Thomas's Halloween 2023".
+    /// - a family holiday: "Dalton Christmas 2023", "Family Thanksgiving 2024";
+    ///   Halloween plainly one child's: "James's Halloween 2023".
     ///
     /// Otherwise one or two people who are the focus go under the title:
-    /// "with Thomas", "with Thomas and Grandma". Never a list of everyone.
+    /// "with James", "with James and Grandma". Never a list of everyone.
     /// A name the owner gave the album is never changed.
     ///
     /// Says who the card names as well. See `Named`.
@@ -998,7 +998,7 @@ struct CollectionsController: RouteCollection {
         return nil
     }
 
-    /// "Celebrating Thomas's 2nd Birthday", or "Thomas's Birthday".
+    /// "Celebrating James's 2nd Birthday", or "James's Birthday".
     static func birthdayTitle(_ first: String, age: Int?) -> String {
         age.map { "Celebrating \(first)'s \(ordinal($0)) Birthday" } ?? "\(first)'s Birthday"
     }
@@ -1083,12 +1083,12 @@ struct CollectionsController: RouteCollection {
         return [.child, .grandchild, .nieceOrNephew, .cousin].contains(kind)
     }
 
-    /// "Thomas" from "Thomas Deem", "Grandma" from "Grandma Deem".
+    /// "James" from "James Dalton", "Grandma" from "Grandma Dalton".
     static func firstName(_ name: String) -> String {
         name.split(separator: " ").first.map(String.init) ?? name
     }
 
-    /// The family name in a name, when it has one: "Deem" from "Thomas Deem".
+    /// The family name in a name, when it has one: "Dalton" from "James Dalton".
     static func surname(_ name: String) -> String? {
         var words = name.split(separator: " ").map(String.init)
         if let last = words.last, ["Jr", "Jr.", "Sr", "Sr.", "II", "III", "IV"].contains(last) { words.removeLast() }
@@ -1113,8 +1113,8 @@ struct CollectionsController: RouteCollection {
     }
 
     /// Over the Years, named the same way: a birthday that's plainly the same
-    /// child's every year becomes "Thomas's Birthday", each year "Celebrating
-    /// Thomas's 2nd Birthday"; a family holiday's years take the family's
+    /// child's every year becomes "James's Birthday", each year "Celebrating
+    /// James's 2nd Birthday"; a family holiday's years take the family's
     /// name where it fits. A name the owner gave is never touched.
     ///
     /// Says who it names as well: the person a birthday comes round for, on
@@ -1387,8 +1387,8 @@ struct CollectionsController: RouteCollection {
         var home: String?
         /// Every day the person named, and every day their photos showed an
         /// event, of every year. `occasions` are only the newest sixty, and
-        /// a featured photo can be from any year: Greg at his cake in 2013
-        /// was "September 25, 2013 · with Greg" because his party was older
+        /// a featured photo can be from any year: Gavin at his cake in 2013
+        /// was "September 25, 2013 · with Gavin" because his party was older
         /// than all sixty (his screenshot, 2026-12-14). A party too short to
         /// be an album of its own is still what its day was.
         var named: [String: String] = [:]
@@ -4787,8 +4787,8 @@ struct CollectionsController: RouteCollection {
 
     /// A card's covers, led by a photo of whoever the card names.
     ///
-    /// "Greg's Birthday" was a featured photo of two other people and a dog
-    /// on his birthday, and "with Greg" a photo of Greg at his cake under
+    /// "Gavin's Birthday" was a featured photo of two other people and a dog
+    /// on his birthday, and "with Gavin" a photo of Gavin at his cake under
     /// the date (his screenshots, 2026-12-14). A card says who it's about
     /// and shows someone else, or shows someone and doesn't say so. So a
     /// card that names someone shows them: the first person it names

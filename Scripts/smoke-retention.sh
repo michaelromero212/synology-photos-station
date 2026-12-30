@@ -58,12 +58,12 @@ start_server
 
 c=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "Invite code:" | awk '{print $3}')
 R=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$c\",\"displayName\":\"Michael\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
+  -d "{\"code\":\"$c\",\"displayName\":\"Liam\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
 T=$(echo "$R" | jq '["token"]'); SP=$(echo "$R" | jq '["personalSpace"]["id"]')
 UM=$(echo "$R" | jq '["user"]["id"]')
 A="Authorization: Bearer $T"
 [ -n "$T" ] || { echo "could not authenticate"; tail -20 "$ROOT/server.log"; exit 1; }
-# Someone else on the same NAS, who shares nothing with Michael.
+# Someone else on the same NAS, who shares nothing with Liam.
 c=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "Invite code:" | awk '{print $3}')
 R2=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
   -d "{\"code\":\"$c\",\"displayName\":\"Neighbor\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
@@ -214,7 +214,7 @@ purge(){ curl -s -o /dev/null -X POST "$API/v1/spaces/$1/collections/deleted/pur
 pass(){ stop_server; start_server
   for _ in $(seq 1 60); do [ "$(grep -c 'retention: removed' "$ROOT/server.log")" -ge "$1" ] && break; sleep 0.5; done; }
 
-# The neighbor's library, which Michael is in, and one of Michael's own.
+# The neighbor's library, which Liam is in, and one of Liam's own.
 NS=$(curl -s -X POST "$API/v1/spaces" -H "$OTHER" -H 'Content-Type: application/json' \
   -d "{\"name\":\"Next door\",\"memberIDs\":[\"$UM\"]}" | jq '["id"]')
 FAM=$(curl -s -X POST "$API/v1/spaces" -H "$A" -H 'Content-Type: application/json' \

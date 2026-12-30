@@ -227,9 +227,9 @@ struct PersonBubble: View {
         VStack(spacing: 7) {
             FaceCircle(session: session, spaceID: spaceID, source: .person(person), diameter: diameter)
             // The whole name, never cut off: two lines where it needs them,
-            // broken between words ("Grandma / Deem"), and room for two kept
+            // broken between words ("Grandma / Dalton"), and room for two kept
             // under every face, named or not, so the faces line up along the
-            // row. A cut-off "Michael Ro…" looked unfinished (his word,
+            // row. A cut-off "Liam Ri…" looked unfinished (his word,
             // 2026-11-10).
             Text(caption)
                 .font(.footnote.weight(.medium))
@@ -938,7 +938,7 @@ struct PeopleQuestionBanner: View {
     }
 }
 
-/// "Found 12 more photos. Is this Morgan?" with a way into going through
+/// "Found 12 more photos. Is this Martin?" with a way into going through
 /// them. Not a question to answer on the spot, so there is no No.
 struct PeopleReviewBanner: View {
     let name: String
@@ -1250,7 +1250,7 @@ struct PersonView: View {
     }
 
     #if !os(tvOS)
-    /// "Is this Kathy Deem?" for the whole group, answered with one tap.
+    /// "Is this Carmen Dalton?" for the whole group, answered with one tap.
     private func maybeCard(_ maybe: PersonMaybe) -> some View {
         let stand = PersonSummary(id: maybe.id, name: maybe.name, photoCount: 0, face: maybe.face)
         return PeopleQuestionBanner(

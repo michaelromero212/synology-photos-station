@@ -17,8 +17,8 @@ public enum PushPayloadKey {
 /// Pure and shared so the phrasing is testable without APNs in the loop, and so
 /// the server and any future client-side preview can't drift.
 public enum ActivityMessage {
-    /// `"Morgan added 10 photos and 2 videos"`, or for an initial backup
-    /// `"Morgan backed up 8,240 items"`.
+    /// `"Martin added 10 photos and 2 videos"`, or for an initial backup
+    /// `"Martin backed up 8,240 items"`.
     public static func body(
         name: String, photos: Int, videos: Int, isBulk: Bool
     ) -> String {
@@ -33,7 +33,7 @@ public enum ActivityMessage {
         if photos > 0 { parts.append("\(photos) photo\(photos == 1 ? "" : "s")") }
         if videos > 0 { parts.append("\(videos) video\(videos == 1 ? "" : "s")") }
         // A session always has at least one item, but say something sane rather
-        // than "Morgan added " if it somehow doesn't.
+        // than "Martin added " if it somehow doesn't.
         guard !parts.isEmpty else { return "\(name) added something new" }
         return "\(name) added \(parts.joined(separator: " and "))"
     }

@@ -146,7 +146,7 @@ Redeem it. The returned `token` is shown exactly once — the server stores only
 its SHA-256 hash — so a real client persists it to the Keychain immediately:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8099/v1/auth/redeem -H 'Content-Type: application/json' -d '{"code":"XXXX-XXXX","displayName":"Michael","deviceName":"iPhone","platform":"ios"}'
+curl -s -X POST http://127.0.0.1:8099/v1/auth/redeem -H 'Content-Type: application/json' -d '{"code":"XXXX-XXXX","displayName":"Liam","deviceName":"iPhone","platform":"ios"}'
 ```
 
 ```bash

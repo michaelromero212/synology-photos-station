@@ -43,8 +43,8 @@ newuser(){ # displayName -> "token spaceID userID"
     -d "{\"code\":\"$c\",\"displayName\":\"$1\",\"deviceName\":\"$1-phone\",\"platform\":\"ios\"}" \
     | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["token"],d["personalSpace"]["id"],d["user"]["id"])'
 }
-read -r T1 P1 U1 <<< "$(newuser Michael)"
-read -r T2 P2 U2 <<< "$(newuser Morgan)"
+read -r T1 P1 U1 <<< "$(newuser Liam)"
+read -r T2 P2 U2 <<< "$(newuser Martin)"
 read -r T3 P3 U3 <<< "$(newuser Casey)"
 A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"; A3="Authorization: Bearer $T3"
 
@@ -117,11 +117,11 @@ echo
 echo "=== 7. attribution in the shared space ==="
 D=$(curl -s "$API/v1/spaces/$FAM/assets/$ASSET/detail" -H "$A2")
 check "shared space flagged"  "True"    "$(echo "$D" | jq '["isSharedSpace"]')"
-check "attributed to Michael" "Michael" "$(echo "$D" | jq '["uploadedBy"]["displayName"]')"
+check "attributed to Liam" "Liam" "$(echo "$D" | jq '["uploadedBy"]["displayName"]')"
 check "personal copy suppresses it" "False" \
   "$(curl -s "$API/v1/spaces/$P1/assets/$ASSET/detail" -H "$A1" | jq '["isSharedSpace"]')"
 check "contribution counted per member" "1" \
-  "$(curl -s "$API/v1/spaces/$FAM/members" -H "$A1" | python3 -c 'import sys,json;print(next(m["contributedCount"] for m in json.load(sys.stdin)["members"] if m["user"]["displayName"]=="Michael"))')"
+  "$(curl -s "$API/v1/spaces/$FAM/members" -H "$A1" | python3 -c 'import sys,json;print(next(m["contributedCount"] for m in json.load(sys.stdin)["members"] if m["user"]["displayName"]=="Liam"))')"
 
 echo
 echo "=== 8. a non-member is locked out entirely ==="

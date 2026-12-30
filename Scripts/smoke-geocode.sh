@@ -45,7 +45,7 @@ curl -s -o /dev/null "$API/health" || { echo "server didn't start:"; tail -20 "$
 
 CODE=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "Invite code:" | awk '{print $3}')
 R=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$CODE\",\"displayName\":\"Michael\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
+  -d "{\"code\":\"$CODE\",\"displayName\":\"Liam\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
 TOKEN=$(echo "$R" | jq_get '["token"]'); SPACE=$(echo "$R" | jq_get '["personalSpace"]["id"]')
 AUTH="Authorization: Bearer $TOKEN"
 

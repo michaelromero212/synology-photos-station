@@ -15,7 +15,7 @@ final class AssetDetailDecodingTests: XCTestCase {
         "latitude":38.3487,"mime":"image/jpeg","cameraMake":"Apple",
         "assetID":"B08073AD-E28C-475A-AB74-47FD03D075BC","focalLength":24,
         "dynamicRange":"standard","isFavorite":false,
-        "uploadedBy":{"id":"1092CC90-7BB7-4B20-9994-1E4C62DB761D","displayName":"Michael"},
+        "uploadedBy":{"id":"1092CC90-7BB7-4B20-9994-1E4C62DB761D","displayName":"Liam"},
         "capturedTZOffset":-14400,"isSharedSpace":false,"iso":64,
         "cameraModel":"iPhone 16 Pro Max","shutter":"1/268 s","height":5712,
         "id":"07C681CA-C4E3-4F59-9241-30BB8041E21D","width":4284}

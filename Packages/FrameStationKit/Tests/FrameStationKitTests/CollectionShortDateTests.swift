@@ -40,7 +40,7 @@ final class CollectionShortDateTests: XCTestCase {
 
     /// The date wherever it sits in the line, once a place moved ahead of it.
     func testDateAfterAPlace() {
-        XCTAssertEqual(short("Augusta, Georgia · March 3, 2020 · with Greg"), "MAR 3, 2020")
+        XCTAssertEqual(short("Augusta, Georgia · March 3, 2020 · with Gavin"), "MAR 3, 2020")
     }
 
     func testNoDateSaysNothing() {
@@ -48,7 +48,7 @@ final class CollectionShortDateTests: XCTestCase {
         XCTAssertNil(short(""))
         XCTAssertNil(short("Last there in 2019"))
         XCTAssertNil(short("Last 30 days"))
-        XCTAssertNil(short("Dranesville, Virginia · with Greg"))
+        XCTAssertNil(short("Dranesville, Virginia · with Gavin"))
         XCTAssertNil(short("12 years"))
         XCTAssertNil(short("Summer 2024"))
         // Days with no year aren't a date anyone can place.

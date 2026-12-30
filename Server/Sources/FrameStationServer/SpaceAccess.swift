@@ -74,7 +74,7 @@ enum ChangeLog {
 
 enum ActivityTracker {
     /// Rolls uploads up into a per-(space, user) session so M6 can send one
-    /// "Morgan added 10 photos and 2 videos" push instead of twelve.
+    /// "Martin added 10 photos and 2 videos" push instead of twelve.
     ///
     /// A session stays open while uploads keep arriving; the M6 sweeper closes
     /// it after five idle minutes and sends a single notification. `is_bulk`

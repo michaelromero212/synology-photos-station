@@ -993,7 +993,7 @@ The canonical album should reference the media by stable identity, not by a devi
 Bad:
 
 ```text
-/Users/Michael/Pictures/IMG_1234.JPG
+/Users/Liam/Pictures/IMG_1234.JPG
 ```
 
 Good:
@@ -1250,7 +1250,7 @@ Basic people detection may be used when useful for semantic understanding.
 Do not attempt to identify:
 
 ```text
-"This is Michael."
+"This is Liam."
 ```
 
 or:

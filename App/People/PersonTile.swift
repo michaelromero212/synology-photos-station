@@ -117,7 +117,7 @@ struct PersonTile: View {
                 )
                 // The whole name, never cut off: two lines where it needs
                 // them, and a little smaller only for a name too long for two.
-                // A cut-off "Michael Ro…" looked unfinished (his word,
+                // A cut-off "Liam Ri…" looked unfinished (his word,
                 // 2026-11-10).
                 Text(text)
                     .font(nameFont)

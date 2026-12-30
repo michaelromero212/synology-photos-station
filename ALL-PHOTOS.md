@@ -20,7 +20,7 @@ Status: built and shipped 2026-12-17 for the NAS, iPhone/iPad and Mac, and
   shared library), and every shared album, now and in the future. "This app is
   only going to shared with my immediate family."
 - **People is unchanged.** Faces in the family's photos join people you named
-  (he saw Thomas named in Morgan's photo on build 75 and said "Lets proceed").
+  (he saw James named in Martin's photo on build 75 and said "Lets proceed").
   Names stay per person; someone only in family photos gets no circle until
   you name them.
 - **The iPhone bar works like Photos in iOS 26** (his screenshots): on the
@@ -43,7 +43,7 @@ Status: built and shipped 2026-12-17 for the NAS, iPhone/iPad and Mac, and
    copy lives in, with that library's rules (a viewer-role member can't remove;
    removing a family photo removes it for everyone, and says so first).
 3. **Deleting your copy of a file the family also has removes only your copy.**
-   The confirmation says where it stays ("It stays in Romero Family"), and the
+   The confirmation says where it stays ("It stays in Rivera Family"), and the
    family's copy takes its place in All.
 4. **Family photos carry a small badge in All** (two people, a corner of the
    tile), like Apple's Shared Library indicator. Your own photos have none,

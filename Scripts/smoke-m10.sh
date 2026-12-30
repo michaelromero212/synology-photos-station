@@ -37,7 +37,7 @@ curl -s -o /dev/null "$API/health" || { echo "server didn't start:"; tail -20 "$
 
 c=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "Invite code:" | awk '{print $3}')
 R=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$c\",\"displayName\":\"Michael\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
+  -d "{\"code\":\"$c\",\"displayName\":\"Liam\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
 T=$(echo "$R" | jq '["token"]'); SP=$(echo "$R" | jq '["personalSpace"]["id"]')
 A="Authorization: Bearer $T"
 
@@ -89,7 +89,7 @@ echo
 echo "=== 5. who may remove ==="
 c2=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "Invite code:" | awk '{print $3}')
 T2=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$c2\",\"displayName\":\"Morgan\",\"deviceName\":\"m\",\"platform\":\"ios\"}" | jq '["token"]')
+  -d "{\"code\":\"$c2\",\"displayName\":\"Martin\",\"deviceName\":\"m\",\"platform\":\"ios\"}" | jq '["token"]')
 NEW=$(q "select asset_id from space_assets where space_id='$SP' and deleted_at is null limit 1;")
 check "a stranger cannot remove it" "404" \
   "$(code -X DELETE "$API/v1/spaces/$SP/assets/$NEW" -H "Authorization: Bearer $T2")"

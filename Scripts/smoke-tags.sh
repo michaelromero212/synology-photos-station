@@ -41,7 +41,7 @@ curl -s -o /dev/null "$API/health" || { echo "server didn't start:"; tail -20 "$
 
 c=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "Invite code:" | awk '{print $3}')
 R=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$c\",\"displayName\":\"Michael\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
+  -d "{\"code\":\"$c\",\"displayName\":\"Liam\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
 T=$(echo "$R" | jq '["token"]'); SP=$(echo "$R" | jq '["personalSpace"]["id"]')
 UID1=$(echo "$R" | jq '["user"]["id"]')
 A="Authorization: Bearer $T"
@@ -128,7 +128,7 @@ echo
 echo "=== 9. who may change them ==="
 c2=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "Invite code:" | awk '{print $3}')
 R2=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$c2\",\"displayName\":\"Morgan\",\"deviceName\":\"m\",\"platform\":\"ios\"}")
+  -d "{\"code\":\"$c2\",\"displayName\":\"Martin\",\"deviceName\":\"m\",\"platform\":\"ios\"}")
 T2=$(echo "$R2" | jq '["token"]'); UID2=$(echo "$R2" | jq '["user"]["id"]')
 A2="Authorization: Bearer $T2"
 check "a stranger cannot rate it" "404" \

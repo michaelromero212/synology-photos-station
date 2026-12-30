@@ -39,18 +39,18 @@ photo(){ # path
   vips copy "$SCRATCH/rebuild-n.v" "$1" >/dev/null 2>&1
 }
 
-MB="$LIB/homes/michael/Photos/MobileBackup"
+MB="$LIB/homes/liam/Photos/MobileBackup"
 photo "$MB/iPhone/2026/07/IMG_7001.jpg"
 photo "$MB/iPhone/2026/08/IMG_7002.jpg"
 # The other half of Synology's split: uploaded through the browser, so no
 # device folder. Both trees are one library — scanning only MobileBackup left
 # these behind.
-photo "$LIB/homes/michael/Photos/PhotoLibrary/2022/05/Screenshot (24).png"
+photo "$LIB/homes/liam/Photos/PhotoLibrary/2022/05/Screenshot (24).png"
 # Already in the flattened layout the server now writes.
-photo "$LIB/homes/michael/Photos/2026/09/IMG_7005.jpg"
-photo "$LIB/homes/morgan/Photos/MobileBackup/iPad/2026/07/IMG_8001.jpg"
+photo "$LIB/homes/liam/Photos/2026/09/IMG_7005.jpg"
+photo "$LIB/homes/martin/Photos/MobileBackup/iPad/2026/07/IMG_8001.jpg"
 # Nothing but PhotoLibrary — invisible to a MobileBackup-only scan.
-photo "$LIB/homes/greg/Photos/PhotoLibrary/2019/03/IMG_6001.jpg"
+photo "$LIB/homes/gavin/Photos/PhotoLibrary/2019/03/IMG_6001.jpg"
 photo "$LIB/shared/Family Shared/2026/07/IMG_9001.jpg"
 
 # A real capture date, so the rebuild can be checked against something it could
@@ -59,7 +59,7 @@ exiftool -overwrite_original -DateTimeOriginal="2026:07:18 11:05:00" \
   "$MB/iPhone/2026/07/IMG_7001.jpg" >/dev/null 2>&1
 
 # Things that must NOT come back.
-photo "$LIB/homes/michael/Documents/receipt.jpg"                    # not a library file
+photo "$LIB/homes/liam/Documents/receipt.jpg"                    # not a library file
 photo "$MB/iPhone/2026/07/@eaDir/IMG_7001.jpg"                      # Synology's own thumbnail
 photo "$MB/iPhone/2026/07/#recycle/IMG_7003.jpg"                    # deliberately deleted
 touch "$MB/iPhone/2026/07/notes.txt"                                # not media
@@ -76,7 +76,7 @@ echo
 echo "=== 1. a dry run writes nothing ==="
 OUT=$(rebuild --dry-run)
 check "it sees seven files" "1" "$(echo "$OUT" | grep -c 'Found:         7 files')"
-check "and all three people" "1" "$(echo "$OUT" | grep -c 'People:        greg, michael, morgan')"
+check "and all three people" "1" "$(echo "$OUT" | grep -c 'People:        gavin, liam, martin')"
 check "and the shared library" "1" "$(echo "$OUT" | grep -c 'Shared:        Family Shared')"
 check "but wrote no assets" "0" "$(q "select count(*) from assets;")"
 
@@ -91,7 +91,7 @@ check "seven placements" "7" "$(q "select count(*) from space_assets;")"
 echo
 echo "=== 3. the people came back ==="
 check "three accounts" "3" "$(q "select count(*) from users;")"
-check "named after their homes" "greg,michael,morgan" "$(q "select string_agg(dsm_username,',' order by dsm_username) from users;")"
+check "named after their homes" "gavin,liam,martin" "$(q "select string_agg(dsm_username,',' order by dsm_username) from users;")"
 # uid and home come from DSM, not from a folder name; sign-in fills them in.
 check "no invented DSM uid" "0" "$(q "select count(*) from users where dsm_uid is not null;")"
 check "one personal library each" "3" "$(q "select count(*) from spaces where kind='personal';")"
@@ -100,15 +100,15 @@ check "each owned by its person" "3" "$(q "select count(*) from space_members m 
 echo
 echo "=== 4. the photos are in the right libraries ==="
 mine(){ q "select count(*) from space_assets sa join spaces s on s.id=sa.space_id join users u on u.id=s.created_by where s.kind='personal' and u.dsm_username='$1';"; }
-check "michael has four" "4" "$(mine michael)"
-check "morgan has one" "1" "$(mine morgan)"
+check "liam has four" "4" "$(mine liam)"
+check "martin has one" "1" "$(mine martin)"
 # Both of Synology's trees, and the flattened one, are a single library.
-check "greg, who only ever used the browser" "1" "$(mine greg)"
+check "gavin, who only ever used the browser" "1" "$(mine gavin)"
 check "the PhotoLibrary half came too" "2" "$(q "select count(*) from assets where storage_path like '%/PhotoLibrary/%';")"
 check "and the flattened tree" "1" "$(q "select count(*) from assets where storage_path like '%/Photos/2026/09/%';")"
 check "the shared library has one" "1" "$(q "select count(*) from space_assets sa join spaces s on s.id=sa.space_id where s.kind='shared' and s.name='Family Shared';")"
 check "membership under the shared root is not guessed" "1" "$(q "select count(*) from space_members m join spaces s on s.id=m.space_id where s.kind='shared';")"
-check "and it says so" "1" "$(echo "$OUT" | grep -c '  Family Shared: greg (owner)$')"
+check "and it says so" "1" "$(echo "$OUT" | grep -c '  Family Shared: gavin (owner)$')"
 
 echo
 echo "=== 5. the file is the photo ==="
@@ -152,14 +152,14 @@ photo "$MB/iPhone/2026/09/IMG_7004.jpg"
 OUT3=$(rebuild)
 check "one new file indexed" "1" "$(echo "$OUT3" | grep -c 'Indexed: 1')"
 check "eight assets now" "8" "$(q "select count(*) from assets;")"
-check "michael has five" "5" "$(mine michael)"
+check "liam has five" "5" "$(mine liam)"
 
 echo
 echo "=== 11. the Personal folder the server writes now ==="
-photo "$LIB/homes/michael/Photos/Personal/2026/10/IMG_7010.jpg"
+photo "$LIB/homes/liam/Photos/Personal/2026/10/IMG_7010.jpg"
 OUT4=$(rebuild)
 check "it's indexed" "1" "$(echo "$OUT4" | grep -c 'Indexed: 1')"
-check "as michael's own" "6" "$(mine michael)"
+check "as liam's own" "6" "$(mine liam)"
 check "from where it lies" "1" "$(q "select count(*) from assets where storage_path like '%/Photos/Personal/2026/10/IMG_7010.jpg';")"
 
 echo
@@ -249,12 +249,12 @@ photo "$STAGE/IMG_9101.jpg"
 photo "$STAGE/IMG_9102.HEIC"; apple "$STAGE/IMG_9102.HEIC" $C
 video -metadata "com.apple.quicktime.content.identifier=$C" "$STAGE/IMG_9102.MOV"
 photo "$STAGE/IMG_9103.jpg"
-for who in michael morgan; do
+for who in liam martin; do
   mkdir -p "$LIB/homes/$who/Photos/Shared/$SS/2026/07"
   cp -p "$STAGE/IMG_9101.jpg" "$STAGE/IMG_9102.HEIC" "$STAGE/IMG_9102.MOV" \
     "$LIB/homes/$who/Photos/Shared/$SS/2026/07/"
 done
-cp -p "$STAGE/IMG_9103.jpg" "$LIB/homes/morgan/Photos/Shared/$SS/2026/07/"
+cp -p "$STAGE/IMG_9103.jpg" "$LIB/homes/martin/Photos/Shared/$SS/2026/07/"
 mkdir -p "$LIB/shared/$SS/2026/07"; cp -p "$STAGE/IMG_9101.jpg" "$LIB/shared/$SS/2026/07/"
 
 # where the one indexed copy of a photo is, below the library root
@@ -271,22 +271,22 @@ check "and none of it anyone's own" "0" \
   "$(q "select count(*) from space_assets sa join spaces s on s.id = sa.space_id join assets a on a.id = sa.asset_id
         where s.kind = 'personal' and a.storage_path like '%/Photos/Shared/%';")"
 check "the shared root's copy is the one indexed" "shared/$SS/2026/07/IMG_9101.jpg" "$(indexed IMG_9101.jpg)"
-check "else its owner's" "homes/michael/Photos/Shared/$SS/2026/07/IMG_9102.HEIC" "$(indexed IMG_9102.HEIC)"
-check "else that of whoever has it" "homes/morgan/Photos/Shared/$SS/2026/07/IMG_9103.jpg" "$(indexed IMG_9103.jpg)"
+check "else its owner's" "homes/liam/Photos/Shared/$SS/2026/07/IMG_9102.HEIC" "$(indexed IMG_9102.HEIC)"
+check "else that of whoever has it" "homes/martin/Photos/Shared/$SS/2026/07/IMG_9103.jpg" "$(indexed IMG_9103.jpg)"
 check "every other copy is its member's own" \
-  "michael IMG_9101.jpg, morgan IMG_9101.jpg, morgan IMG_9102.HEIC, morgan IMG_9102.MOV" \
+  "liam IMG_9101.jpg, martin IMG_9101.jpg, martin IMG_9102.HEIC, martin IMG_9102.MOV" \
   "$(q "select string_agg(u.dsm_username || ' ' || substring(be.path from '[^/]+$'), ', ' order by u.dsm_username, be.path)
         from browse_entries be join users u on u.id = be.user_id
         where be.path like '$LIB/homes/' || u.dsm_username || '/Photos/Shared/$SS/%';")"
 check "the Live Photo is one item, its copies in two homes" "tile motion" \
   "$(q "select string_agg(case when media_type = 'video' and live_group_id is not null then 'motion' else 'tile' end,
         ' ' order by media_type) from assets where storage_path like '%/IMG_9102.%';")"
-check "its members are whoever's home holds it" "michael:owner morgan:contributor" \
+check "its members are whoever's home holds it" "liam:owner martin:contributor" \
   "$(q "select string_agg(u.dsm_username || ':' || m.role, ' ' order by u.dsm_username)
         from space_members m join users u on u.id = m.user_id join spaces s on s.id = m.space_id where s.name = '$SS';")"
-check "and it says who they are" "1" "$(echo "$OUT7" | grep -c "  $SS: michael (owner), morgan$")"
+check "and it says who they are" "1" "$(echo "$OUT7" | grep -c "  $SS: liam (owner), martin$")"
 check "one only under the shared root still has just its owner" "1" \
-  "$(echo "$OUT7" | grep -c '  Family Shared: greg (owner)$')"
+  "$(echo "$OUT7" | grep -c '  Family Shared: gavin (owner)$')"
 OUT8=$(rebuild)
 check "a second run knows every copy" "1" "$(echo "$OUT8" | grep -c 'every file on disk is already indexed')"
 

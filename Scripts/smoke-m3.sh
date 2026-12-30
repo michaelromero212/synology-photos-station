@@ -44,13 +44,13 @@ new_user() { # displayName deviceName -> token
   curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
     -d "{\"code\":\"$code\",\"displayName\":\"$1\",\"deviceName\":\"$2\",\"platform\":\"ios\"}"
 }
-R=$(new_user Michael iPhone)
+R=$(new_user Liam iPhone)
 TOKEN=$(echo "$R" | jq_get '["token"]')
 SPACE=$(echo "$R" | jq_get '["personalSpace"]["id"]')
 UID1=$(echo "$R" | jq_get '["user"]["id"]')
 AUTH="Authorization: Bearer $TOKEN"
 
-R2=$(new_user Morgan iPad)
+R2=$(new_user Martin iPad)
 TOKEN2=$(echo "$R2" | jq_get '["token"]')
 UID2=$(echo "$R2" | jq_get '["user"]["id"]')
 AUTH2="Authorization: Bearer $TOKEN2"
@@ -169,7 +169,7 @@ echo "=== 7. asset detail: camera card + attribution ==="
 DET=$(curl -s "$API/v1/spaces/$SPACE/assets/$A1/detail" -H "$AUTH")
 check "dimensions"        "800" "$(echo "$DET" | jq_get '["width"]')"
 check "byte size present" "True" "$(python3 -c "print($(echo "$DET" | jq_get '["byteSize"]') > 0)")"
-check "uploader name"     "Michael" "$(echo "$DET" | jq_get '["uploadedBy"]["displayName"]')"
+check "uploader name"     "Liam" "$(echo "$DET" | jq_get '["uploadedBy"]["displayName"]')"
 check "personal space suppresses attribution" "False" "$(echo "$DET" | jq_get '["isSharedSpace"]')"
 check "tags empty"        "0" "$(echo "$DET" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["tags"]))')"
 
@@ -180,9 +180,9 @@ S2=$(put 9 "$FAMILY" "$TOKEN2" 800 600 "2026-07-20T11:00:00Z" 0)
 D1=$(curl -s "$API/v1/spaces/$FAMILY/assets/$S1/detail" -H "$AUTH")
 D2=$(curl -s "$API/v1/spaces/$FAMILY/assets/$S2/detail" -H "$AUTH")
 check "shared space flagged"      "True"    "$(echo "$D1" | jq_get '["isSharedSpace"]')"
-check "Michael's upload attributed" "Michael" "$(echo "$D1" | jq_get '["uploadedBy"]["displayName"]')"
-check "Morgan's upload attributed"  "Morgan"  "$(echo "$D2" | jq_get '["uploadedBy"]["displayName"]')"
-check "Morgan sees both in shared"  "2" \
+check "Liam's upload attributed" "Liam" "$(echo "$D1" | jq_get '["uploadedBy"]["displayName"]')"
+check "Martin's upload attributed"  "Martin"  "$(echo "$D2" | jq_get '["uploadedBy"]["displayName"]')"
+check "Martin sees both in shared"  "2" \
   "$(curl -s "$API/v1/spaces/$FAMILY/timeline/2026-07-20?zoom=day" -H "$AUTH2" | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["items"]))')"
 
 echo

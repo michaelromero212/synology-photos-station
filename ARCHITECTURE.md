@@ -343,7 +343,7 @@ family turns those off permanently after one night of it. `activity_sessions`
 accumulates counts per (space, user) while uploads keep arriving; the sweeper
 closes a session once it has been idle (default five minutes, `FRAMESTATION_ACTIVITY_IDLE_SECONDS`)
 and sends exactly one summary. Past 200 items `is_bulk` trips and the message
-collapses to "Morgan backed up 8,240 items" so a first-run device backup doesn't
+collapses to "Martin backed up 8,240 items" so a first-run device backup doesn't
 announce itself photo by photo.
 
 Closing and notifying are separate steps: the claiming `UPDATE` sets `closed_at`
@@ -800,7 +800,7 @@ CREATE TABLE users (
 CREATE TABLE devices (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name        text NOT NULL,             -- "Michael's iPhone"
+  name        text NOT NULL,             -- "Liam's iPhone"
   platform    text NOT NULL,             -- ios | ipados | macos | tvos
   apns_token  text,
   apns_env    text,                      -- sandbox | production
@@ -1224,7 +1224,7 @@ On each successful commit, upsert an `activity_sessions` row keyed
 for **5 minutes**, then sends **one** APNs push to every member of the space
 except the actor:
 
-> Morgan added 10 photos and 2 videos to Family Shared
+> Martin added 10 photos and 2 videos to Family Shared
 
 Use `apns-collapse-id` per session and a `thread-id` per space so repeat pushes
 coalesce in Notification Center rather than stacking.
@@ -1515,9 +1515,9 @@ event is that event, "Birthday party", even one too short to be an album.
 Only a day that was none of those is its place or its date. The place is the
 day's own where the photo has none, and the trip, the name and the event are
 any of them, however long ago: the page's own occasions are only the newest
-sixty, and Greg at his 2013 cake read "September 25, 2013 · with Greg" for
+sixty, and Gavin at his 2013 cake read "September 25, 2013 · with Gavin" for
 it (2026-12-14). Its people's names follow as Holidays & Occasions gives
-them: "Greg's Birthday". Where no photo that day says where it was, a
+them: "Gavin's Birthday". Where no photo that day says where it was, a
 holiday a family travels for is still its name: "Christmas 2012".
 
 **Trips taken every year are a tradition.** The same name less its year in
@@ -2413,7 +2413,7 @@ of watching progress bars before anything is evaluable.
 - ~~Face recognition and grouping~~ is under way since 2026-11-05. The NAS
   analyzes faces, scenes and video keyframes in shadow mode, and People is
   built: grouping, naming, "Is this Emma?", relationships, who's in each
-  photo and correcting it, albums named for the people in them ("Romero
+  photo and correcting it, albums named for the people in them ("Rivera
   Thanksgiving 2023"), and a switch that turns it all off. See [NAS-ANALYSIS.md](NAS-ANALYSIS.md).
 - Semantic/object search. The NAS's scene embeddings would make
   natural-language search possible; nothing uses them for that yet.

@@ -67,7 +67,7 @@ echo "  photo.jpg $(stat -f%z photo.jpg) bytes, clip.mov $(stat -f%z clip.mov) b
 # -------------------------------------------------------------------- auth ---
 CODE=$(invite)
 R=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$CODE\",\"displayName\":\"Michael\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
+  -d "{\"code\":\"$CODE\",\"displayName\":\"Liam\",\"deviceName\":\"iPhone\",\"platform\":\"ios\"}")
 TOKEN=$(echo "$R" | jq_get '["token"]'); SPACE=$(echo "$R" | jq_get '["personalSpace"]["id"]')
 AUTH="Authorization: Bearer $TOKEN"
 
@@ -170,7 +170,7 @@ echo
 echo "=== 8. access control ==="
 CODE2=$(invite)
 T2=$(curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$CODE2\",\"displayName\":\"Morgan\",\"deviceName\":\"iPad\",\"platform\":\"ipados\"}" | jq_get '["token"]')
+  -d "{\"code\":\"$CODE2\",\"displayName\":\"Martin\",\"deviceName\":\"iPad\",\"platform\":\"ipados\"}" | jq_get '["token"]')
 check "non-member gets 404 on thumb"    "404" "$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/assets/$PHOTO/thumb" -H "Authorization: Bearer $T2")"
 check "non-member gets 404 on original" "404" "$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/assets/$PHOTO/original" -H "Authorization: Bearer $T2")"
 check "unauthenticated gets 401"        "401" "$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/assets/$PHOTO/thumb")"

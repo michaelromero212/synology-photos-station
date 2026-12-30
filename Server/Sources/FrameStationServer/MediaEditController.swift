@@ -59,7 +59,7 @@ struct MediaEditController: RouteCollection {
     /// and the file is stored once. See ARCHITECTURE.md §3a.
     ///
     /// Every item recorded through `ActivityTracker`, which is what turns a
-    /// batch of shares into the single "Morgan added 10 photos to Family Shared"
+    /// batch of shares into the single "Martin added 10 photos to Family Shared"
     /// push the family actually receives. Sharing is the moment worth telling
     /// people about; an upload into your own library is not.
     ///

@@ -148,7 +148,7 @@ struct AnalysisCommand: AsyncCommandGroup {
     /// other: siblings set the floor for anything done without asking.
     /// Reads only; writes and logs nothing.
     ///
-    ///     sudo docker compose exec server ./FrameStationServer analysis people-matches "Michael Romero"
+    ///     sudo docker compose exec server ./FrameStationServer analysis people-matches "Liam Rivera"
     struct PeopleMatches: AsyncCommand {
         struct Signature: CommandSignature {
             @Argument(name: "person", help: "Display name, DSM account name or id")

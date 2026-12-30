@@ -334,7 +334,7 @@ final class CollectionsDecodingTests: XCTestCase {
             count: 12, coverAssetIDs: [first, second], coverVersions: [5, 3]
         )
         XCTAssertEqual(card.withKicker("CHRISTMAS IS COMING UP").coverVersions, [5, 3])
-        XCTAssertEqual(card.withTitle("Deem Christmas 2025").coverVersions, [5, 3])
+        XCTAssertEqual(card.withTitle("Dalton Christmas 2025").coverVersions, [5, 3])
         XCTAssertEqual(card.withSubtitle("With Emma").coverVersions, [5, 3])
         XCTAssertEqual(card.inTradition("holiday:Christmas").coverVersions, [5, 3])
 

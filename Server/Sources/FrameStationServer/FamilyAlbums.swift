@@ -516,7 +516,7 @@ enum FamilyAlbums {
     // MARK: - A shared library's trips, place by place
 
     /// Photos farther apart than this on the same days are two trips, not
-    /// one: Lorie in Maine and Morgan in North Carolina the same week. A
+    /// one: Laura in Maine and Martin in North Carolina the same week. A
     /// shared library finds its trips a day at a time, and their two weeks
     /// were one "Fourth of July in Maine and North Carolina 2025", which
     /// your own week at the beach then hid altogether. Nearer than this,
@@ -716,8 +716,8 @@ enum FamilyAlbums {
         }
 
         /// The photos that say where an album was and who was there: a
-        /// trip's taken away from home, an occasion's own. Morgan's photos at
-        /// home the week Lorie was in Maine are his week, not her trip.
+        /// trip's taken away from home, an occasion's own. Martin's photos at
+        /// home the week Laura was in Maine are his week, not her trip.
         func about(_ album: Album, on day: String) -> [Photo] {
             let photos = own(album, on: day)
             return album.rule == .trip && stops[album] == nil ? photos.filter { isAway($0, in: album.home) } : photos
@@ -795,7 +795,7 @@ enum FamilyAlbums {
 
     // MARK: - Names
 
-    /// "Morgan", "Morgan and Lorie", "Morgan and 2 others": who took an
+    /// "Martin", "Martin and Laura", "Martin and 2 others": who took an
     /// album's photos, the most first.
     static func photographers(_ counts: [UUID: Int], names: [UUID: String]) -> String? {
         var ranked: [(name: String, n: Int)] = []
@@ -939,8 +939,8 @@ extension CollectionsController {
     /// place it went (`FamilyAlbums.Stop`), each of only its photos taken
     /// away from home, by the home of whoever took them, with that stop's
     /// photos by day. Counted, covered and keyed by them
-    /// (`FamilyAlbums.tripKey`), so Lorie's week in Maine is Lorie's photos
-    /// in Maine and not Morgan's at home that week too: nothing rather than
+    /// (`FamilyAlbums.tripKey`), so Laura's week in Maine is Laura's photos
+    /// in Maine and not Martin's at home that week too: nothing rather than
     /// wrong (his rule). A stop that isn't a trip by `isTrip` is left out.
     ///
     /// The trip's own name where it went to one place. Two, and each is

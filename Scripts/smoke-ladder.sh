@@ -48,8 +48,8 @@ newuser(){ local c; c=$(cd "$SERVER_DIR" && "$BIN" invite 2>/dev/null | grep "In
   curl -s -X POST "$API/v1/auth/redeem" -H 'Content-Type: application/json' \
     -d "{\"code\":\"$c\",\"displayName\":\"$1\",\"deviceName\":\"$1-phone\",\"platform\":\"ios\"}" \
     | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["token"],d["personalSpace"]["id"],d["user"]["id"])'; }
-read -r T1 P1 U1 <<< "$(newuser Michael)"
-read -r T2 P2 U2 <<< "$(newuser Morgan)"
+read -r T1 P1 U1 <<< "$(newuser Liam)"
+read -r T2 P2 U2 <<< "$(newuser Martin)"
 A1="Authorization: Bearer $T1"; A2="Authorization: Bearer $T2"
 
 # file mime width height -> assetID, sent in the chunks the probe asks for.
