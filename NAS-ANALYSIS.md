@@ -224,11 +224,15 @@ The rules:
    - A name attaches to a face in a photo (the file and the box), not to the
      model's numbers, so a model upgrade keeps it.
    - Two people the user named are never merged automatically.
-7. **Consent before analysis.** Shadow mode starts with one library, the NAS
-   owner's, switched on from the command line. No one else's library is read
-   until the People switch is in the apps (build 22), so each person can turn
-   it off before anything of theirs is analyzed. From then on it's on by
-   default, like holidays.
+7. **Consent before analysis.** It started with one library, the NAS owner's,
+   switched on from the command line, and no one else's was read until the
+   People switch was in the apps (build 22). Since then it's on by default,
+   like holidays.
+   - **Everyone gets it (decided 2026-12-30).** Whatever one person's app does,
+     the rest of the family's does too. Each library is still started from the
+     command line, one at a time (§8). Someone's switch shows in the app only
+     once theirs has been, so they're told first what it does and where to
+     turn it off.
    - **People off** forgets who anyone is: the person's people, names and
      relationships are deleted, and so is every face template. Each face
      keeps only its box, which is how many people a photo has, not who.
@@ -265,8 +269,8 @@ faces are used for anything.
 ## 7. Rollout
 
 1. **Shadow (now).** The analyzer runs and the server stores; the page doesn't
-   change. One library first. `FrameStationServer analysis status` shows
-   progress.
+   change. One library first, then everyone's (§6, rule 7).
+   `FrameStationServer analysis status` shows progress.
 2. **Scenes into albums (built).** What a scene means is put in the phones'
    own words, so every rule, search word and suggestion works unchanged.
    - **Concepts.** `Analyzer/concepts.json` holds the 224 Vision labels the
@@ -596,11 +600,16 @@ faces are used for anything.
      join on their own. `Scripts/smoke-people-asks.sh` covers the questions:
        who is asked about, yes, no, the next candidate after a no, a merge
        after a no, and that looks off clears them.
-   - **Cost.** A pass grows with the square of the faces waiting, since most
-     strangers are a group of one.
+   - **Cost.** A first pass grows with the square of the faces waiting, since
+     most strangers are a group of one.
      - On a Mac, release build, stand-in faces with four in ten strangers: a
        first pass took 0.26 s for 10,000 faces, 1.6 s for 25,000 and 4.1 s
-       for 40,000. Once people are known, a pass takes about 40% of that.
+       for 40,000.
+     - A pass after that doesn't compare the same strangers with each other
+       again (2026-12-30). Two that aren't alike never will be, so the server
+       remembers who was left on their own, in memory, until it restarts.
+       With 113,000 faces, about what the largest library here will have,
+       and most people known, that's 1.5 s where every pass took 11 s.
      - Before the faces sat in one buffer, with each average's length kept
        and the same-frame check made only for a winner, 10,000 took 5.6 s.
      - It runs on a utility queue, off the clusterer's actor, so naming

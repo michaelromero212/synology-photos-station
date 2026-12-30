@@ -270,8 +270,9 @@ logged — and never stops the server starting.
 
 The NAS's own look at photos and videos (faces, scenes, video keyframes) runs
 in a second container, `analyzer`, with no network at all. See
-[NAS-ANALYSIS.md](NAS-ANALYSIS.md). It changes nothing anyone sees: shadow
-mode stores what it finds, and only for a library that's been enrolled.
+[NAS-ANALYSIS.md](NAS-ANALYSIS.md). It reads only the libraries that have been
+enrolled, and what an enrolled person gets from it is People: who's in their
+photos, for them to name.
 
 The first deploy carries migration `0036_nas_analysis` and a changed compose
 file, so snapshot `pgdata` first, then copy the compose file up:
@@ -303,8 +304,9 @@ ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compos
   says `unauthorized`" below) or set `framestation-analyzer` to public under
   the GitHub profile's Packages → Package settings.
 
-Then enroll one library. Use the person's FrameStation name or their DSM
-account name:
+Then enroll a library. Tell the person first: their People page starts filling
+in, and the switch to turn it off (the Curated Albums settings) shows only once
+they're enrolled. Use their FrameStation name or their DSM account name:
 
 ```bash
 ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose exec server ./FrameStationServer analysis enroll "<name>"'

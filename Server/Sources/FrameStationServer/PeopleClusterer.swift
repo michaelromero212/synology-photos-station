@@ -67,12 +67,13 @@ import Vapor
 /// same order give the same groups.
 ///
 /// **Cost.** Faces that wait are compared with every group so far, and most
-/// strangers are a group of one, so a pass grows with the square of the faces
-/// waiting. Measured on a Mac with stand-in faces, 40% of them strangers: 0.24 s
-/// for 10,000 faces, 1.5 s for 25,000, 3.8 s for 40,000; expect several times
-/// that on the NAS's Celeron. (Before the faces sat in one buffer, with each
-/// centroid's length kept and the same-frame check made only for a winner,
-/// 10,000 took 5.6 s.) So the grouping runs off this actor, on a utility
+/// strangers are a group of one, so a first pass grows with the square of the
+/// faces waiting. Measured on a Mac with stand-in faces, 40% of them strangers:
+/// 0.24 s for 10,000 faces, 1.5 s for 25,000, 3.8 s for 40,000; expect several
+/// times that on the NAS's Celeron. (Before the faces sat in one buffer, with
+/// each centroid's length kept and the same-frame check made only for a winner,
+/// 10,000 took 5.6 s.) A pass after that doesn't compare the same strangers
+/// again: see `Strangers`. The grouping runs off this actor, on a utility
 /// queue, and while the NAS is still working through a library it regroups at
 /// most every `settle`. Something the person decided doesn't wait for that.
 actor PeopleClusterer {
@@ -125,6 +126,8 @@ actor PeopleClusterer {
     private var seen: [UUID: Int] = [:]
     private var lastPass: [UUID: ContinuousClock.Instant] = [:]
     private var dirty: Set<UUID> = []
+    /// What each library's last pass learned about faces that are no one's.
+    private var strangers: [UUID: Strangers] = [:]
     private var task: Task<Void, Never>?
     /// Makes everyone's circle after each pass. See `FaceCropWarmer`.
     private let warmer: FaceCropWarmer
@@ -171,6 +174,9 @@ actor PeopleClusterer {
                     FROM users u
                     WHERE u.nas_analysis <> 'off' AND u.people_enabled AND u.deleted_at IS NULL
                     """).all(decoding: Row.self)
+                // Nothing is kept about anyone who turned People off or left.
+                let here = Set(rows.map(\.id))
+                strangers = strangers.filter { here.contains($0.key) }
                 for row in rows where Task.isCancelled == false {
                     // New faces arrive all day while the NAS works through a
                     // library; they're grouped every `settle`, not each minute.
@@ -283,11 +289,15 @@ actor PeopleClusterer {
         // Off this actor, so a person naming someone never waits on a pass.
         let input = library
         let looks = self.looks
-        let plan = await withCheckedContinuation { continuation in
+        let before = strangers[userID] ?? Strangers()
+        let (plan, after) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: Self.plan(input, looks: looks))
+                var strangers = before
+                let plan = Self.plan(input, looks: looks, strangers: &strangers)
+                continuation.resume(returning: (plan, strangers))
             }
         }
+        strangers[userID] = after
 
         try await write(userID: userID, library: library, plan: plan, orphans: orphans)
         // Looks are fixed for a pass, so one fold can make the next possible
@@ -570,8 +580,10 @@ actor PeopleClusterer {
             var gone = Set<Int>()
             outer: for a in 0..<work.count where !gone.contains(a) {
                 for b in (a + 1)..<work.count where !gone.contains(b) {
-                    guard work.frames[a].isDisjoint(with: work.frames[b]),
-                          work.similarity(a, b) >= merge
+                    // The likeness first: it's by far the cheaper check, and
+                    // hardly any two pass it.
+                    guard work.similarity(a, b) >= merge,
+                          work.frames[a].isDisjoint(with: work.frames[b])
                     else { continue }
                     let (into, from) = work.counts[a] >= work.counts[b] ? (a, b) : (b, a)
                     gone.insert(from)
@@ -604,12 +616,12 @@ actor PeopleClusterer {
                 q != p && (centroids.named[q] || !centroids.frames[q].isDisjoint(with: centroids.frames[p]))
             }
             var aside = false
-            for q in 0..<people where isSomeoneElse(q) && looks.centroids.similarity(l, to: centroids, q) >= own {
+            for q in 0..<people where looks.centroids.similarity(l, to: centroids, q) >= own && isSomeoneElse(q) {
                 aside = true
                 break
             }
             if !aside {
-                for m in 0..<all where isSomeoneElse(looks.person[m]) && looks.centroids.similarity(l, m) >= own {
+                for m in 0..<all where looks.centroids.similarity(l, m) >= own && isSomeoneElse(looks.person[m]) {
                     aside = true
                     break
                 }
@@ -635,6 +647,39 @@ actor PeopleClusterer {
         }
     }
 
+    /// The faces a pass left on their own, for the next one.
+    ///
+    /// Telling strangers apart is nearly all of a pass in a big library: tens
+    /// of thousands of faces seen once, each compared with every group so
+    /// far, nearly all of them another stranger. Two that were both left on
+    /// their own have been compared and aren't alike, and never will be,
+    /// since a face's numbers don't change. So a pass doesn't compare them
+    /// again.
+    ///
+    /// Held in memory only, and gone with a restart; the first pass after one
+    /// compares everyone. It holds no face: a 64-bit hash stands for each,
+    /// under a key of this process's own, of its file, its place in it and
+    /// its numbers. A face read again by a newer analyzer is a new one.
+    struct Strangers: Sendable {
+        private var alone: Set<Int> = []
+
+        static func key(_ f: Int, faces: [Face], vectors: UnsafePointer<Float>) -> Int {
+            var hasher = Hasher()
+            hasher.combine(faces[f].sha256)
+            hasher.combine(faces[f].ordinal)
+            hasher.combine(bytes: UnsafeRawBufferPointer(
+                start: vectors + f * PeopleClusterer.dimensions, count: PeopleClusterer.dimensions * 4
+            ))
+            return hasher.finalize()
+        }
+
+        func contains(_ key: Int) -> Bool { alone.contains(key) }
+
+        /// Only this pass's: a face that was someone's for a while has missed
+        /// some of the others.
+        mutating func replace(with keys: some Sequence<Int>) { alone = Set(keys) }
+    }
+
     /// One 128-number dot product, eight at a time.
     @inline(__always)
     static func dot(_ a: UnsafeRawPointer, _ b: UnsafeRawPointer) -> Float {
@@ -658,6 +703,13 @@ actor PeopleClusterer {
     /// the same person, and what to ask. Pure, so it can run anywhere.
     /// With `looks` off it is exactly the grouping from before looks.
     static func plan(_ library: Library, looks useLooks: Bool = false) -> Plan {
+        var strangers = Strangers()
+        return plan(library, looks: useLooks, strangers: &strangers)
+    }
+
+    /// The same, with what the last pass learned about who's no one:
+    /// quicker, and never a different answer.
+    static func plan(_ library: Library, looks useLooks: Bool, strangers: inout Strangers) -> Plan {
         var plan = Plan()
         let faces = library.faces
         guard !faces.isEmpty, library.vectors.count == faces.count * dimensions else { return plan }
@@ -721,20 +773,45 @@ actor PeopleClusterer {
 
             // The rest, grouped among themselves; big enough groups become
             // people. The last of equals wins.
+            //
+            // Most groups are one stranger. A face the last pass left on its
+            // own skips those that are another such face: the two have been
+            // compared. See `Strangers`.
             let firstGroup = centroids.count
+            // Each group's first face, and the groups a stranger still has to
+            // be compared with.
+            var started: [Int] = []
+            var open: [Int] = []
             for f in waiting {
+                let key = Strangers.key(f, faces: faces, vectors: vectors)
+                let isStranger = strangers.contains(key)
                 var best = -1
                 var bestSimilarity = join
-                for g in firstGroup..<centroids.count {
+                func consider(_ g: Int) {
                     let s = centroids.similarity(g, to: vector(f))
-                    if s >= bestSimilarity, !centroids.frames[g].contains(faces[f].frame) {
+                    if s > bestSimilarity || (s == bestSimilarity && g > best),
+                       !centroids.frames[g].contains(faces[f].frame) {
                         bestSimilarity = s
                         best = g
                     }
                 }
-                if best < 0 { best = centroids.append(id: nil, named: false) }
+                if isStranger {
+                    for g in open { consider(g) }
+                } else {
+                    for g in firstGroup..<centroids.count { consider(g) }
+                }
+                if best < 0 {
+                    best = centroids.append(id: nil, named: false)
+                    started.append(key)
+                    if !isStranger { open.append(best) }
+                } else if centroids.counts[best] == 1, strangers.contains(started[best - firstGroup]) {
+                    // No longer one stranger, so it's compared like any other.
+                    open.append(best)
+                }
                 centroids.add(f, to: best, faces: faces, vectors: vectors)
             }
+            strangers.replace(with: started.indices.lazy
+                .filter { centroids.counts[firstGroup + $0] == 1 }.map { started[$0] })
             var people = Array(0..<known)
             for g in firstGroup..<centroids.count
             where centroids.counts[g] >= newPersonFaces && centroids.files[g].count >= newPersonFiles {
@@ -751,8 +828,8 @@ actor PeopleClusterer {
             outer: for (i, a) in unnamed.enumerated() where !gone.contains(a) {
                 for b in unnamed[(i + 1)...] where !gone.contains(b) {
                     guard centroids.counts[a] > 0, centroids.counts[b] > 0,
-                          centroids.frames[a].isDisjoint(with: centroids.frames[b]),
                           centroids.similarity(a, b) >= merge,
+                          centroids.frames[a].isDisjoint(with: centroids.frames[b]),
                           let idA = centroids.ids[a], let idB = centroids.ids[b]
                     else { continue }
                     let (into, from) = centroids.counts[a] >= centroids.counts[b] ? (a, b) : (b, a)

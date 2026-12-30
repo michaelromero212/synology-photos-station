@@ -5,11 +5,10 @@ import Vapor
 
 /// `FrameStationServer analysis status | enroll <person> | remove <person>`.
 ///
-/// Shadow mode starts one library at a time, from here: nobody's photos are
-/// read by the NAS's analyzer until they're enrolled, and nobody but the NAS
-/// owner is enrolled until the People switch is in the apps. See
-/// NAS-ANALYSIS.md §6–7. A person is named by their display name, their DSM
-/// account name, or their id.
+/// It starts one library at a time, from here: nobody's photos are read by
+/// the NAS's analyzer until they're enrolled. Their People switch is in the
+/// app only from then on, so tell them first. See NAS-ANALYSIS.md §6–7. A
+/// person is named by their display name, their DSM account name, or their id.
 ///
 /// On the NAS:
 ///
@@ -48,7 +47,7 @@ struct AnalysisCommand: AsyncCommandGroup {
                 UPDATE users SET nas_analysis = 'shadow'
                 WHERE id = \(bind: person.id) AND nas_analysis = 'off'
                 """).run()
-            context.console.info("\(person.name): analyzed by the NAS in shadow mode. Nothing anyone sees changes.")
+            context.console.info("\(person.name): analyzed by the NAS in shadow mode. Their People page fills in as it reads.")
             context.console.info("The server starts within a minute; `analysis status` shows progress.")
         }
     }
@@ -124,14 +123,15 @@ struct AnalysisCommand: AsyncCommandGroup {
             }
             var library = PeopleClusterer.standIn(faces: signature.faces)
             let first = ContinuousClock.now
-            let plan = PeopleClusterer.plan(library)
+            var strangers = PeopleClusterer.Strangers()
+            let plan = PeopleClusterer.plan(library, looks: false, strangers: &strangers)
             let firstTook = ContinuousClock.now - first
             // The second pass starts from the people the first one found.
             library.people = plan.created.map(\.id).sorted { $0.uuidString < $1.uuidString }
             let index = Dictionary(uniqueKeysWithValues: library.people.enumerated().map { ($1, $0) })
             library.members = plan.created.flatMap { id, faces in faces.map { ($0, index[id]!) } }
             let second = ContinuousClock.now
-            let again = PeopleClusterer.plan(library)
+            let again = PeopleClusterer.plan(library, looks: false, strangers: &strangers)
             let secondTook = ContinuousClock.now - second
             context.console.info(
                 "\(signature.faces) faces: the first pass found \(plan.created.count) people in \(firstTook); "

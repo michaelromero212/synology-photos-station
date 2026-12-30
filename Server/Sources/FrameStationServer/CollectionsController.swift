@@ -139,6 +139,26 @@ struct CollectionsController: RouteCollection {
         let curation = try await CurationController.context(
             userID: userID, spaceID: spaceID, on: sql
         )
+        let wantsFamily = asked.family && curation.isPersonal
+
+        // The people in the owner's own library, for someone the NAS
+        // analyzes with People on. Nil for anyone else and any other library,
+        // so no row. Counted as the People page counts them: with the
+        // family's photos when the page asks for those.
+        //
+        // Nothing below needs it, so it's read alongside all of it. Counting
+        // everyone and picking their circles takes longer the more faces
+        // there are, and after the rest it held up the whole page.
+        async let peopleFound: [PersonSummary]? = curation.showsPeople
+            ? PeopleController.summaries(
+                userID: userID, spaceID: spaceID,
+                libraries: PeopleController.libraries(
+                    of: userID, personal: spaceID, family: wantsFamily, on: sql
+                ),
+                limit: PeopleController.pageLimit, withMore: false, on: sql
+            )
+            : nil
+
         let evidence = curation.enabled && curation.isPersonal
             ? try await dayEvidence(
                 spaceID: spaceID, userID: userID, source: curation.source, on: sql
@@ -220,6 +240,11 @@ struct CollectionsController: RouteCollection {
                 events: events, named: named, on: sql
             )
             : EventScope()
+        // Who is in each day's photos, for the names below. Alongside the
+        // rest, as `peopleFound` is.
+        async let whoFound: NamedPeople = curation.showsPeople
+            ? Self.namedPeople(spaceID: spaceID, userID: userID, scope: scope, on: sql)
+            : NamedPeople()
 
         // Events and trips keep the primary reading. For holidays alone, the
         // NAS can independently confirm a date the devices ruled out.
@@ -321,7 +346,6 @@ struct CollectionsController: RouteCollection {
         // Looked for alongside the reads below, which it doesn't need: on a
         // NAS its tenth of a second or so is then no longer added to every
         // load of the page (2026-12-16).
-        let wantsFamily = asked.family && curation.isPersonal
         async let familyFound: FamilyPage? = wantsFamily
             ? familyPage(
                 viewer: userID, personal: spaceID, albumRows: asked.albumRows, curation: curation,
@@ -426,28 +450,14 @@ struct CollectionsController: RouteCollection {
         let unfeaturedTrips = trips.filter { !featuredKeys.contains($0.key) }
         let unfeaturedOccasions = occasions.filter { !featuredKeys.contains($0.summary.key) }
 
-        // The people in the owner's own library, for someone the NAS
-        // analyzes with People on. Nil for anyone else and any other library,
-        // so no row. Counted as the People page counts them: with the
-        // family's photos when the page asks for those.
-        let people = curation.showsPeople
-            ? try await PeopleController.summaries(
-                userID: userID, spaceID: spaceID,
-                libraries: try await PeopleController.libraries(
-                    of: userID, personal: spaceID, family: wantsFamily, on: sql
-                ),
-                limit: PeopleController.pageLimit, withMore: false, on: sql
-            )
-            : nil
+        let people = try await peopleFound
 
         // Named for the people in them, where it plainly fits: "Celebrating
         // Thomas's 2nd Birthday", "Deem Christmas 2023", "Jack's Soccer
         // Game". Added as the page is drawn and never kept, so each name the
         // owner gives shows up at once, and goes again with it or with People.
         // A name the owner gave an album is never touched. See `withPeople`.
-        let whoIsWho = curation.showsPeople
-            ? try await Self.namedPeople(spaceID: spaceID, userID: userID, scope: scope, on: sql)
-            : NamedPeople()
+        let whoIsWho = try await whoFound
         let occasionByKey = Dictionary(occasions.map { ($0.summary.key, $0) }, uniquingKeysWith: { first, _ in first })
         func mark(_ card: CollectionSummary) -> Named {
             // Named for the people in your own photos, so not a shared
@@ -2558,7 +2568,10 @@ struct CollectionsController: RouteCollection {
                 guard let place = day.place else { continue }
                 weights[place, default: 0] += day.count
             }
-            guard let best = weights.max(by: { $0.value < $1.value }) else { return nil }
+            // Two places level are settled by name: a dictionary's order isn't
+            // the same twice, and the card changed towns between one load of
+            // the page and the next.
+            guard let best = weights.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }) else { return nil }
             // Only claim a place if most of the run actually happened there.
             return best.value * 2 >= count ? best.key : nil
         }
@@ -3383,23 +3396,33 @@ struct CollectionsController: RouteCollection {
     ) async throws -> [CollectionSummary] {
         let local = TimelineController.localTime
         let place = TimelineController.placeName
+        // The places first, and covers only for those: home, with most of a
+        // library's photos, is never one of them, and putting all of them in
+        // cover order was the slowest thing on a big library's page.
         let rows = try await sql.raw("""
-            SELECT \(unsafeRaw: place) AS place,
-                   count(*)::int AS count,
-                   to_char(max(\(unsafeRaw: local)), 'YYYY-MM-DD') AS "lastSeen",
+            WITH there AS MATERIALIZED (
+                SELECT \(unsafeRaw: place) AS place, count(*)::int AS count, max(\(unsafeRaw: local)) AS last
+                FROM space_assets sa
+                JOIN assets a ON a.id = sa.asset_id
+                WHERE sa.space_id = \(bind: spaceID)
+                  AND sa.deleted_at IS NULL
+                  AND \(unsafeRaw: place) IS NOT NULL
+                GROUP BY 1
+                HAVING count(*) >= \(bind: Self.minimumItems * 3)
+                   AND max(\(unsafeRaw: local)) < now() - interval '2 years'
+                ORDER BY max(\(unsafeRaw: local)) DESC
+                LIMIT 4
+            )
+            SELECT there.place, there.count, to_char(there.last, 'YYYY-MM-DD') AS "lastSeen",
                    (ARRAY_AGG(a.id ORDER BY \(unsafeRaw: Self.coverOrder)))
                        [1:\(unsafeRaw: String(Self.coverDepth))] AS "coverAssetIDs"
-            FROM space_assets sa
-            JOIN assets a ON a.id = sa.asset_id
+            FROM there
+            JOIN assets a ON \(unsafeRaw: place) = there.place
+            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
+                                AND sa.deleted_at IS NULL
             \(Self.observed(by: userID))
-            WHERE sa.space_id = \(bind: spaceID)
-              AND sa.deleted_at IS NULL
-              AND \(unsafeRaw: place) IS NOT NULL
-            GROUP BY 1
-            HAVING count(*) >= \(bind: Self.minimumItems * 3)
-               AND max(\(unsafeRaw: local)) < now() - interval '2 years'
-            ORDER BY max(\(unsafeRaw: local)) DESC
-            LIMIT 4
+            GROUP BY there.place, there.count, there.last
+            ORDER BY there.last DESC
             """).all(decoding: RevisitRow.self)
 
         return rows.map { row in
