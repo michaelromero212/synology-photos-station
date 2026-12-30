@@ -21,6 +21,7 @@ struct AnalysisCommand: AsyncCommandGroup {
         [
             "status": Status(), "enroll": Enroll(), "remove": Remove(), "verify": Verify(),
             "time-grouping": TimeGrouping(), "people-matches": PeopleMatches(),
+            "album-titles": AlbumTitlesCommand(),
         ]
     }
 
@@ -300,12 +301,12 @@ struct AnalysisCommand: AsyncCommandGroup {
         }
     }
 
-    fileprivate struct Person: Decodable {
+    struct Person: Decodable {
         let id: UUID
         let name: String
     }
 
-    fileprivate static func find(_ who: String, sql: any SQLDatabase) async throws -> Person {
+    static func find(_ who: String, sql: any SQLDatabase) async throws -> Person {
         guard !who.isEmpty else {
             throw Abort(.badRequest, reason: "Name the person: display name, DSM account name or id.")
         }

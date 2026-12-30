@@ -570,14 +570,13 @@ enum CurationVocabulary {
     /// disks, per photo: vocabulary 6 was still going after fifteen minutes
     /// there (2026-11-11), the Albums page half old rules and half new
     /// meanwhile. On this Mac, 20,000 photos took 9.3 s that way.
-    static func retag(on app: Application) async {
+    static func retag(on sql: any SQLDatabase, logger: Logger) async {
         struct Row: Decodable {
             let userID: UUID
             let sha256: String
             let labels: String
             let peopleCount: Int
         }
-        let sql = app.sql
         let started = ContinuousClock.now
         var after = (userID: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), sha256: "")
         var updated = 0
@@ -620,10 +619,10 @@ enum CurationVocabulary {
             if updated > 0 {
                 let elapsed = ContinuousClock.now - started
                 let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-                app.logger.info("curation: retagged \(updated) photos for vocabulary \(version) in \(String(format: "%.1f", seconds)) s")
+                logger.info("curation: retagged \(updated) photos for vocabulary \(version) in \(String(format: "%.1f", seconds)) s")
             }
         } catch {
-            app.logger.error("curation: retagging stopped: \(error)")
+            logger.error("curation: retagging stopped: \(error)")
         }
     }
 }

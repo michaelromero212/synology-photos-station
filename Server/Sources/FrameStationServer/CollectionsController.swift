@@ -86,11 +86,49 @@ struct CollectionsController: RouteCollection {
         try await SpaceAccess.requireMembership(
             spaceID: spaceID, userID: device.userID, on: req.sql
         )
+        return try await page(
+            PageAsked(
+                spaceID: spaceID, userID: device.userID,
+                // The phone's date, not the server's. "On this day" means the
+                // day the person is having, and a NAS in another timezone — or
+                // simply awake at 1am — would otherwise answer for the wrong
+                // one.
+                today: req.query[String.self, at: "date"].flatMap(Self.parseDate) ?? Date(),
+                family: req.query[String.self, at: "family"] == "1",
+                albumRows: req.query[String.self, at: "albumRows"] == "1"
+            ),
+            geocoder: req.application.geocoder, logger: req.logger, on: req.sql
+        ).answer
+    }
 
-        // The phone's date, not the server's. "On this day" means the day the
-        // person is having, and a NAS in another timezone — or simply awake at
-        // 1am — would otherwise answer for the wrong one.
-        let today = req.query[String.self, at: "date"].flatMap(Self.parseDate) ?? Date()
+    /// Whose page, of which library, and on what day.
+    struct PageAsked: Sendable {
+        let spaceID: UUID
+        let userID: UUID
+        let today: Date
+        /// The family's photos too, for an app that asks for them.
+        var family = false
+        var albumRows = false
+        /// Every album there is rather than the newest See All holds, and
+        /// nothing saved: for `analysis album-titles`, which lists them.
+        var report = false
+    }
+
+    /// The page, and for a report also the days too thin for an album of
+    /// their own, as a featured photo from one would be titled.
+    struct Page {
+        let answer: CollectionsResponse
+        var thinDays: [CollectionSummary] = []
+    }
+
+    func page(
+        _ asked: PageAsked, geocoder: Geocoder?, logger: Logger, on sql: any SQLDatabase
+    ) async throws -> Page {
+        let spaceID = asked.spaceID
+        let userID = asked.userID
+        let today = asked.today
+        let tripsLimit = asked.report ? Int.max : Self.allTripsLimit
+        let occasionsLimit = asked.report ? Int.max : Self.allOccasionsLimit
         // What the top row deals from: the same all day, and new tomorrow. The
         // covers don't turn with it; see `coverSeed`.
         let todayStamp = Self.dayStamp(today)
@@ -99,11 +137,11 @@ struct CollectionsController: RouteCollection {
         // anywhere else, or with curation turned off, and then the page is
         // exactly what it was before curation existed. See `CurationVocabulary`.
         let curation = try await CurationController.context(
-            userID: device.userID, spaceID: spaceID, on: req.sql
+            userID: userID, spaceID: spaceID, on: sql
         )
         let evidence = curation.enabled && curation.isPersonal
             ? try await dayEvidence(
-                spaceID: spaceID, userID: device.userID, source: curation.source, on: req.sql
+                spaceID: spaceID, userID: userID, source: curation.source, on: sql
             )
             : [:]
 
@@ -113,19 +151,19 @@ struct CollectionsController: RouteCollection {
         //
         // Turned off, there are no holidays at all, here or in trip names. On,
         // a holiday the devices have looked at has to look like itself.
-        let years = try await libraryYears(spaceID: spaceID, on: req.sql)
+        let years = try await libraryYears(spaceID: spaceID, on: sql)
         let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
         let primaryHolidays = Self.evidenced(calendar, by: evidence)
         let events = Self.events(in: evidence, excluding: primaryHolidays)
 
         let onThisDay = try await onThisDayCollections(
-            spaceID: spaceID, today: today, userID: device.userID, on: req.sql
+            spaceID: spaceID, today: today, userID: userID, on: sql
         )
         // Kept as they were shown, so improving the rules below never makes
         // an album someone knows disappear. See `CuratedAlbums`.
         let keeper = CuratedAlbums(
-            spaceID: spaceID, userID: device.userID, sql: req.sql, logger: req.logger,
-            persists: curation.persistsAlbums
+            spaceID: spaceID, userID: userID, sql: sql, logger: logger,
+            persists: curation.persistsAlbums && !asked.report
         )
         let saved = await keeper.load()
 
@@ -139,18 +177,18 @@ struct CollectionsController: RouteCollection {
             uniquingKeysWith: { evidenced, _ in evidenced }
         )
         let tripsFound = try await trips(
-            spaceID: spaceID, userID: device.userID,
-            holidays: tripHolidays, evidence: evidence, geocoder: req.application.geocoder,
-            on: req.sql
+            spaceID: spaceID, userID: userID,
+            holidays: tripHolidays, evidence: evidence, geocoder: geocoder,
+            on: sql
         )
         let everyTrip = tripsFound.cards
         let trips = await keeper.keep(
-            trips: Array(everyTrip.prefix(Self.allTripsLimit)),
-            saved: saved, limit: Self.allTripsLimit,
+            trips: Array(everyTrip.prefix(tripsLimit)),
+            saved: saved, limit: tripsLimit,
             rejudge: { key in
                 Self.judgeKept(
                     trip: key, in: tripsFound, holidays: tripHolidays, evidence: evidence,
-                    geocoder: req.application.geocoder
+                    geocoder: geocoder
                 )
             }
         )
@@ -161,14 +199,14 @@ struct CollectionsController: RouteCollection {
         let claimed = Set(trips.flatMap { Self.days(inKey: $0.key) })
 
         let named = try await occasionNames(
-            spaceID: spaceID, userID: device.userID, years: years, on: req.sql
+            spaceID: spaceID, userID: userID, years: years, on: sql
         )
         // What of each event day was the event, so its album is the party and
         // not the morning at the pool before it. See `EventScope`.
         let scope = curation.enabled && curation.isPersonal
             ? try await Self.eventScope(
-                spaceID: spaceID, userID: device.userID, source: curation.source,
-                events: events, named: named, on: req.sql
+                spaceID: spaceID, userID: userID, source: curation.source,
+                events: events, named: named, on: sql
             )
             : EventScope()
 
@@ -184,8 +222,8 @@ struct CollectionsController: RouteCollection {
             }
             if !rejected.isEmpty {
                 let nas = try await dayEvidence(
-                    spaceID: spaceID, userID: device.userID, source: .nas,
-                    days: Array(rejected.keys), on: req.sql
+                    spaceID: spaceID, userID: userID, source: .nas,
+                    days: Array(rejected.keys), on: sql
                 )
                 for (day, name) in rejected {
                     guard let rules = CurationVocabulary.clearHolidayEvidence[name],
@@ -199,8 +237,8 @@ struct CollectionsController: RouteCollection {
         // What comes round every year, planned from the library's calendar
         // before the occasions query, so that query brings back every year of
         // each. See `YearlyPatterns`.
-        let library = try await libraryDays(spaceID: spaceID, on: req.sql)
-        let annual = try await annualNames(spaceID: spaceID, userID: device.userID, on: req.sql)
+        let library = try await libraryDays(spaceID: spaceID, on: sql)
+        let annual = try await annualNames(spaceID: spaceID, userID: userID, on: sql)
         let yearly = YearlyPatterns.plan(
             days: library, years: years, today: today,
             holidays: holidays, rescued: rescued, calendar: calendar, named: named, annual: annual,
@@ -209,9 +247,9 @@ struct CollectionsController: RouteCollection {
         var cardHolidays = holidays
         for day in yearly.companions.values { cardHolidays[day] = calendar[day] }
         let found = try await occasions(
-            spaceID: spaceID, userID: device.userID, named: named,
+            spaceID: spaceID, userID: userID, named: named,
             holidays: cardHolidays, events: events, excluding: claimed,
-            recurring: library.recurring, yearly: yearly, scope: scope, on: req.sql
+            recurring: library.recurring, yearly: yearly, scope: scope, limit: occasionsLimit, on: sql
         )
         let occasions = await keeper.keep(
             occasions: found.occasions,
@@ -227,7 +265,7 @@ struct CollectionsController: RouteCollection {
                     seen.isAnalyzed && events[day] == nil && cardHolidays[day] == nil
                 }.keys)
             ),
-            limit: Self.allOccasionsLimit
+            limit: occasionsLimit
         )
         let order = YearlyPatterns.Order(today: today)
         let traditions = yearly.traditions(
@@ -255,13 +293,13 @@ struct CollectionsController: RouteCollection {
         let signs = curation.enabled && curation.isPersonal
             ? try await Self.signPhotos(
                 traditions, patterns: yearly.patterns, events: events, spaceID: spaceID,
-                userID: device.userID, nas: curation.nas != "off", scope: scope, on: req.sql
+                userID: userID, nas: curation.nas != "off", scope: scope, on: sql
             ) : [:]
         let overTheYears = try await Self.coverFirst(
             Self.withTrips(traditions, trips: everyTrip, today: today, order: order),
             signs: signs,
             dayCovers: Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first }),
-            userID: device.userID, faces: curation.enabled && curation.showsPeople, on: req.sql
+            userID: userID, faces: curation.enabled && curation.showsPeople, on: sql
         )
 
         // The family's photos, for an app that asks for them (`family=1`) on
@@ -273,34 +311,31 @@ struct CollectionsController: RouteCollection {
         // Looked for alongside the reads below, which it doesn't need: on a
         // NAS its tenth of a second or so is then no longer added to every
         // load of the page (2026-12-16).
-        let wantsFamily = req.query[String.self, at: "family"] == "1" && curation.isPersonal
-        let albumRows = req.query[String.self, at: "albumRows"] == "1"
-        let sql = req.sql
-        let geocoder = req.application.geocoder
+        let wantsFamily = asked.family && curation.isPersonal
         async let familyFound: FamilyPage? = wantsFamily
             ? familyPage(
-                viewer: device.userID, personal: spaceID, albumRows: albumRows, curation: curation,
+                viewer: userID, personal: spaceID, albumRows: asked.albumRows, curation: curation,
                 geocoder: geocoder, trips: trips + everyTrip, occasions: occasions,
                 traditions: overTheYears, scope: scope, on: sql
             )
             : nil
 
         let deleted = try await recentlyDeleted(
-            spaceID: spaceID, on: req.sql
+            spaceID: spaceID, on: sql
         )
-        let arrived = try await recentlyAdded(spaceID: spaceID, on: req.sql)
+        let arrived = try await recentlyAdded(spaceID: spaceID, on: sql)
         let marked = try await favorites(
-            spaceID: spaceID, userID: device.userID, on: req.sql
+            spaceID: spaceID, userID: userID, on: sql
         )
         let away = try await revisits(
-            spaceID: spaceID, userID: device.userID, on: req.sql
+            spaceID: spaceID, userID: userID, on: sql
         )
         let season = try await lastSeason(
-            spaceID: spaceID, today: today, userID: device.userID, on: req.sql
+            spaceID: spaceID, today: today, userID: userID, on: sql
         )
         let anniversaries = Self.anniversaries(of: trips, today: today)
         let types = try await mediaTypes(
-            spaceID: spaceID, userID: device.userID, curation: curation, on: req.sql
+            spaceID: spaceID, userID: userID, curation: curation, on: sql
         )
         let comingUp = Self.comingUp(occasions, today: today)
 
@@ -347,8 +382,8 @@ struct CollectionsController: RouteCollection {
         )
         let photos = curation.enabled && curation.isPersonal
             ? try await featuredPhotos(
-                spaceID: spaceID, userID: device.userID, today: today, seed: todayStamp,
-                naming: featuredDays, on: req.sql
+                spaceID: spaceID, userID: userID, today: today, seed: todayStamp,
+                naming: featuredDays, on: sql
             )
             : []
         let photoDays = Set(photos.map(\.key))
@@ -387,11 +422,11 @@ struct CollectionsController: RouteCollection {
         // family's photos when the page asks for those.
         let people = curation.showsPeople
             ? try await PeopleController.summaries(
-                userID: device.userID, spaceID: spaceID,
+                userID: userID, spaceID: spaceID,
                 libraries: try await PeopleController.libraries(
-                    of: device.userID, personal: spaceID, family: wantsFamily, on: req.sql
+                    of: userID, personal: spaceID, family: wantsFamily, on: sql
                 ),
-                limit: PeopleController.pageLimit, withMore: false, on: req.sql
+                limit: PeopleController.pageLimit, withMore: false, on: sql
             )
             : nil
 
@@ -401,7 +436,7 @@ struct CollectionsController: RouteCollection {
         // owner gives shows up at once, and goes again with it or with People.
         // A name the owner gave an album is never touched. See `withPeople`.
         let whoIsWho = curation.showsPeople
-            ? try await Self.namedPeople(spaceID: spaceID, userID: device.userID, scope: scope, on: req.sql)
+            ? try await Self.namedPeople(spaceID: spaceID, userID: userID, scope: scope, on: sql)
             : NamedPeople()
         let occasionByKey = Dictionary(occasions.map { ($0.summary.key, $0) }, uniquingKeysWith: { first, _ in first })
         func mark(_ card: CollectionSummary) -> Named {
@@ -430,11 +465,11 @@ struct CollectionsController: RouteCollection {
             listedOccasions, today: today, comingUp: comingUp, heroOccasion: heroOccasion
         ).map(yearMarked).map(mark)
         let allTripCards = family.map { family in
-            Array((trips + family.trips).sorted { $0.key > $1.key }.prefix(Self.allTripsLimit))
+            Array((trips + family.trips).sorted { $0.key > $1.key }.prefix(tripsLimit))
         }.map { $0.map(mark) } ?? trips.map(mark)
         let allOccasionCards = family.map { family in
             Array((occasions.filter { !family.inTrips.contains($0.summary.key) } + family.occasions)
-                .sorted { $0.summary.key > $1.summary.key }.prefix(Self.allOccasionsLimit))
+                .sorted { $0.summary.key > $1.summary.key }.prefix(occasionsLimit))
         }.map { $0.map { mark(yearMarked($0.summary)) } } ?? occasions.map { mark(yearMarked($0.summary)) }
         let featuredCards = featured.map(mark)
         let traditionCards = overTheYears.map { Self.naming($0, people: whoIsWho) }
@@ -454,18 +489,18 @@ struct CollectionsController: RouteCollection {
         // `showing`.
         let cards = [heroCard].compactMap { $0 } + tripCards + dayCards + allTripCards
             + allOccasionCards + featuredCards + wideTripCards + wideDayCards
-        var asked = Set<UUID>()
+        var askedPeople = Set<UUID>()
         var askedDays = Set<String>()
         for card in cards where !card.people.isEmpty {
-            asked.formUnion(card.people)
+            askedPeople.formUnion(card.people)
             askedDays.formUnion(Self.days(inKey: card.card.key))
         }
         for (tradition, named) in traditionCards where !named.isEmpty {
-            asked.formUnion(named.values.joined())
+            askedPeople.formUnion(named.values.joined())
             for year in tradition.years { askedDays.formUnion(Self.days(inKey: year.key)) }
         }
         let pictured = try await Self.photosOf(
-            asked, on: askedDays, spaceID: spaceID, userID: device.userID, scope: scope, on: req.sql
+            askedPeople, on: askedDays, spaceID: spaceID, userID: userID, scope: scope, on: sql
         )
         func shown(_ named: Named) -> CollectionSummary {
             guard !named.people.isEmpty else { return named.card }
@@ -522,9 +557,24 @@ struct CollectionsController: RouteCollection {
         // Which thumbnail each cover is, looked up once for the whole page
         // rather than in each section's cover query: a dozen ways of choosing
         // covers, and one place that has to remember the versions.
-        return filled.withCoverVersions(
-            try await Self.thumbVersions(of: filled.allCoverAssetIDs, on: req.sql)
-        )
+        var page = Page(answer: filled.withCoverVersions(
+            try await Self.thumbVersions(of: filled.allCoverAssetIDs, on: sql)
+        ))
+        if asked.report {
+            let listed = Set((allTripCards + allOccasionCards).flatMap { Self.days(inKey: $0.card.key) })
+            let thin = Set(events.keys).union(holidays.keys).union(named.keys).subtracting(listed)
+            page.thinDays = try await dayTotals(of: Array(thin), spaceID: spaceID, on: sql)
+                .sorted { $0.day > $1.day }
+                .compactMap { total in
+                    guard let title = featuredDays.title(of: total.day, place: total.place) else { return nil }
+                    let card = CollectionSummary(
+                        kind: .day, key: total.day, title: title, subtitle: nil,
+                        count: total.count, coverAssetIDs: []
+                    )
+                    return Self.naming(card, people: whoIsWho, occasion: featuredDays.occasion(of: card)).card
+                }
+        }
+        return page
     }
 
     /// Each asset's `thumb_version`: what an answer's `coverVersions` say, so
@@ -1226,11 +1276,6 @@ struct CollectionsController: RouteCollection {
             let day: String
             let place: String?
         }
-        struct CountRow: Decodable {
-            let day: String
-            let count: Int
-            let place: String?
-        }
         guard let cutoff = Self.utc.date(byAdding: .day, value: -30, to: today) else { return [] }
         let local = TimelineController.localTime
         let candidates = try await sql.raw("""
@@ -1253,16 +1298,7 @@ struct CollectionsController: RouteCollection {
         let picked = candidates.filter { days.insert($0.day).inserted }.prefix(Self.featuredPhotoChoices)
         guard !picked.isEmpty else { return [] }
 
-        let counts = try await sql.raw("""
-            SELECT to_char(\(unsafeRaw: local), 'YYYY-MM-DD') AS day, count(*)::int AS count,
-                   mode() WITHIN GROUP (ORDER BY \(unsafeRaw: TimelineController.placeName)) AS place
-            FROM space_assets sa
-            JOIN assets a ON a.id = sa.asset_id
-            WHERE sa.space_id = \(bind: spaceID) AND sa.deleted_at IS NULL
-              AND \(unsafeRaw: TimelineController.visible)
-              AND to_char(\(unsafeRaw: local), 'YYYY-MM-DD') = ANY(\(bind: picked.map(\.day))::text[])
-            GROUP BY 1
-            """).all(decoding: CountRow.self)
+        let counts = try await dayTotals(of: picked.map(\.day), spaceID: spaceID, on: sql)
         let byDay = Dictionary(counts.map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
 
         return picked.map { photo in
@@ -1278,6 +1314,30 @@ struct CollectionsController: RouteCollection {
                 kicker: CollectionSummary.featuredPhotoKicker
             )
         }
+    }
+
+    /// How many photos a day holds, and where most of them were taken.
+    struct DayTotal: Decodable {
+        let day: String
+        let count: Int
+        let place: String?
+    }
+
+    private func dayTotals(
+        of days: [String], spaceID: UUID, on sql: any SQLDatabase
+    ) async throws -> [DayTotal] {
+        guard !days.isEmpty else { return [] }
+        let local = TimelineController.localTime
+        return try await sql.raw("""
+            SELECT to_char(\(unsafeRaw: local), 'YYYY-MM-DD') AS day, count(*)::int AS count,
+                   mode() WITHIN GROUP (ORDER BY \(unsafeRaw: TimelineController.placeName)) AS place
+            FROM space_assets sa
+            JOIN assets a ON a.id = sa.asset_id
+            WHERE sa.space_id = \(bind: spaceID) AND sa.deleted_at IS NULL
+              AND \(unsafeRaw: TimelineController.visible)
+              AND to_char(\(unsafeRaw: local), 'YYYY-MM-DD') = ANY(\(bind: days)::text[])
+            GROUP BY 1
+            """).all(decoding: DayTotal.self)
     }
 
     /// What a featured photo's day was, so its card says so: "Christmas in
@@ -2288,7 +2348,8 @@ struct CollectionsController: RouteCollection {
         spaceID: UUID, userID: UUID, named: [String: String],
         holidays: [String: String], events: [String: CurationVocabulary.Event] = [:],
         excluding claimed: Set<String>, recurring: Set<String>, yearly: YearlyPatterns,
-        scope: EventScope = EventScope(), holidayPlace: Bool = false, on sql: any SQLDatabase
+        scope: EventScope = EventScope(), holidayPlace: Bool = false, limit: Int = Self.allOccasionsLimit,
+        on sql: any SQLDatabase
     ) async throws -> (occasions: [Occasion], rows: [DayRow]) {
         let local = TimelineController.localTime
 
@@ -2351,7 +2412,7 @@ struct CollectionsController: RouteCollection {
         let chosen = rows
             .filter { !dependent.contains($0.day) }
             .filter { specialDays.contains($0.day) || (recurring.contains(Self.monthDay($0.day)) && $0.busy == true) }
-            .prefix(600)
+            .prefix(max(600, limit))
 
         // A date that only recurs is offered once, in its latest year: what it
         // is asking for is a name, and one name covers every year of it. Only a
@@ -2376,7 +2437,7 @@ struct CollectionsController: RouteCollection {
                 else { return false }
                 return offered.insert(date).inserted
             }
-            .prefix(Self.allOccasionsLimit)
+            .prefix(limit)
             .map { $0 }
         return (found, rows)
     }
@@ -4732,7 +4793,7 @@ struct CollectionsController: RouteCollection {
         return stampFormatter("MMMM d, yyyy").string(from: date)
     }
 
-    private static func longDay(_ key: String) -> String? {
+    static func longDay(_ key: String) -> String? {
         guard let date = parseDate(key) else { return nil }
         return stampFormatter("MMMM d, yyyy").string(from: date)
     }

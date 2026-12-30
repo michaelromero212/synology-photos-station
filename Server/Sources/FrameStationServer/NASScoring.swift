@@ -229,11 +229,11 @@ actor NASScorer {
     }
 
     private func run() async {
-        await loadCalibration()
+        await loadCalibration(on: app.sql)
         while !Task.isCancelled {
             do {
                 try await recalibrateIfDue()
-                try await rescoreStale()
+                try await rescoreStale(on: app.sql)
             } catch is CancellationError {
                 return
             } catch {
@@ -258,15 +258,19 @@ actor NASScorer {
     /// picked up by the next pass.
     func score(userID: UUID, sha256: String) async {
         do {
-            let rows = try await stored(where: "n.user_id = \(bind: userID) AND n.sha256 = \(bind: sha256)")
-            try await save(rows)
+            let rows = try await stored(
+                where: "n.user_id = \(bind: userID) AND n.sha256 = \(bind: sha256)", on: app.sql
+            )
+            try await save(rows, on: app.sql)
         } catch {
             app.logger.error("analysis: couldn't score \(sha256.prefix(8)): \(String(reflecting: error))")
         }
     }
 
-    private func stored(where condition: SQLQueryString, limit: Int = 1) async throws -> [Stored] {
-        try await app.sql.raw("""
+    private func stored(
+        where condition: SQLQueryString, limit: Int = 1, on sql: any SQLDatabase
+    ) async throws -> [Stored] {
+        try await sql.raw("""
             SELECT n.user_id AS "userID", n.sha256, n.models, n.frames, n.scene,
                    COALESCE((SELECT max(c)::int FROM (
                        SELECT count(*) AS c FROM nas_faces f
@@ -295,7 +299,7 @@ actor NASScorer {
     /// commit rather than one per file, which on the NAS's disks was a wait
     /// per file (see `CurationVocabulary.retag`). Returns how many it wrote.
     @discardableResult
-    private func save(_ rows: [Stored]) async throws -> Int {
+    private func save(_ rows: [Stored], on sql: any SQLDatabase) async throws -> Int {
         let scored: [Scored] = rows.compactMap { row in
             // Scenes from another model would be scored against the wrong
             // vectors; they wait for concepts made from theirs.
@@ -312,7 +316,7 @@ actor NASScorer {
         }
         guard !scored.isEmpty else { return 0 }
         let json = String(decoding: try JSONEncoder().encode(scored), as: UTF8.self)
-        try await app.sql.raw("""
+        try await sql.raw("""
             INSERT INTO nas_observations
                 (user_id, sha256, labels, people_count, tags, terms, words,
                  vocabulary_version, scoring, scored_at)
@@ -330,10 +334,19 @@ actor NASScorer {
         return scored.count
     }
 
+    /// One person's files as this version scores them, in the
+    /// `nas_observations` that `sql` sees: `analysis album-titles` gives it a
+    /// temporary one of its own.
+    func rescore(userID: UUID, on sql: any SQLDatabase) async throws {
+        await loadCalibration(on: sql)
+        try await rescoreStale(of: userID, on: sql)
+    }
+
     /// Whatever an older concept set, calibration or vocabulary scored, a
     /// page at a time, paced so the app's requests come first.
-    private func rescoreStale() async throws {
+    private func rescoreStale(of userID: UUID? = nil, on sql: any SQLDatabase) async throws {
         var done = 0
+        let whose: SQLQueryString = userID.map { "AND n.user_id = \(bind: $0)" } ?? ""
         while !Task.isCancelled {
             let rows = try await stored(where: """
                 NOT EXISTS (
@@ -342,10 +355,11 @@ actor NASScorer {
                       AND o.scoring = \(bind: scoring)
                       AND o.vocabulary_version = \(bind: CurationVocabulary.version))
                 AND n.models LIKE \(bind: "%scene=\(concepts.visionModel)%")
-                """, limit: 200)
+                \(whose)
+                """, limit: 200, on: sql)
             if rows.isEmpty { break }
             // A page with nothing it can score would come back every time.
-            let saved = try await save(rows)
+            let saved = try await save(rows, on: sql)
             guard saved > 0 else { break }
             done += saved
             try await Task.sleep(for: .milliseconds(50))
@@ -363,9 +377,9 @@ actor NASScorer {
         let overlap: Int
     }
 
-    private func loadCalibration() async {
+    private func loadCalibration(on sql: any SQLDatabase) async {
         do {
-            let rows = try await app.sql.raw("""
+            let rows = try await sql.raw("""
                 SELECT label, threshold, overlap FROM nas_calibration
                 """).all(decoding: Threshold.self)
             calibration = SceneCalibration(thresholds: Dictionary(

@@ -35,13 +35,7 @@ struct Migrator {
             )
             """).run()
 
-        let applied = Set(
-            try await sql.raw("SELECT name FROM schema_migrations")
-                .all(decoding: NameRow.self)
-                .map(\.name)
-        )
-
-        let pending = try Self.bundledMigrations().filter { !applied.contains($0.name) }
+        let (applied, pending) = try await standing(on: sql)
         guard !pending.isEmpty else {
             logger.info("schema up to date (\(applied.count) migrations)")
             return applied.count
@@ -66,6 +60,16 @@ struct Migrator {
         }
 
         return applied.count + pending.count
+    }
+
+    /// What the database has had applied, and what it hasn't. Reads only.
+    func standing(on sql: any SQLDatabase) async throws -> (applied: Set<String>, pending: [Migration]) {
+        let applied = Set(
+            try await sql.raw("SELECT name FROM schema_migrations")
+                .all(decoding: NameRow.self)
+                .map(\.name)
+        )
+        return (applied, try Self.bundledMigrations().filter { !applied.contains($0.name) })
     }
 
     // MARK: - Loading

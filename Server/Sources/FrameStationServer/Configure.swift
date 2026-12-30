@@ -50,10 +50,19 @@ func configure(_ app: Application) async throws {
     // Sized for M1's chunked uploads; a 16 MB chunk plus multipart overhead.
     app.routes.defaultMaxBodySize = "24mb"
 
-    let applied = try await app.withPinnedConnection { sql in
-        try await Migrator(logger: app.logger).migrate(on: sql)
+    if isReportCommand(app) {
+        // A version that isn't live yet, asked what it would show: it must
+        // not bring the live database forward to do it.
+        let pending = try await Migrator(logger: app.logger).standing(on: app.sql).pending
+        if !pending.isEmpty {
+            app.logger.warning("\(pending.count) migration(s) not applied, since this only reports")
+        }
+    } else {
+        let applied = try await app.withPinnedConnection { sql in
+            try await Migrator(logger: app.logger).migrate(on: sql)
+        }
+        app.logger.info("schema at \(applied) migration(s)")
     }
-    app.logger.info("schema at \(applied) migration(s)")
 
     // Optional: absent dataset just means place_name stays null, which the
     // clients already handle by showing raw coordinates.
@@ -268,7 +277,7 @@ func startBackgroundWork(_ app: Application) async {
 
     // Photos analyzed under older curation rules get the current ones,
     // with no device involved. See `CurationVocabulary.retag`.
-    Task { await CurationVocabulary.retag(on: app) }
+    Task { await CurationVocabulary.retag(on: app.sql, logger: app.logger) }
 
     // Every stored photo's place named again when the rules for naming
     // one change: Paris for its arrondissements, Walt Disney World for its
@@ -316,4 +325,10 @@ func isServeCommand(_ app: Application) -> Bool {
     let command = arguments[1]
     if command.hasPrefix("-") { return true }
     return command == "serve"
+}
+
+/// True for a command that only reports, and so may be run by a version that
+/// isn't live yet against the live database. See `AlbumTitlesCommand`.
+func isReportCommand(_ app: Application) -> Bool {
+    app.environment.arguments.dropFirst().prefix(2) == ["analysis", "album-titles"]
 }

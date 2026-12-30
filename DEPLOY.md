@@ -452,6 +452,24 @@ where a set-based `UPDATE … FROM (SELECT DISTINCT ON …)` doing the same work
 20× faster on the dev library. And let the redeploy script wait for `/health` long
 enough: 0043's script gave up after 2 minutes, with the server still migrating.
 
+### Album names before an update
+
+When a change decides what albums are called, list what it would rename
+before anyone sees it. `analysis album-titles "<name>"` prints the name of
+everything on that person's Albums page, and with `--compare` it reads another
+version's list and prints only what differs. Give each half its own image, the
+one running now and the new one, by the commit CI built it from:
+
+```bash
+ssh -t nas 'cd /volume1/docker/framestation && I=ghcr.io/michaelromero212/framestation-server && T="/usr/local/bin/docker compose run --rm --no-deps -T server ./FrameStationServer analysis album-titles" && sudo sh -c "FRAMESTATION_IMAGE=$I:sha-<now> $T \"<name>\" 2>/dev/null | FRAMESTATION_IMAGE=$I:sha-<new> $T \"<name>\" --compare"'
+```
+
+It starts two containers beside the live one and removes them when they finish.
+The live server keeps running, and nothing is saved: the new rules are worked
+out in temporary tables, the page is built in a read-only transaction, and a
+migration the new version brings is left unapplied, with a warning. If the new
+version's page needs that migration, the list can't be made this way.
+
 ---
 
 ## Gotchas, each one earned

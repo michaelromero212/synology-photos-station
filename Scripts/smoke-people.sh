@@ -631,6 +631,33 @@ until_true 60 '[ "$(faces auto "${FCOUSIN[@]}")" = "5" ]'
 check "named, the family's photos of him join him" "5" "$(q "SELECT count(*) FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id IN ('${FCOUSIN[0]}', '${FCOUSIN[1]}', '${FCOUSIN[2]}', '${FCOUSIN[3]}', '${FCOUSIN[4]}') AND pf.person_id = '$COUSIN' AND pf.state = 'auto'")"
 check "the neighbor, who isn't enrolled, has no one" "0" "$(q "SELECT count(*) FROM people WHERE user_id = '$U2'")"
 
+echo "What every album is called, for checking an update first"
+# `analysis album-titles` (DEPLOY.md, "Album names before an update") lists
+# the page's names by this version's rules without saving any of it. Here the
+# saved tags are emptied first, as if older rules had made them, so the names
+# can only come out right if it worked the tags out for itself.
+titles(){ (cd "$SERVER_DIR" && "$BIN" analysis album-titles Owner "$@" 2>/dev/null); }
+standing(){ q "SELECT md5(string_agg(t, '|' ORDER BY t)) FROM (SELECT o::text AS t FROM media_observations o UNION ALL SELECT c::text FROM curated_albums c) x"; }
+PAGE=$(curl -s "$API/v1/spaces/$P1/collections" -H "$A1")
+q "CREATE TABLE seen_before AS SELECT user_id, sha256, tags, vocabulary_version FROM media_observations"
+q "UPDATE media_observations SET tags = '{}', vocabulary_version = 0"
+BEFORE=$(standing)
+titles > "$ROOT/titles.txt"
+check "every album on the page is listed by the name it has there" "" "$(echo "$PAGE" | python3 -c '
+import json, sys
+page = json.load(sys.stdin)
+listed = {tuple(line.rstrip("\n").split("\t")[1:]) for line in open(sys.argv[1]) if line.startswith("album\t")}
+shown = {(c["key"], c["title"]) for c in (page.get("allTrips") or []) + (page.get("allOccasions") or [])}
+shown |= {(t["id"], t["title"]) for t in page.get("traditions") or []}
+print("nothing on the page" if not shown else "\n".join(sorted(" ".join(c) for c in shown - listed)))' "$ROOT/titles.txt")"
+has "a day too short for an album too" "Thomas's Birthday" "$(grep "2024-09-25" "$ROOT/titles.txt")"
+check "and nothing is saved" "$BEFORE" "$(standing)"
+has "compared with itself, nothing would change" "Nothing would change." "$(titles --compare < "$ROOT/titles.txt")"
+has "compared with another version's, what's renamed is said" "September 25, 2024: Birthday party → Thomas's Birthday" \
+  "$(python3 -c 'import sys; print("".join(l.replace("Thomas\x27s Birthday", "Birthday party") if "2024-09-25" in l else l for l in open(sys.argv[1])))' "$ROOT/titles.txt" | titles --compare)"
+q "UPDATE media_observations o SET tags = b.tags, vocabulary_version = b.vocabulary_version FROM seen_before b WHERE b.user_id = o.user_id AND b.sha256 = o.sha256"
+q "DROP TABLE seen_before"
+
 echo "People off, and on again"
 check "People can be turned off" "200" "$(code -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"people":false}')"
 check "the settings say so" "False" "$(curl -s "$API/v1/curation" -H "$A1" | jq '["nas"]["people"]')"
