@@ -461,8 +461,11 @@ version's list and prints only what differs. Give each half its own image, the
 one running now and the new one, by the commit CI built it from:
 
 ```bash
-ssh -t nas 'cd /volume1/docker/framestation && I=ghcr.io/michaelromero212/framestation-server && T="/usr/local/bin/docker compose run --rm --no-deps -T server ./FrameStationServer analysis album-titles" && sudo sh -c "FRAMESTATION_IMAGE=$I:sha-<now> $T \"<name>\" 2>/dev/null | FRAMESTATION_IMAGE=$I:sha-<new> $T \"<name>\" --compare"'
+ssh -t nas 'cd /volume1/docker/framestation && I=ghcr.io/michaelromero212/framestation-server && T="/usr/local/bin/docker compose run --rm --no-deps -T server analysis album-titles" && sudo sh -c "FRAMESTATION_IMAGE=$I:sha-<now> $T \"<name>\" 2>/dev/null | FRAMESTATION_IMAGE=$I:sha-<new> $T \"<name>\" --compare"'
 ```
+
+`run` starts the image, which starts `./FrameStationServer` itself, so unlike
+`exec` the command doesn't name it.
 
 It starts two containers beside the live one and removes them when they finish.
 The live server keeps running, and nothing is saved: the new rules are worked
