@@ -1,5 +1,5 @@
 {
- "_comment": "Vision's label ids the server scores NAS scene embeddings against, and the words SigLIP 2 reads for each (after 'This is a photo of'). Generated vectors: Server/Sources/FrameStationServer/Resources/scene-concepts.json, by Analyzer/tools/make_concepts.py. Add a label here when CurationVocabulary starts using one.",
+ "_comment": "Vision's label ids the server scores NAS scene embeddings against, and the words SigLIP 2 reads for each (after 'This is a photo of'). Generated vectors: Server/Sources/FrameStationServer/Resources/scene-concepts.json, by Analyzer/tools/make_concepts.py. Add a label here when CurationVocabulary starts using one. The five that are moments rather than things (CurationVocabulary.momentLabels) aren't Vision's: it has no word for them.",
  "template": "This is a photo of {}.",
  "concepts": [
   {
@@ -79,6 +79,14 @@
    "phrase": "a birthday cake with candles"
   },
   {
+   "id": "birthday_person",
+   "phrase": "a person sitting behind a birthday cake with lit candles"
+  },
+  {
+   "id": "blowing_candles",
+   "phrase": "someone blowing out the candles on a birthday cake"
+  },
+  {
    "id": "boat",
    "phrase": "a boat"
   },
@@ -93,6 +101,10 @@
   {
    "id": "bride",
    "phrase": "a bride"
+  },
+  {
+   "id": "bride_and_groom",
+   "phrase": "a bride and groom together"
   },
   {
    "id": "bridesmaid",
@@ -387,6 +399,10 @@
    "phrase": "a golf course"
   },
   {
+   "id": "graduate",
+   "phrase": "a graduate in a cap and gown"
+  },
+  {
    "id": "graduation",
    "phrase": "a graduation ceremony"
   },
@@ -521,6 +537,10 @@
   {
    "id": "ocean",
    "phrase": "the ocean"
+  },
+  {
+   "id": "opening_presents",
+   "phrase": "someone opening birthday presents"
   },
   {
    "id": "owl",

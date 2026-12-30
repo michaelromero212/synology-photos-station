@@ -79,7 +79,10 @@ phone = {
     "dress": {"wedding_dress": 0.9}, "wedding": {"wedding": 0.45},
     "soccer": {"soccer": 0.8},
 }
-nas = {"nas-candles": ["birthday", "birthday_moment"], "nas-cake": ["birthday"]}
+nas = {  # what the NAS tagged it, and whether there's surely a cake in it
+    "nas-candles": (["birthday", "birthday_moment"], 0.9), "nas-cake": (["birthday"], 0.9),
+    "nas-presents": (["birthday", "birthday_moment"], 0.1),
+}
 days = {
     # Whose cake
     "2020-01-11": ["candles: emma jack"] * 3 + ["candles: jack", "party: emma", "party: dana"],
@@ -112,6 +115,7 @@ days = {
     # What the phone missed
     "2023-06-03": ["nas-candles: jack"] * 3 + ["party: dana"] * 3,
     "2023-06-10": ["nas-cake: jack"] * 3 + ["party: dana"] * 3,
+    "2022-12-28": ["nas-presents: jack"] * 3 + ["party: dana"] * 3,
     # Graduations
     "2023-06-17": ["gown: emma"] * 2 + ["ceremony: emma dana", "party: dana", "party: dana", "party: dana"],
     "2023-06-24": ["gown: emma jack"] * 3 + ["party: dana"],
@@ -155,10 +159,10 @@ for day, photos in days.items():
                     VALUES ('%s', '%s', %d, '%s', '%s', 0.45, '%s');""" % (
                     user, sha, i, ids[face.rstrip("?")], "suggested" if face.endswith("?") else "auto", box))
         if what in nas:
-            tags = "{%s}" % ",".join(nas[what])
+            tags, cake = "{%s}" % ",".join(nas[what][0]), nas[what][1]
             sql.append("""INSERT INTO nas_observations (user_id, sha256, labels, people_count, tags, terms, words,
-                vocabulary_version, scoring) VALUES ('%s', '%s', '[]', %d, '%s', '{birthday}', '{birthday}', 7, 'smoke');"""
-                % (user, sha, len(faces), tags))
+                vocabulary_version, scoring) VALUES ('%s', '%s', '[{"id": "birthday_cake", "confidence": %.1f}]', %d,
+                '%s', '{birthday}', '{birthday}', 7, 'smoke');""" % (user, sha, cake, len(faces), tags))
         labels = phone.get(what, {"people": 0.8} if faces else {"table": 0.5})
         # The day's other photos are the better ones, so a cover that shows
         # the moment was chosen for it.
@@ -216,6 +220,7 @@ check "the candles, three times: a birthday, and whose" "Jack's Birthday" "$(alb
 check "opened, the album holds what its card counts" "$(album 2023-06-03 count)" \
   "$(curl -s "$API/v1/spaces/$P/collections/items?kind=day&key=2023-06-03" -H "$A" | python3 -c 'import sys,json; print(json.load(sys.stdin)["total"])')"
 check "a cake, and never the moment: not one" "0" "$(album 2023-06-10 | grep -c irthday)"
+check "presents and no cake, three days after Christmas: not one" "0" "$(album 2022-12-28 | grep -c irthday)"
 
 echo "Graduations, weddings and games"
 check "whoever's in the cap and gown, not whoever's in the most photos" "Emma's Graduation" "$(album 2023-06-17)"

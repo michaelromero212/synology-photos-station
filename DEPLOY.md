@@ -470,6 +470,10 @@ out in temporary tables, the page is built in a read-only transaction, and a
 migration the new version brings is left unapplied, with a warning. If the new
 version's page needs that migration, the list can't be made this way.
 
+The last line counts the photos the NAS saw each moment in ("blowing_candles 14
+of 31"). Far more than there were birthdays means the bar for that one, in
+`CurationVocabulary.moments`, is too low for a real library.
+
 ---
 
 ## Gotchas, each one earned

@@ -70,10 +70,10 @@ T = np.stack([np.frombuffer(base64.b64decode(c["vector"]), dtype="<f4") for c in
 G = T @ T.T
 def scene(sha):
     plan = json.load(open(plan_path)) if os.path.exists(plan_path) else {}
-    target = plan.get(sha, "")
     dots = np.full(len(ids), 0.05)
-    if target in ids:
-        dots[ids.index(target)] = 0.16
+    for target in plan.get(sha, "").split("+"):
+        if target in ids:
+            dots[ids.index(target)] = 0.16
     v = T.T @ np.linalg.solve(G, dots)
     rng = np.random.default_rng(int(sha[:12], 16))
     r = rng.standard_normal(768)
@@ -131,7 +131,7 @@ photo(){
 }
 
 echo "A birthday, a beach day, a screenshot and an ordinary day"
-CAKE=(); for i in 1 2 3 4; do CAKE+=("$(photo "$P1" "$A1" "cake$i" $((300 + i)) "2023-05-20T1${i}:00:00Z" birthday_cake)"); done
+CAKE=(); for i in 1 2 3 4; do CAKE+=("$(photo "$P1" "$A1" "cake$i" $((300 + i)) "2023-05-20T1${i}:00:00Z" "birthday_cake$([ "$i" = 2 ] && echo +blowing_candles)")"); done
 BEACH=(); for i in 1 2 3 4; do BEACH+=("$(photo "$P1" "$A1" "beach$i" $((320 + i)) "2024-07-04T1${i}:00:00Z" beach)"); done
 SHOT=$(photo "$P1" "$A1" "shot" 340 "2024-07-05T10:00:00Z" screenshot)
 for i in 1 2 3; do photo "$P1" "$A1" "plain$i" $((350 + i)) "2024-03-0${i}T10:00:00Z" none >/dev/null; done
@@ -144,6 +144,10 @@ check "the neighbor's library untouched" "0" "$(q "SELECT count(*) FROM nas_obse
 SHA_CAKE=$(q "SELECT sha256 FROM assets WHERE id = '${CAKE[0]}'")
 has "a birthday cake scores as one" "birthday_cake" "$(q "SELECT labels::text FROM nas_observations WHERE sha256 = '$SHA_CAKE'")"
 has "and is tagged a birthday" "birthday" "$(q "SELECT array_to_string(tags, ',') FROM nas_observations WHERE sha256 = '$SHA_CAKE'")"
+SHA_BLOWN=$(q "SELECT sha256 FROM assets WHERE id = '${CAKE[1]}'")
+has "someone blowing out its candles is the moment itself" "birthday_moment" "$(q "SELECT array_to_string(tags, ',') FROM nas_observations WHERE sha256 = '$SHA_BLOWN'")"
+lacks "which a cake alone isn't" "birthday_moment" "$(q "SELECT array_to_string(tags, ',') FROM nas_observations WHERE sha256 = '$SHA_CAKE'")"
+lacks "and which nobody searches for" "blowing" "$(q "SELECT array_to_string(terms || words, ',') FROM nas_observations WHERE sha256 = '$SHA_BLOWN'")"
 has "a beach is tagged a beach" "beach" "$(q "SELECT array_to_string(tags, ',') FROM nas_observations o JOIN assets a ON a.sha256 = o.sha256 WHERE a.id = '${BEACH[0]}'")"
 has "a screenshot is utility" "utility" "$(q "SELECT array_to_string(tags, ',') FROM nas_observations o JOIN assets a ON a.sha256 = o.sha256 WHERE a.id = '$SHOT'")"
 check "an ordinary photo carries no tags" "0" "$(q "SELECT count(*) FROM nas_observations o JOIN assets a ON a.sha256 = o.sha256 WHERE a.width IN (351, 352, 353) AND cardinality(o.tags) > 0")"

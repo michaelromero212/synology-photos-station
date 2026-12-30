@@ -309,7 +309,17 @@ faces are used for anything.
        throughout.
    - **On.** `users.nas_analysis = 'on'` makes the NAS's analysis the page's
      source for good, saving as usual. No switch in the app sets it yet.
-   - **Tests.** `Scripts/smoke-nas-scoring.sh`: 30 checks, with a stand-in
+   - **Moments.** Since 2026-12-30, five phrases that aren't Vision's, which
+     has no word for them: someone blowing out the candles, sitting behind the
+     cake, opening birthday presents, a graduate in a cap and gown, a bride
+     and groom (`CurationVocabulary.momentLabels`). They say whose day it was,
+     not what the day was, and nobody searches for them. Adding words takes
+     only the text side of the model: the tool checks that the ones already
+     there come out as they were (exactly, for all 224), and the scenes
+     already stored are scored again without reading a photo again. No phone
+     says how many to expect, so they aren't calibrated;
+     `analysis album-titles --compare` counts them on a real library.
+   - **Tests.** `Scripts/smoke-nas-scoring.sh`: 34 checks, with a stand-in
      analyzer whose scene vectors are solved to match one concept each.
      Scaling a concept's own vector instead would match dozens of others,
      because the 224 share a median cosine of 0.84.
@@ -367,7 +377,8 @@ faces are used for anything.
      - The owner's phone and the NAS each say what a photo shows, and inside
        an event either is enough. A birthday, graduation or wedding the phone
        missed altogether is one when the NAS saw its moment, with somebody in
-       it, in as many photos as the phone would have needed.
+       it, in as many photos as the phone would have needed; a birthday, only
+       with the cake in them, since families open presents around Christmas.
      - With a child's age where it's plain: "Celebrating Thomas's 2nd
        Birthday". Only for someone the owner called their child, grandchild,
        niece, nephew or cousin, first photographed at least two months into

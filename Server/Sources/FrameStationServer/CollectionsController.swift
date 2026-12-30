@@ -2759,14 +2759,18 @@ struct CollectionsController: RouteCollection {
         return found
     }
 
+    /// How sure the NAS has to be of a birthday cake no device saw.
+    static let surelyCake: Float = 0.5
+
     /// The birthdays, graduations and weddings the NAS plainly saw on days
     /// the devices looked at and called something else, or nothing.
     ///
     /// Held to the moment itself: photos with a face in them that show the
     /// event and its moment both, as many and as large a share of the day as
-    /// the event asks of either reading. A cake on a table says nothing. Not a
-    /// day the devices already gave one of the three, and never a holiday,
-    /// which is that holiday, as `holidays` decides.
+    /// the event asks of either reading. A cake on a table says nothing, and
+    /// nor do presents without a cake: the days around Christmas are full of
+    /// them. Not a day the devices already gave one of the three, and never a
+    /// holiday, which is that holiday, as `holidays` decides.
     ///
     /// Only days in `evidence`, so the album finds what the page found.
     func missedLifeEvents(
@@ -2789,6 +2793,9 @@ struct CollectionsController: RouteCollection {
                                 AND sa.deleted_at IS NULL
             WHERE o.user_id = \(bind: userID) AND o.terms && \(bind: tags)::text[]
               AND o.people_count >= 1 AND NOT ('utility' = ANY(o.tags))
+              AND (w.tag <> 'birthday' OR EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(o.labels) AS l
+                  WHERE l->>'id' = 'birthday_cake' AND (l->>'confidence')::real >= \(bind: Self.surelyCake)))
               AND \(unsafeRaw: TimelineController.visible)
             GROUP BY 1, 2
             """).all(decoding: Row.self)

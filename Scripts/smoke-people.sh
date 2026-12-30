@@ -656,7 +656,12 @@ shown |= {(t["id"], t["title"]) for t in page.get("traditions") or []}
 print("nothing on the page" if not shown else "\n".join(sorted(" ".join(c) for c in shown - listed)))' "$ROOT/titles.txt")"
 has "a day too short for an album too" "Thomas's Birthday" "$(grep "2024-06-12" "$ROOT/titles.txt")"
 check "and nothing is saved" "$BEFORE" "$(standing)"
-has "compared with itself, nothing would change" "Nothing would change." "$(titles --compare < "$ROOT/titles.txt")"
+SAME=$(titles --compare < "$ROOT/titles.txt")
+has "compared with itself, nothing would change" "Nothing would change." "$SAME"
+# The stand-in scenes are noise, and now and then noise reads as anything.
+CANDLES=$(q "SELECT count(*) FILTER (WHERE (l->>'confidence')::real >= 0.8) || ' of ' || count(*) FILTER (WHERE (l->>'confidence')::real >= 0.3)
+  FROM nas_observations o, jsonb_array_elements(o.labels) AS l WHERE o.user_id = '$U1' AND l->>'id' = 'blowing_candles'")
+has "and how many photos the NAS read each moment in" "blowing_candles $CANDLES," "$SAME"
 has "compared with another version's, what's renamed is said" "June 12, 2024: Birthday party → Thomas's Birthday" \
   "$(python3 -c 'import sys; print("".join(l.replace("Thomas\x27s Birthday", "Birthday party") if "2024-06-12" in l else l for l in open(sys.argv[1])))' "$ROOT/titles.txt" | titles --compare)"
 q "UPDATE media_observations o SET tags = b.tags, vocabulary_version = b.vocabulary_version FROM seen_before b WHERE b.user_id = o.user_id AND b.sha256 = o.sha256"

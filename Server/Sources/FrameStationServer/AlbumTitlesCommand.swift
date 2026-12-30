@@ -67,14 +67,36 @@ struct AlbumTitlesCommand: AsyncCommand {
         }
         let person = try await AnalysisCommand.find(signature.person, sql: app.sql)
         let scorer = NASScorer(app: app, concepts: try SceneConcepts.load())
-        let lines = try await app.withPinnedConnection { sql in
-            try await Self.titles(of: person.id, scorer: scorer, app: app, on: sql)
+        let (lines, moments) = try await app.withPinnedConnection { sql in
+            (try await Self.titles(of: person.id, scorer: scorer, app: app, on: sql),
+             try await Self.moments(on: sql))
         }
         guard signature.compare else {
             for line in lines { context.console.print(line.text) }
             return
         }
-        for line in Self.differences(from: before, to: lines) { context.console.print(line) }
+        for line in Self.differences(from: before, to: lines) + ["", moments] { context.console.print(line) }
+    }
+
+    /// How many photos the NAS read each moment in, for judging the bars in
+    /// `CurationVocabulary.moments` on a real library: nothing to set them by
+    /// comes from the devices, which have no word for these. From the tables
+    /// `titles` made.
+    static func moments(on sql: any SQLDatabase) async throws -> String {
+        struct Row: Decodable { let id: String; let sure: Int; let maybe: Int }
+        let words = CurationVocabulary.momentLabels.sorted()
+        let rows = try await sql.raw("""
+            SELECT l->>'id' AS id,
+                   (count(*) FILTER (WHERE (l->>'confidence')::real >= 0.8))::int AS sure,
+                   (count(*) FILTER (WHERE (l->>'confidence')::real >= 0.3))::int AS maybe
+            FROM nas_observations o, jsonb_array_elements(o.labels) AS l
+            WHERE l->>'id' = ANY(\(bind: words)::text[])
+            GROUP BY 1
+            """).all(decoding: Row.self)
+        let found = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return "The NAS saw (surely, of maybe): " + words.map {
+            "\($0) \(found[$0]?.sure ?? 0) of \(found[$0]?.maybe ?? 0)"
+        }.joined(separator: ", ")
     }
 
     /// Everything on the person's Albums page that has a name: trips and
