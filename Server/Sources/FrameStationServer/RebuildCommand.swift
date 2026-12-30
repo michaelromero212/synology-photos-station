@@ -119,7 +119,6 @@ struct RebuildCommand: AsyncCommand {
     }
 
     private struct IDRow: Decodable { let id: UUID }
-    private struct NameRow: Decodable { let name: String }
 
     // MARK: - Run
 

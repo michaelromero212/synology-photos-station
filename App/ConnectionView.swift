@@ -87,14 +87,12 @@ struct ConnectionView: View {
         // window; asked for sooner, the focus is dropped.
         //
         // Not over something to read. The keyboard covers the bottom of the
-        // screen, where a failed sign-in says why and a deleted account says
-        // so, and a reason you can't see is worse than a field you have to
-        // tap. After a wrong password the keyboard stays down for the same
-        // reason.
+        // screen, where a failed sign-in says why, and a reason you can't see
+        // is worse than a field you have to tap. After a wrong password the
+        // keyboard stays down for the same reason.
         .task {
             try? await Task.sleep(for: .milliseconds(450))
-            guard focus == nil, session.phase == .disconnected,
-                  session.signedOutNotice == nil else { return }
+            guard focus == nil, session.phase == .disconnected else { return }
             focus = firstEmptyField
         }
         // The code field appears only once DSM asks for it, and the code is
@@ -175,10 +173,6 @@ struct ConnectionView: View {
     @ViewBuilder
     private var status: some View {
         switch session.phase {
-        case .disconnected where session.signedOutNotice != nil:
-            Label(session.signedOutNotice ?? "", systemImage: "checkmark.circle.fill")
-                .font(.headline)
-                .foregroundStyle(.secondary)
         case .launching, .disconnected, .connected:
             EmptyView()
         case .connecting:

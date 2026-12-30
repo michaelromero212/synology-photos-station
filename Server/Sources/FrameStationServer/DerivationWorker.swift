@@ -146,8 +146,6 @@ actor DerivationWorker {
         lanesStarted = true
     }
 
-    func stop() { running = false }
-
     /// Makes an asset's thumbnails now, for someone who opened it before the
     /// queue got to it. Does nothing if it has them already, or a lane is
     /// making them.

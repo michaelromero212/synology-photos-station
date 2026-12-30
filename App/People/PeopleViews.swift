@@ -54,8 +54,8 @@ struct FaceCircle: View {
     /// fills a circle up to 256 pixels across. Past that it was enlarged:
     /// the 224-point "Is this Emma?" circle drew it 2.6 times over on a
     /// phone, and his rule is that faces show up clear (2026-11-16).
-    static let smallPixels = 256
-    static let largePixels = 768
+    nonisolated static let smallPixels = 256
+    nonisolated static let largePixels = 768
 
     /// Pixels to a point, as many as any screen of the kind has: an iPhone
     /// has 3 and an iPad 2, so iOS counts 3.

@@ -328,7 +328,7 @@ struct TimelineSyncTests {
             manifest: manifest(cursor: 5, count: 2),
             items: [day: [photo(a, "2025-06-15T09:00:00Z", derived: false, space: space),
                           photo(b, "2025-06-15T10:00:00Z", space: space)]],
-            cursor: 5, spaceID: space, zoom: .day
+            cursor: 5, source: .library(space), zoom: .day
         )
         StubServer.answer(timelinePath, with: manifest(cursor: 7, count: 1))
         StubServer.answer(changesPath(since: 5), with: SpaceChanges(
@@ -408,7 +408,7 @@ struct TimelineSyncTests {
         TimelineSnapshotStore.save(
             manifest: manifest(cursor: 20, count: 1),
             items: [day: [photo(a, "2025-06-15T09:00:00Z", space: space)]],
-            cursor: 20, spaceID: space, zoom: .day
+            cursor: 20, source: .library(space), zoom: .day
         )
         // The day gained a photo while the app was closed. The change log
         // says so too, but the count check is what refetches the day.
@@ -432,7 +432,7 @@ struct TimelineSyncTests {
         TimelineSnapshotStore.save(
             manifest: manifest(cursor: 50, count: 1),
             items: [day: [photo(UUID(), "2025-06-15T09:00:00Z", space: space)]],
-            cursor: 50, spaceID: space, zoom: .day
+            cursor: 50, source: .library(space), zoom: .day
         )
         StubServer.answer(timelinePath, with: manifest(cursor: 3, count: 1))
 

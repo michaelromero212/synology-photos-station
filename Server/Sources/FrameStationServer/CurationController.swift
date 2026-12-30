@@ -131,15 +131,6 @@ struct CurationController: RouteCollection {
         return ObservationSource(nas: row.nas, preview: row.nasPreview)
     }
 
-    /// Whether this person has curation on. Everything built from what their
-    /// devices recognized, search included, goes quiet when it's off.
-    static func isEnabled(userID: UUID, on sql: any SQLDatabase) async throws -> Bool {
-        struct Row: Decodable { let enabled: Bool }
-        return try await sql.raw("""
-            SELECT curation_enabled AS enabled FROM users WHERE id = \(bind: userID)
-            """).first(decoding: Row.self)?.enabled ?? false
-    }
-
     private func settings(userID: UUID, on sql: any SQLDatabase) async throws -> CurationSettings {
         struct Row: Decodable { let enabled: Bool; let holidays: Bool }
         guard let row = try await sql.raw("""

@@ -39,8 +39,6 @@ public struct LibrarySpan: Equatable {
         self.header = header
     }
 
-    public static let empty = LibrarySpan(total: 0, start: [:], height: [:])
-
     /// Where to send the grid, and what to call the place.
     public struct Target: Equatable {
         /// The day the thumb is over: what the pill says, and what gets fetched.

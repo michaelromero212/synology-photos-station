@@ -43,11 +43,6 @@ actor ActivitySweeper {
         }
     }
 
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
     private func sweepLogging() async {
         do {
             try await sweep()

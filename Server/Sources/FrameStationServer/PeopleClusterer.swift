@@ -633,20 +633,6 @@ actor PeopleClusterer {
         return looks
     }
 
-    /// Each person's looks as a pass would find them, for a report. Pure,
-    /// reads and writes nothing.
-    static func looks(_ library: Library) -> [UUID: LookCount] {
-        guard !library.faces.isEmpty, library.vectors.count == library.faces.count * dimensions else { return [:] }
-        var centroids = Centroids()
-        for id in library.people { _ = centroids.append(id: id, named: library.named.contains(id)) }
-        return library.vectors.withUnsafeBufferPointer { buffer in
-            let vectors = buffer.baseAddress!
-            for m in library.members { centroids.add(m.face, to: m.person, faces: library.faces, vectors: vectors) }
-            return looks(of: centroids, people: centroids.count, faces: library.faces, vectors: vectors)
-                .counts(ids: centroids.ids)
-        }
-    }
-
     /// The faces a pass left on their own, for the next one.
     ///
     /// Telling strangers apart is nearly all of a pass in a big library: tens

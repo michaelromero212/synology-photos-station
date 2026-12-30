@@ -382,8 +382,6 @@ enum CurationVocabulary {
         /// What a trip of it is called, or nil when it doesn't name a trip. A
         /// birthday on vacation was still the vacation.
         let tripTitle: String?
-        /// "Beach trip *to* Duck", but "Wedding *in* Charleston".
-        let tripPreposition: String
         /// The share of a day's usable photos that must show it, and the
         /// fewest photos that will do. A birthday is a few minutes of candles
         /// in an afternoon of photographs; a beach day is the beach all day.
@@ -391,13 +389,12 @@ enum CurationVocabulary {
         let minPhotos: Int
 
         init(
-            _ tag: String, _ title: String, trip: String? = nil, preposition: String = "to",
+            _ tag: String, _ title: String, trip: String? = nil,
             share: Double, photos: Int = 3
         ) {
             self.tag = tag
             self.title = title
             self.tripTitle = trip
-            self.tripPreposition = preposition
             self.minShare = share
             self.minPhotos = photos
         }
@@ -406,9 +403,8 @@ enum CurationVocabulary {
     /// In priority order. Where a day qualifies as several, the first wins:
     /// the wedding over the beach it was held on.
     static let events: [Event] = [
-        Event("wedding", "Wedding", trip: "Wedding", preposition: "in", share: 0.15),
-        Event("graduation", "Graduation", trip: "Graduation", preposition: "in",
-              share: 0.1, photos: 2),
+        Event("wedding", "Wedding", trip: "Wedding", share: 0.15),
+        Event("graduation", "Graduation", trip: "Graduation", share: 0.1, photos: 2),
         Event("birthday", "Birthday party", share: 0.1, photos: 2),
         Event("concert", "Concert", share: 0.25),
         Event("soccer", "Soccer game", share: 0.25),

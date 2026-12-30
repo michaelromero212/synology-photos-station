@@ -182,9 +182,6 @@ final class MacUploads {
         Task { await run(client: client) }
     }
 
-    /// Looks for the NAS now rather than at the next check.
-    func checkNow() { server.checkNow() }
-
     /// Drops everything, for an account that's signing out. The session starts
     /// a new one of these for whoever is next (`AppSession.signOut`).
     func stop() {

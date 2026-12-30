@@ -99,8 +99,6 @@ final class Diagnostics {
         }
     }
 
-    func clear() { entries.removeAll() }
-
     var count: Int { entries.count }
 
     // MARK: - Report

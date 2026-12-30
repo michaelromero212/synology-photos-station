@@ -53,11 +53,6 @@ actor RetentionWorker {
         }
     }
 
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
     private struct Expired: Decodable {
         let id: UUID
         let sha256: String

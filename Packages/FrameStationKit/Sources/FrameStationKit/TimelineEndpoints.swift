@@ -349,20 +349,9 @@ extension FrameStationClient {
     }
 }
 
-// MARK: - Rating and tags
+// MARK: - Tags
 
 extension FrameStationClient {
-    /// Stars, 0–5, where 0 clears the rating.
-    ///
-    /// Not per-user, unlike `setFavorite`: rating a photo in a shared space
-    /// rates it for everyone in that space.
-    public func setRating(spaceID: UUID, assetID: UUID, _ rating: Int) async throws {
-        try await sendBodyNoContent(
-            .put, "v1/spaces/\(spaceID)/assets/\(assetID)/rating",
-            body: SetRatingRequest(rating: rating)
-        )
-    }
-
     /// Adds and removes tags in one call, returning what the photo carries
     /// afterward — so the viewer can redraw without refetching its detail.
     @discardableResult

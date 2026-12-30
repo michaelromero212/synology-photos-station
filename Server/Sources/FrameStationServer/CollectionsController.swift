@@ -456,7 +456,7 @@ struct CollectionsController: RouteCollection {
         // Thomas's 2nd Birthday", "Deem Christmas 2023", "Jack's Soccer
         // Game". Added as the page is drawn and never kept, so each name the
         // owner gives shows up at once, and goes again with it or with People.
-        // A name the owner gave an album is never touched. See `withPeople`.
+        // A name the owner gave an album is never touched. See `naming`.
         let whoIsWho = try await whoFound
         let occasionByKey = Dictionary(occasions.map { ($0.summary.key, $0) }, uniquingKeysWith: { first, _ in first })
         func mark(_ card: CollectionSummary) -> Named {
@@ -899,6 +899,17 @@ struct CollectionsController: RouteCollection {
         "sports": "Game Day",
     ]
 
+    /// A card named for the people in it, and who it names.
+    struct Named {
+        var card: CollectionSummary
+        /// Whoever the title is about first ("Emma's Birthday"), then whoever
+        /// is under it ("with Emma and Jack"). Its cover shows the first of
+        /// them (`showingWhoItNames`). Empty for a card that names no one,
+        /// and for a family's name ("Rivera Thanksgiving 2023"), which is
+        /// everyone's.
+        var people: [UUID] = []
+    }
+
     /// A trip or an occasion, named for the people in it where it plainly
     /// fits, and never wordy:
     /// - a birthday party plainly someone's: "Celebrating Thomas's 2nd
@@ -911,24 +922,8 @@ struct CollectionsController: RouteCollection {
     /// Otherwise one or two people who are the focus go under the title:
     /// "with Thomas", "with Thomas and Grandma". Never a list of everyone.
     /// A name the owner gave the album is never changed.
-    static func withPeople(
-        _ card: CollectionSummary, people: NamedPeople, occasion: Occasion?
-    ) -> CollectionSummary {
-        naming(card, people: people, occasion: occasion).card
-    }
-
-    /// A card named for the people in it, and who it names.
-    struct Named {
-        var card: CollectionSummary
-        /// Whoever the title is about first ("Greg's Birthday"), then whoever
-        /// is under it ("with Greg and Lorie"). Its cover shows the first of
-        /// them (`showingWhoItNames`). Empty for a card that names no one,
-        /// and for a family's name ("Romero Thanksgiving 2023"), which is
-        /// everyone's.
-        var people: [UUID] = []
-    }
-
-    /// `withPeople`, saying who the card names as well.
+    ///
+    /// Says who the card names as well. See `Named`.
     static func naming(
         _ card: CollectionSummary, people: NamedPeople, occasion: Occasion?
     ) -> Named {
@@ -1121,13 +1116,10 @@ struct CollectionsController: RouteCollection {
     /// child's every year becomes "Thomas's Birthday", each year "Celebrating
     /// Thomas's 2nd Birthday"; a family holiday's years take the family's
     /// name where it fits. A name the owner gave is never touched.
-    static func withPeople(_ tradition: Tradition, people: NamedPeople) -> Tradition {
-        naming(tradition, people: people).tradition
-    }
-
-    /// `withPeople`, saying who it names as well: the person a birthday
-    /// comes round for, on the card (by its id) and on each year that's
-    /// theirs (by the year's key). See `Named`.
+    ///
+    /// Says who it names as well: the person a birthday comes round for, on
+    /// the card (by its id) and on each year that's theirs (by the year's
+    /// key). See `Named`.
     static func naming(
         _ tradition: Tradition, people: NamedPeople
     ) -> (tradition: Tradition, people: [String: [UUID]]) {
@@ -1435,7 +1427,7 @@ struct CollectionsController: RouteCollection {
 
         /// What a featured photo's card says its day was, for naming it
         /// after the people in it as Holidays & Occasions names the same day
-        /// (`withPeople`): "Greg's Birthday", "Romero Christmas 2012". Only
+        /// (`naming`): "Emma's Birthday", "Rivera Christmas 2012". Only
         /// where its title is that day's own, so a day of a trip stays the
         /// trip's and a holiday away keeps where it was.
         func occasion(of card: CollectionSummary) -> Occasion? {
@@ -2124,13 +2116,6 @@ struct CollectionsController: RouteCollection {
 
         /// "at Walt Disney World".
         var locative: String { "\(preposition) \(name)" }
-
-        /// "to the Outer Banks", for "Beach trip to the Outer Banks". Any
-        /// other preposition means where it happened: "Wedding at Walt Disney
-        /// World".
-        func phrase(_ preposition: String) -> String {
-            preposition == "to" ? "to \(name)" : locative
-        }
 
         init(name: String, preposition: String = "in", implies: Set<String> = [], title: String? = nil) {
             self.name = name
@@ -4920,10 +4905,6 @@ struct CollectionsController: RouteCollection {
 
     private static func dayStamp(_ date: Date) -> String {
         stampFormatter("yyyy-MM-dd").string(from: date)
-    }
-
-    private static func photoCount(_ count: Int) -> String {
-        count == 1 ? "1 photo" : "\(count) photos"
     }
 
     /// "August 25, 2019".

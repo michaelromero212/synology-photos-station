@@ -79,13 +79,8 @@ struct PeopleController: RouteCollection {
     ///
     /// With the crop version its circle is cut at, decided as `FaceCrop.crop`
     /// decides the file's name (see `FaceCrop.version`).
-    static func covers(
-        of people: [UUID], userID: UUID, spaceID: UUID, on sql: any SQLDatabase
-    ) async throws -> [UUID: (sha256: String, ordinal: Int, version: Int)] {
-        try await covers(of: people, userID: userID, libraries: [spaceID], on: sql)
-    }
-
-    /// The same across several libraries, the owner's own first (see
+    ///
+    /// Picked across several libraries, the owner's own first (see
     /// `Viewer.libraries`): someone with a face in the owner's own photos
     /// has the circle they'd have from those alone, picked from those alone,
     /// so a face in the family's photos never displaces it or changes which

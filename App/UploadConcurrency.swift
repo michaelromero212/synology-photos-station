@@ -80,10 +80,10 @@ actor AsyncLimiter {
         fileprivate init(limiter: AsyncLimiter) { self.limiter = limiter }
 
         func release() async {
-            lock.lock()
-            let first = !released
-            released = true
-            lock.unlock()
+            let first = lock.withLock {
+                defer { released = true }
+                return !released
+            }
             if first { await limiter.release() }
         }
     }

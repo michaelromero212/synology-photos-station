@@ -328,8 +328,6 @@ final class TimelineGridLayout: UICollectionViewLayout {
 
     var columnCount: Int { placement.columnCount }
 
-    func sectionHeight(_ section: Int) -> CGFloat { placement.sectionHeight(section) }
-
     var contentHeight: CGFloat { placement.height }
 
     override var collectionViewContentSize: CGSize {

@@ -766,8 +766,6 @@ private struct MacGridScroller<Cell: View, DayHeader: View, AreaHeader: View, Li
         var layout = MacGridLayout()
         var loads: [String: Task<Void, Never>] = [:]
         var topKey: String?
-        /// The stretch of the library the drawn rows cover. See `updateWindow`.
-        var covered: ClosedRange<CGFloat>?
         /// The layout `window` was worked out for, and the days it held —
         /// first and last, and whether it reached the library's top — so the
         /// same stretch can be found again in the next layout. See `drawnRows`.
@@ -1156,8 +1154,6 @@ private struct MacGridScroller<Cell: View, DayHeader: View, AreaHeader: View, Li
                 ? drawnRows : nil
             tracker.layout = layout
             progress.span = layout.span(header: headerHeight)
-            // The rows have moved, so what the window covered is stale.
-            tracker.covered = nil
             if let carried {
                 window = carried
                 tracker.windowRevision = layout.revision

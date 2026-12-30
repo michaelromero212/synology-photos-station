@@ -164,10 +164,6 @@ struct TVSignInView: View {
                 .font(.callout)
                 .foregroundStyle(.orange)
                 .lineLimit(3)
-        } else if session.phase == .disconnected, let notice = session.signedOutNotice {
-            Label(notice, systemImage: "checkmark.circle.fill")
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
     }
 

@@ -56,8 +56,8 @@ public final class TimelineStore {
     /// A sync started since `beginCatchUp` reached the NAS and applied all of
     /// what it was told.
     @ObservationIgnored private var heardSinceCatchUp = false
-    /// `load` and `refresh` calls running. The catch-up ends only once none
-    /// is, since any of them can still be bringing old news.
+    /// `refresh` calls running. The catch-up ends only once none is, since
+    /// any of them can still be bringing old news.
     @ObservationIgnored private var syncsInFlight = 0
     /// Set by `showSaved`: the outline on screen came off the disk without a
     /// first load asking for the NAS's, so the next sync asks, as that load
@@ -108,7 +108,7 @@ public final class TimelineStore {
     ///
     /// Only *announces* loading when there is nothing on screen yet, and that
     /// distinction is the difference between a timeline that updates itself and
-    /// one that can't afford to. `refresh()` ends by calling this to pick up new
+    /// one that can't afford to. `refresh()` calls this to pick up new
     /// bucket counts, so with an unconditional `state = .loading` every delta
     /// replaced the entire grid with a spinner and then rebuilt it — survivable
     /// once, on a deliberate pull, and unusable on a timer.
@@ -118,15 +118,6 @@ public final class TimelineStore {
     /// looking at and put an error in its place.
     ///
     /// Returns whether the NAS answered.
-    @discardableResult
-    public func load() async -> Bool {
-        let generation = beginSync()
-        let reached = await fetchManifest()
-        await endSync(generation, reached: reached)
-        return reached
-    }
-
-    /// `load`, untracked: what `refresh` calls, since it tracks itself.
     private func fetchManifest() async -> Bool {
         let isFirstLoad = manifest == nil
         if isFirstLoad {
@@ -335,8 +326,8 @@ public final class TimelineStore {
     /// Changes density, or leaves everything exactly as it was.
     ///
     /// This used to set `zoom`, empty `items` and *then* fetch — so a failed
-    /// fetch left the grid contradicting itself. `load()` deliberately keeps the
-    /// manifest it already has when a refresh fails, which is right for a
+    /// fetch left the grid contradicting itself. `fetchManifest()` deliberately
+    /// keeps the manifest it already has when a refresh fails, which is right for a
     /// network blip but wrong here: the result was the new zoom's column count
     /// and row height applied to the old zoom's buckets, with no items at all.
     /// Day headings laid out at year density, every tile a placeholder.
@@ -469,8 +460,8 @@ public final class TimelineStore {
 
         // Only when membership actually moved.
         //
-        // `load()` replaces the manifest, and the grid builds its sections
-        // from that — so every call re-identifies the whole grid. Done while
+        // `fetchManifest()` replaces the manifest, and the grid builds its
+        // sections from that — so every call re-identifies the whole grid. Done while
         // somebody is scrolled into the middle of a library, that can strand
         // the scroll position past the end of the rebuilt content and leave
         // them looking at nothing.
@@ -487,8 +478,8 @@ public final class TimelineStore {
             // Write the delta down, or the next cold start undoes it.
             //
             // This is what made thumbnails come back and then leave again.
-            // Snapshots were saved by `load` and `loadBucket` — the paths that
-            // *fetch* — and never by the one that applies changes. An in-place
+            // Snapshots were saved by `fetchManifest` and `loadBucket` — the
+            // paths that *fetch* — and never by the one that applies changes. An in-place
             // update deliberately does not reload (it moves nothing and changes
             // no counts), so the most important update there is, "the NAS has
             // finished this thumbnail", lived only in memory.

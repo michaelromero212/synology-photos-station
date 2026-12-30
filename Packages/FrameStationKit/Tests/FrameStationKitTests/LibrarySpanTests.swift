@@ -173,7 +173,9 @@ final class LibrarySpanTests: XCTestCase {
     func testAnUnmeasuredLibraryHasNoTarget() {
         // Before the manifest lands there is nothing honest to say, and the grid
         // falls back to landing on whole days.
-        XCTAssertNil(LibrarySpan.empty.target(atFraction: 0.5, viewport: screen))
+        XCTAssertNil(
+            LibrarySpan(total: 0, start: [:], height: [:]).target(atFraction: 0.5, viewport: screen)
+        )
         XCTAssertNil(
             span(Array(repeating: 200, count: 4)).target(
                 atFraction: 0.5, viewport: 0

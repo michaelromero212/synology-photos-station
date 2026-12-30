@@ -391,11 +391,6 @@ actor BrowseTreeWorker {
         }
     }
 
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
     private struct Row: Decodable {
         let id: UUID
         let sha256: String

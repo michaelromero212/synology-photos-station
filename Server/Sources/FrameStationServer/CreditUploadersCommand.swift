@@ -155,7 +155,7 @@ struct CreditUploadersCommand: AsyncCommand {
             return
         }
 
-        try await app.withPinnedConnection { sql in
+        try await app.withPinnedConnection { [toCredit, accounts] sql in
             try await sql.raw("BEGIN").run()
             do {
                 var created: [String: UUID] = [:]

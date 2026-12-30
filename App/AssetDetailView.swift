@@ -2027,9 +2027,6 @@ struct AssetDetailView: View {
 /// lands, and so a page that isn't on screen can tell — a video three swipes
 /// away must not be playing.
 private struct AssetPage: View {
-    /// Read here so a warmed neighbour is fetched in the same representation the
-    /// page will actually play — see the `warm` call below.
-    @Environment(\.connectionMonitor) private var connection
     let model: AssetDetailModel
     let session: AppSession
     /// Read rather than passed in: this page is hosted in a view controller

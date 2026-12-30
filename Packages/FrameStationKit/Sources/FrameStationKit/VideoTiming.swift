@@ -93,14 +93,6 @@ public enum VideoTiming {
         max(duration.isFinite ? duration : 0, seconds) >= 3600
     }
 
-    /// One frame at this rate, for stepping. Falls back to 1/30 when the track
-    /// won't say — some containers report zero, and a division by it would take
-    /// the whole player out.
-    public static func frameDuration(nominalFrameRate: Float) -> Double {
-        guard nominalFrameRate.isFinite, nominalFrameRate > 0 else { return 1.0 / 30 }
-        return 1.0 / Double(nominalFrameRate)
-    }
-
     /// Maps a scrubber position, 0…1, onto a time in the clip.
     public static func time(forFraction fraction: Double, duration: Double) -> Double {
         guard duration.isFinite, duration > 0 else { return 0 }

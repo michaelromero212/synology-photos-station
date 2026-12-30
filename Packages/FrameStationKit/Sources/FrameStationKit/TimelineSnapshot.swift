@@ -56,10 +56,6 @@ public enum TimelineSnapshotStore {
         root?.appendingPathComponent("\(source.snapshotName(zoom: zoom)).json")
     }
 
-    public static func load(spaceID: UUID, zoom: TimelineZoom) -> TimelineSnapshot? {
-        load(source: .library(spaceID), zoom: zoom)
-    }
-
     /// The last timeline this device saw for one library, or for All Photos.
     /// Each is kept under its own name — see `TimelineSource.snapshotName`.
     public static func load(source: TimelineSource, zoom: TimelineZoom) -> TimelineSnapshot? {
@@ -67,17 +63,6 @@ public enum TimelineSnapshotStore {
               let data = try? Data(contentsOf: file)
         else { return nil }
         return try? FrameStationCoding.decoder.decode(TimelineSnapshot.self, from: data)
-    }
-
-    /// One library's, as `save(manifest:items:cursor:source:zoom:)`.
-    public static func save(
-        manifest: TimelineManifest,
-        items: [String: [TimelineItem]],
-        cursor: Int64,
-        spaceID: UUID,
-        zoom: TimelineZoom
-    ) {
-        save(manifest: manifest, items: items, cursor: cursor, source: .library(spaceID), zoom: zoom)
     }
 
     /// Trims to `maxItems` in manifest order, then writes.

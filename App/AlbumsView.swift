@@ -122,9 +122,6 @@ final class AlbumStore {
         await refresh()
     }
 
-    /// Forces a refresh on the next visit.
-    func expire() { fetchedAt = nil }
-
     /// Asks the NAS now, whatever else is out. `explicit` for a pull to
     /// refresh. See `CollectionsStore.refresh`.
     func refresh(explicit: Bool = false) async {

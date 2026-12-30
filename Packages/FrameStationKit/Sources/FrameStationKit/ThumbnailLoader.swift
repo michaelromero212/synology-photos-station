@@ -35,11 +35,7 @@ public actor ThumbnailLoader {
 
     final class CacheEntry: NSObject {
         let image: PlatformImage
-        let cost: Int
-        init(image: PlatformImage, cost: Int) {
-            self.image = image
-            self.cost = cost
-        }
+        init(image: PlatformImage) { self.image = image }
     }
 
     /// Bytes the disk tier may hold. See `pruneIfNeeded`.
@@ -131,7 +127,7 @@ public actor ThumbnailLoader {
             [.modificationDate: Date()], ofItemAtPath: path.path
         )
         let cost = size * size * 4
-        memory.setObject(CacheEntry(image: image, cost: cost), forKey: key as NSString, cost: cost)
+        memory.setObject(CacheEntry(image: image), forKey: key as NSString, cost: cost)
         return image
     }
 
@@ -167,7 +163,7 @@ public actor ThumbnailLoader {
         let key = assetID.uuidString as NSString
         if let held = previews.object(forKey: key) { return held.image }
         guard let decoded = Self.placeholder(from: hash) else { return nil }
-        previews.setObject(CacheEntry(image: decoded, cost: 1), forKey: key, cost: 1)
+        previews.setObject(CacheEntry(image: decoded), forKey: key, cost: 1)
         return decoded
     }
 
@@ -387,7 +383,7 @@ public actor ThumbnailLoader {
 
         if let image {
             memory.setObject(
-                CacheEntry(image: image, cost: targetPixels * targetPixels * 4),
+                CacheEntry(image: image),
                 forKey: key as NSString,
                 cost: targetPixels * targetPixels * 4
             )

@@ -58,7 +58,6 @@ final class SlideshowModel {
     }
 
     func next() { advance(to: index + 1) }
-    func previous() { advance(to: max(index - 1, 0)) }
 
     private func advance(to target: Int) {
         stop()

@@ -415,22 +415,6 @@ final class AppSession {
         phase = .disconnected
     }
 
-    /// After the NAS has deleted this account. Everything `signOut` forgets,
-    /// and the name it signed in with too, which there is no longer an
-    /// account behind. The address stays: it's still the family's NAS.
-    func accountDeleted() {
-        signOut()
-        dsmUsername = ""
-        inviteCode = ""
-        displayName = Self.suggestedName
-        UserDefaults.standard.removeObject(forKey: Remembered.username)
-        signedOutNotice = "Your account has been deleted."
-    }
-
-    /// Said once on the sign-in screen, for a sign-out the person didn't do by
-    /// tapping Sign Out. Cleared by the next attempt to sign in.
-    var signedOutNotice: String?
-
     private func adopt(client: FrameStationClient, me: MeResponse) {
         // Tied to the client they were built with, so they go when it does.
         // Today every route out of `.connected` runs through `signOut`, which
@@ -489,7 +473,6 @@ final class AppSession {
         }
 
         phase = .connecting
-        signedOutNotice = nil
         let client = FrameStationClient(
             configuration: .init(baseURL: url), session: InstrumentedSession.shared
         )
@@ -542,7 +525,6 @@ final class AppSession {
         }
 
         phase = .connecting
-        signedOutNotice = nil
         let client = FrameStationClient(
             configuration: .init(baseURL: url), session: InstrumentedSession.shared
         )

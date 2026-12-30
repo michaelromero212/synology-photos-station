@@ -47,7 +47,6 @@ final class ThumbnailWatch {
 
     /// What the NAS said.
     enum Server: String {
-        case served
         /// Asked and got nothing — a 202, a failure, or a cancellation.
         case refused
         /// Never asked, because the client believed there was nothing there.

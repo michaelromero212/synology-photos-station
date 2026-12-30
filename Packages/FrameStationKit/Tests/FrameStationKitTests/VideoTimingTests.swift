@@ -128,18 +128,6 @@ final class VideoTimingTests: XCTestCase {
         XCTAssertEqual(VideoTiming.lengthTimecode(-5), "00:00")
     }
 
-    // MARK: - Frame rate
-
-    /// "Various frame rates" includes containers that report nonsense; a zero
-    /// here would divide the player out of existence.
-    func testFrameDurationHandlesEveryRate() {
-        XCTAssertEqual(VideoTiming.frameDuration(nominalFrameRate: 30), 1.0 / 30, accuracy: 1e-9)
-        XCTAssertEqual(VideoTiming.frameDuration(nominalFrameRate: 59.94), 1.0 / 59.94, accuracy: 1e-9)
-        XCTAssertEqual(VideoTiming.frameDuration(nominalFrameRate: 0), 1.0 / 30, accuracy: 1e-9)
-        XCTAssertEqual(VideoTiming.frameDuration(nominalFrameRate: -1), 1.0 / 30, accuracy: 1e-9)
-        XCTAssertEqual(VideoTiming.frameDuration(nominalFrameRate: .nan), 1.0 / 30, accuracy: 1e-9)
-    }
-
     // MARK: - Scrubber mapping
 
     func testFractionAndTimeRoundTrip() {

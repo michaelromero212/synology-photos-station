@@ -199,10 +199,6 @@ final class PendingUploads {
         }
     }
 
-    func isEmpty(in spaceID: UUID) -> Bool {
-        !items.contains { $0.spaceID == spaceID }
-    }
-
     // MARK: - Running a batch
 
     /// Uploads `assets` into `space`, keeping the grid informed as it goes.

@@ -74,11 +74,6 @@ actor BackupNudger {
         }
     }
 
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
     private func runLogging() async {
         do {
             try await nudge()
