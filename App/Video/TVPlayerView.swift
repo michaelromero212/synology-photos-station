@@ -10,27 +10,13 @@ import SwiftUI
 /// Apple TV app. A row of buttons under it would take that focus, so the verbs
 /// move into the transport bar's own menu instead.
 struct TVTransportActions {
-    var isFavorite: Bool
-    var toggleFavorite: () -> Void
     var showInfo: () -> Void
     /// The photo or clip either side; nil at the end.
     var previous: (() -> Void)?
     var next: (() -> Void)?
-    /// Where this clip can be added, and whether it already has been.
-    var spaces: [Space] = []
-    var isAddedToSpace = false
-
-    struct Space {
-        let name: String
-        let add: () -> Void
-    }
 
     fileprivate var menuItems: [UIMenuElement] {
         var items: [UIMenuElement] = [
-            UIAction(
-                title: isFavorite ? "Unfavorite" : "Favorite",
-                image: UIImage(systemName: isFavorite ? "heart.fill" : "heart")
-            ) { _ in toggleFavorite() },
             UIAction(title: "Info", image: UIImage(systemName: "info.circle")) { _ in
                 showInfo()
             },
@@ -41,18 +27,6 @@ struct TVTransportActions {
         ] {
             guard let action else { continue }
             items.append(UIAction(title: title, image: UIImage(systemName: image)) { _ in action() })
-        }
-        if !spaces.isEmpty {
-            items.append(UIMenu(
-                title: "Add to Shared Space",
-                image: UIImage(systemName: isAddedToSpace
-                    ? "rectangle.stack.badge.person.crop.fill" : "rectangle.stack.badge.plus"),
-                children: spaces.map { space in
-                    UIAction(title: space.name, image: UIImage(systemName: "person.2")) { _ in
-                        space.add()
-                    }
-                }
-            ))
         }
         return items
     }
@@ -99,7 +73,7 @@ struct TVPlayerView: UIViewControllerRepresentable {
         context.coordinator.image = player == nil ? poster : nil
         // Each clip has a player of its own.
         if controller.player !== player { controller.player = player }
-        // Rebuilt on every pass so the favorite's state and symbol are current.
+        // Rebuilt on every pass so that they're about the clip on screen.
         controller.transportBarCustomMenuItems = actions?.menuItems ?? []
     }
 

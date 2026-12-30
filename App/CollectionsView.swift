@@ -1804,42 +1804,14 @@ extension View {
     }
 }
 
+#if !os(tvOS)
 /// What was removed, and the way back.
 ///
 /// Personal space only — shared-space removals are recovered through File
 /// Station, which is why the bin carries DSM's own name. Anything DSM has
 /// already reclaimed is absent rather than offered, so the list never promises
 /// a restore it cannot perform.
-/// How long this photograph has left, on the photograph.
 ///
-/// On every tile rather than only the urgent ones. A badge that appears at some
-/// threshold is a badge whose absence means two different things — plenty of
-/// time, or nobody computed it — and the day count is the entire reason this
-/// screen is a waiting room rather than a bin.
-///
-/// The last week turns amber. Not red: nothing has gone wrong, and the photo is
-/// still one tap from coming back. Red is for damage, and this is a deadline.
-private struct DaysRemainingBadge: View {
-    let days: Int
-
-    private var isUrgent: Bool { days <= 7 }
-
-    var body: some View {
-        Text(days == 1 ? "1 day" : "\(days) days")
-            .font(.caption2.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(isUrgent ? AnyShapeStyle(.orange) : AnyShapeStyle(.white))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(.black.opacity(0.55), in: Capsule())
-            .accessibilityLabel(
-                days == 1
-                    ? "Deleted forever in 1 day"
-                    : "Deleted forever in \(days) days"
-            )
-    }
-}
-
 /// Everything removed from a library and still recoverable.
 ///
 /// Laid out the way Photos lays out the same room, because it is the one
@@ -1852,8 +1824,10 @@ private struct DaysRemainingBadge: View {
 /// Tapping an item opens it, full size, with Delete and Recover under it, as in
 /// Photos; Select starts a selection. A NAS from before deleted items could be
 /// opened serves only their thumbnails, so there a tap starts a selection with
-/// the item, as it always did. On a television this is a place to look, not to
-/// act, like the rest of the app there: the countdowns without the controls.
+/// the item, as it always did.
+///
+/// Not on a television, which is for watching: it could recover nothing, and
+/// showed only what had been thrown away.
 struct RecentlyDeletedView: View {
     @Bindable var session: AppSession
     let space: SpaceDTO
@@ -1862,7 +1836,6 @@ struct RecentlyDeletedView: View {
     @State private var isLoading = true
     @State private var loadError: String?
     @State private var notice: String?
-    #if !os(tvOS)
     @State private var isSelecting = false
     /// `assets.id` — what restore and purge take.
     @State private var picked: Set<UUID> = []
@@ -1873,7 +1846,6 @@ struct RecentlyDeletedView: View {
     /// What went wrong last, shown under the count. Successes say nothing,
     /// as in Photos: the tiles leaving the grid are the answer.
     @State private var failure: String?
-    #endif
     #if os(macOS)
     /// For telling a double-click (open) from a click (select), and where a
     /// Shift-click range starts. See `macClick`.
@@ -1897,9 +1869,7 @@ struct RecentlyDeletedView: View {
             .navigationBarTitleDisplayMode(.large)
             .sensoryFeedback(.selection, trigger: picked)
             #endif
-            #if os(tvOS)
-            .floatingTabBarClearance()
-            #elseif os(macOS)
+            #if os(macOS)
             // Photos on the Mac: no Select mode. A click picks, the toolbar's
             // Recover and Delete act on what's picked — Delete All when nothing
             // is — and the subtitle says how many and when they're from.
@@ -1976,9 +1946,9 @@ struct RecentlyDeletedView: View {
         }
     }
 
+    #if os(iOS)
     private var grid: some View {
         GeometryReader { proxy in
-            #if os(iOS)
             StagedGridReader(tiles: tiles) {
                 ScrollView {
                     stack(width: proxy.size.width)
@@ -1987,11 +1957,6 @@ struct RecentlyDeletedView: View {
                 .stagedGridScroller(tiles)
                 .refreshable { await load() }
             }
-            #else
-            ScrollView {
-                stack(width: proxy.size.width).underScreenTitle()
-            }
-            #endif
         }
     }
 
@@ -2016,24 +1981,14 @@ struct RecentlyDeletedView: View {
     /// Under the title. On the iPhone nothing but what went wrong, when
     /// something did: he wanted the page clean, just the title and the
     /// photos, so no count. Successes say nothing either — the tiles leaving
-    /// the grid are the answer. The television keeps its count and the line
-    /// explaining the days, since it has no other place to say so.
+    /// the grid are the answer.
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            #if os(tvOS)
-            Label(items.count == 1 ? "1 Item" : "\(items.count) Items", systemImage: "trash")
-                .font(.headline)
-                .monospacedDigit()
-            Text("Each item shows the days left before it's deleted for good.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            #else
             if let failure {
                 Text(failure)
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
-            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
@@ -2041,24 +1996,6 @@ struct RecentlyDeletedView: View {
         .padding(.bottom, 12)
     }
 
-    @ViewBuilder
-    private func daysBadge(_ item: TimelineItem) -> some View {
-        if let days = item.daysUntilPurge {
-            DaysRemainingBadge(days: days).padding(5)
-        }
-    }
-
-    #if os(tvOS)
-    private func tile(_ item: TimelineItem, size: CGSize) -> some View {
-        // A button that does nothing: the page only scrolls to what the remote
-        // can land on, and with nothing to land on it stopped at one screen.
-        Button {} label: {
-            PhotoCell(item: item, loader: session.loader, size: size)
-                .overlay(alignment: .bottomLeading) { daysBadge(item) }
-        }
-        .contentButton(.photo)
-    }
-    #else
     /// Photos' tile here: the days left written across the foot of the
     /// picture, and on a picked tile the check in that corner instead.
     private func tile(_ item: TimelineItem, size: CGSize) -> some View {
@@ -2095,13 +2032,12 @@ struct RecentlyDeletedView: View {
             .overlay(alignment: .bottomTrailing) {
                 if isPicked { SelectionMark(isPicked: true).padding(6) }
             }
-            #if os(iOS)
             .stagedTile(item.id, in: tiles, stage: overlay?.stage)
-            #endif
             .contentShape(Rectangle())
             .onTapGesture { tap(item) }
             .accessibilityAddTraits(isPicked ? .isSelected : [])
     }
+    #endif
 
     // MARK: - Selecting
 
@@ -2368,7 +2304,6 @@ struct RecentlyDeletedView: View {
             await load()
         }
     }
-    #endif
 
     #if os(macOS)
     // MARK: - Mac
@@ -2630,13 +2565,11 @@ struct RecentlyDeletedView: View {
         do {
             items = try await client.deletedItems(spaceID: space.id).items
             loadError = nil
-            #if !os(tvOS)
             // Anything recovered or purged from another device is no longer
             // here to pick.
             let present = Set(items.map(\.assetID))
             picked = picked.filter { present.contains($0) }
             if items.isEmpty { isSelecting = false }
-            #endif
         } catch {
             // Keeps what is on screen: a blip shouldn't empty a page of things
             // someone is in the middle of deciding about.
@@ -2644,6 +2577,7 @@ struct RecentlyDeletedView: View {
         }
     }
 }
+#endif
 
 /// Everything of one shape. Behind one door, not twelve: the Albums page's
 /// cards, in its columns.

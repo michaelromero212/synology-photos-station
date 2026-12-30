@@ -1209,46 +1209,57 @@ struct AlbumsView: View {
 
     /// The tools: Recently Deleted always, at zero too, then what arrived
     /// lately and where it was taken. Never empty, so its title always opens
-    /// them as cards.
+    /// them as cards. A television, which deletes nothing, has no Recently
+    /// Deleted, and no section when that leaves nothing in it.
+    @ViewBuilder
     private func utilities(
         _ found: CollectionsResponse, space: SpaceDTO, store: CollectionsStore,
         layout: CollectionsLayout
     ) -> some View {
-        let count = 1 + (found.recentlyAdded == nil ? 0 : 1) + (placeTotal > 0 ? 1 : 0)
-        return section(
-            "utilities", "Utilities",
-            destination: {
-                AnyView(UtilitiesView(
-                    session: session, space: space, store: store, placeTotal: $placeTotal
-                ))
-            },
-            layout: layout
-        ) {
-            pills(layout, count: count) {
-                NavigationLink {
-                    RecentlyDeletedView(session: session, space: space)
-                } label: {
-                    CollectionsPill(
-                        title: "Recently Deleted", symbol: "trash",
-                        count: found.recentlyDeleted?.count ?? 0
-                    )
-                }
-                .contentButton(.pill)
-                if let recent = found.recentlyAdded {
+        #if os(tvOS)
+        let deleted = 0
+        #else
+        let deleted = 1
+        #endif
+        let count = deleted + (found.recentlyAdded == nil ? 0 : 1) + (placeTotal > 0 ? 1 : 0)
+        if count > 0 {
+            section(
+                "utilities", "Utilities",
+                destination: {
+                    AnyView(UtilitiesView(
+                        session: session, space: space, store: store, placeTotal: $placeTotal
+                    ))
+                },
+                layout: layout
+            ) {
+                pills(layout, count: count) {
+                    #if !os(tvOS)
                     NavigationLink {
-                        CollectionDetailView(session: session, space: space, collection: recent)
+                        RecentlyDeletedView(session: session, space: space)
                     } label: {
-                        CollectionsPill(title: recent.title, symbol: "clock", count: recent.count)
+                        CollectionsPill(
+                            title: "Recently Deleted", symbol: "trash",
+                            count: found.recentlyDeleted?.count ?? 0
+                        )
                     }
                     .contentButton(.pill)
-                }
-                if placeTotal > 0 {
-                    NavigationLink {
-                        placesList(space)
-                    } label: {
-                        CollectionsPill(title: "Places", symbol: "map", count: placeTotal)
+                    #endif
+                    if let recent = found.recentlyAdded {
+                        NavigationLink {
+                            CollectionDetailView(session: session, space: space, collection: recent)
+                        } label: {
+                            CollectionsPill(title: recent.title, symbol: "clock", count: recent.count)
+                        }
+                        .contentButton(.pill)
                     }
-                    .contentButton(.pill)
+                    if placeTotal > 0 {
+                        NavigationLink {
+                            placesList(space)
+                        } label: {
+                            CollectionsPill(title: "Places", symbol: "map", count: placeTotal)
+                        }
+                        .contentButton(.pill)
+                    }
                 }
             }
         }
@@ -1584,6 +1595,7 @@ struct PlacesCard: View {
     }
 }
 
+#if !os(tvOS)
 /// What was removed and can still come back, as a card.
 struct RecentlyDeletedCard: View {
     let session: AppSession
@@ -1602,6 +1614,7 @@ struct RecentlyDeletedCard: View {
         .contentButton(.card)
     }
 }
+#endif
 
 /// What's pinned, as cards, in Photos' order: Recently Deleted, then
 /// Favorites, Recently Added, Videos and Screenshots, and Places. The page's
@@ -1613,7 +1626,8 @@ struct RecentlyDeletedCard: View {
 ///
 /// Recently Deleted is always here, at zero too. The NAS leaves its card out
 /// when nothing is in it, and a card that only appears once you've deleted
-/// something is a place nobody knows to look until they need it.
+/// something is a place nobody knows to look until they need it. A television
+/// has none: nothing is deleted or recovered there.
 struct PinnedCards: View {
     let session: AppSession
     let space: SpaceDTO
@@ -1632,9 +1646,11 @@ struct PinnedCards: View {
     }
 
     var body: some View {
+        #if !os(tvOS)
         RecentlyDeletedCard(
             session: session, space: space, count: found.recentlyDeleted?.count ?? 0, side: side
         )
+        #endif
         if let favorites = found.favorites {
             CollectionCard(
                 session: session, space: space, collection: favorites, side: side,
@@ -1955,10 +1971,12 @@ struct UtilitiesView: View {
     var body: some View {
         let found = store.page
         CollectionsSectionScreen(title: "Utilities") { side in
+            #if !os(tvOS)
             RecentlyDeletedCard(
                 session: session, space: space, count: found?.recentlyDeleted?.count ?? 0,
                 side: side
             )
+            #endif
             if let recent = found?.recentlyAdded {
                 CollectionCard(
                     session: session, space: space, collection: recent, side: side,

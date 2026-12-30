@@ -179,17 +179,13 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             var frame = view.bounds
             frame.origin.x = margin
             frame.size.width -= margin + TVTimelineBrowser.closedWidth
-            placeTimeline()
+            timeline.view.frame = CGRect(
+                x: view.bounds.width - TVTimelineBrowser.openWidth, y: 0,
+                width: TVTimelineBrowser.openWidth, height: view.bounds.height
+            )
             guard collection.frame != frame, frame.width > 0 else { return }
             collection.frame = frame
             relayout()
-        }
-
-        private func placeTimeline() {
-            let width = timeline.isOpen ? TVTimelineBrowser.openWidth : TVTimelineBrowser.closedWidth
-            timeline.view.frame = CGRect(
-                x: view.bounds.width - width, y: 0, width: width, height: view.bounds.height
-            )
         }
 
         override func viewDidAppear(_ animated: Bool) {
@@ -217,7 +213,6 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             timeline.rootView = new.timeline
             if timeline.isOpen != new.isTimelineOpen {
                 timeline.isOpen = new.isTimelineOpen
-                placeTimeline()
                 // Opened from the photos, by going through them in a hurry:
                 // the remote is still over there.
                 if new.isTimelineOpen { askForRemote { [timeline] in timeline.hasRemote } }
@@ -569,7 +564,6 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
             asked = indexPathForPreferredFocusedView(in: collection).map(place(at:))
             if timeline.isOpen {
                 timeline.isOpen = false
-                placeTimeline()
                 grid.position.isOpen = false
             }
             askForRemote { [weak self] in

@@ -61,6 +61,9 @@ final class TVTimelinePosition {
 /// goes through as it does any list, and the photos follow. A click or Left
 /// stays there; Back returns to the photo it was opened from.
 ///
+/// The list slides out of the years at the edge of the screen and back into
+/// them, on glass the photos show through.
+///
 /// It replaced a thin rail moved a month at a time, which was hard to get to
 /// and hard to read.
 struct TVTimelineBrowser: View {
@@ -73,9 +76,12 @@ struct TVTimelineBrowser: View {
     /// Give it back to the photo it came from.
     let onReturn: () -> Void
 
-    /// Both to the edge of the screen.
+    /// The years beside the photos, to the edge of the screen.
     static let closedWidth: CGFloat = 290
-    static let openWidth: CGFloat = 780
+    /// The open list and the shade it stands in. What this is drawn in is
+    /// always as wide as this: narrowed as the list closed, it cut the list off
+    /// in one frame instead of letting it leave.
+    static let openWidth: CGFloat = 1100
 
     var body: some View {
         TVTimelineList(
@@ -143,6 +149,8 @@ private struct TVTimelineList: View {
     @State private var pending: Task<Void, Never>?
     @State private var lastJump = ContinuousClock.now
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var month: String {
         chosen ?? position.place.map { String($0.day.prefix(7)) } ?? years.last?.months.last?.id ?? ""
     }
@@ -150,28 +158,83 @@ private struct TVTimelineList: View {
 
     var body: some View {
         ZStack(alignment: .trailing) {
+            shade.opacity(position.isOpen ? 1 : 0)
+            // Not gone while the list is open, only clear: it keeps the remote
+            // until a line on its way in can take it. With nowhere to be, the
+            // remote lost whatever was pressed in between.
+            closed
+                .disabled(position.isOpen && line != nil)
             if position.isOpen {
-                open.transition(.opacity)
-            } else {
-                closed.transition(.opacity)
+                open
+                    // One piece: closed as the year changed, the last year's
+                    // months stayed behind in the air as the list slid away.
+                    .geometryGroup()
+                    // The glass moves and doesn't fade: half clear, it stops
+                    // being glass, and came up as a gray slab that turned into
+                    // glass at the end.
+                    .transition(reduceMotion ? .opacity : .offset(x: Self.width + Self.margin * 2))
+                    .zIndex(1)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-        .animation(.easeOut(duration: 0.2), value: position.isOpen)
+        .animation(
+            position.isOpen ? .spring(duration: 0.5, bounce: 0.14) : .spring(duration: 0.4, bounce: 0),
+            value: position.isOpen
+        )
+        // Nil, Back is the grid's own.
+        .onExitCommand(perform: position.isOpen ? goBack : nil)
+        .onMoveCommand { direction in
+            // Pressed again before the last press got the remote anywhere, so
+            // it counts from where that one was going.
+            guard position.isOpen else { return }
+            switch (direction, sentTo ?? line) {
+            case (.up, _) where sentTo != nil: step(-1)
+            case (.down, _) where sentTo != nil: step(1)
+            // Not while it's opening: Right, held to the end of a row, went on
+            // through the years to the months.
+            case (.right, .year) where sentTo == nil: if !(years.first { $0.id == year }?.months.first?.name.isEmpty ?? true) { take(.month(month)) }
+            case (.left, .month): take(.year(year))
+            case (.left, .year): leave()
+            default: break
+            }
+        }
         .onChange(of: position.isOpen) { _, isOpen in
             pending?.cancel()
             arrived()
-            chosen = nil
             if isOpen {
+                chosen = nil
                 take(.year(year))
             } else {
                 line = nil
+                pending = Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled else { return }
+                    chosen = nil
+                }
             }
         }
+        // Closed on another month, the years say that one until the remote has
+        // reached its photos, or a second later if it never does. They went
+        // back to the old one for a moment first.
+        .onChange(of: position.place) { if !position.isOpen { chosen = nil } }
         .onDisappear {
             pending?.cancel()
             arrived()
         }
+    }
+
+    /// Darker toward the edge, so white type reads on the glass whatever photo
+    /// is behind it, and the glass itself can stay clear.
+    private var shade: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black.opacity(0.28), location: 0.45),
+                .init(color: .black.opacity(0.42), location: 1),
+            ],
+            startPoint: .leading, endPoint: .trailing
+        )
+        .allowsHitTesting(false)
     }
 
     // MARK: Closed
@@ -203,6 +266,14 @@ private struct TVTimelineList: View {
             .padding(.trailing, 140)
             .padding(.top, 150)
             .padding(.bottom, 50)
+            // Out of the way before the list gets to where they are, and back
+            // once it has gone.
+            .opacity(position.isOpen ? 0 : 1)
+            .animation(
+                position.isOpen ? .easeOut(duration: 0.12) : .easeOut(duration: 0.25).delay(0.15),
+                value: position.isOpen
+            )
+            .frame(width: TVTimelineBrowser.closedWidth)
             .contentShape(Rectangle())
         }
         .buttonStyle(Quiet(onFocus: { position.isOpen = true }))
@@ -220,46 +291,58 @@ private struct TVTimelineList: View {
 
     // MARK: Open
 
+    private static let yearsWidth: CGFloat = 240
+    private static let monthsWidth: CGFloat = 310
+    private static let padding: CGFloat = 20
+    private static let margin: CGFloat = 70
+    private static let fade: CGFloat = 64
+    /// The glass, with both lists on it.
+    private static let width = yearsWidth + monthsWidth + padding * 2
+
+    /// None when the grid is zoomed out to years.
+    private var hasMonths: Bool { years.contains { $0.months.contains { !$0.name.isEmpty } } }
+
     private var open: some View {
-        HStack(alignment: .center, spacing: 10) {
-            column(years.map { ($0.id, $0.id) }, at: year, size: 50, line: { .year($0) })
-                .frame(width: 230)
+        HStack(alignment: .center, spacing: 0) {
             column(
-                (years.first { $0.id == year }?.months ?? []).filter { !$0.name.isEmpty }.map { ($0.id, $0.name) },
-                at: month, size: 36, line: { .month($0) }
+                years.map { ($0.id, $0.id) }, at: year, size: 48, height: 76,
+                hasRemote: isOnYear, line: { .year($0) }
             )
-            .frame(width: 290)
+            .frame(width: Self.yearsWidth)
+            if hasMonths {
+                ZStack {
+                    column(
+                        (years.first { $0.id == year }?.months ?? []).filter { !$0.name.isEmpty }
+                            .map { ($0.id, $0.name) },
+                        at: month, size: 35, height: 62, hasRemote: isOnMonth, line: { .month($0) }
+                    )
+                    // Another year's months are another list. The last ones go
+                    // first: fading through each other, the names were a blur.
+                    .id(year)
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.07)),
+                        removal: .opacity.animation(.easeOut(duration: 0.07))
+                    ))
+                }
+                .frame(width: Self.monthsWidth)
+                .animation(.default, value: year)
+            }
         }
-        .padding(.horizontal, 20)
-        // A sheet of glass over the photos, dark enough for white type on any
-        // of them, and clear of the tab bar.
+        .padding(.horizontal, Self.padding)
+        // Glass the photos show through, clear of the tab bar. What makes it
+        // readable is the shade behind it: tinted dark instead, it was a black
+        // slab.
         .background {
             Color.clear.glassBackground(
                 in: RoundedRectangle(cornerRadius: 56, style: .continuous),
-                tint: .viewerGlassTint, interactive: false, fallback: .regularMaterial
+                interactive: false, fallback: .regularMaterial
             )
         }
         .padding(.top, 150)
         .padding(.bottom, 50)
-        .padding(.trailing, 70)
+        .padding(.trailing, Self.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         .environment(\.colorScheme, .dark)
-        .onExitCommand {
-            pending?.cancel()
-            onReturn()
-        }
-        .onMoveCommand { direction in
-            // Pressed again before the last press got the remote anywhere, so
-            // it counts from where that one was going.
-            switch (direction, sentTo ?? line) {
-            case (.up, _) where sentTo != nil: step(-1)
-            case (.down, _) where sentTo != nil: step(1)
-            case (.right, .year): if !(years.first { $0.id == year }?.months.first?.name.isEmpty ?? true) { take(.month(month)) }
-            case (.left, .month): take(.year(year))
-            case (.left, .year): leave()
-            default: break
-            }
-        }
         .onChange(of: line) { _, line in
             if line == sentTo { arrived() }
             switch line {
@@ -272,42 +355,79 @@ private struct TVTimelineList: View {
         }
     }
 
+    private var isOnYear: Bool { if case .year = line { true } else { false } }
+    private var isOnMonth: Bool { if case .month = line { true } else { false } }
+
+    /// A list, and the highlight on it: one capsule that goes from line to line
+    /// with the remote, white while the remote is in this list and faint while
+    /// it's in the other. Each line used to have its own, and it blinked from
+    /// one to the next.
     private func column(
-        _ items: [(id: String, title: String)], at current: String, size: CGFloat,
-        line of: @escaping (String) -> Line
+        _ items: [(id: String, title: String)], at current: String, size: CGFloat, height: CGFloat,
+        hasRemote: Bool, line of: @escaping (String) -> Line
     ) -> some View {
-        GeometryReader { proxy in ScrollViewReader { scroller in
+        let gap: CGFloat = 4
+        let index = items.firstIndex { $0.id == current }
+        let title = { (item: (id: String, title: String)) in
+            Text(item.title)
+                .font(.system(size: size, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+        }
+        let highlight = Capsule()
+            .frame(height: height)
+            .scaleEffect(hasRemote ? 1.04 : 1)
+            .offset(y: CGFloat(index ?? 0) * (height + gap))
+            .animation(.spring(duration: 0.26, bounce: 0.12), value: index)
+            .opacity(index == nil ? 0 : 1)
+        return GeometryReader { proxy in ScrollViewReader { scroller in
             ScrollView {
-                VStack(spacing: 4) {
+                VStack(spacing: gap) {
                     ForEach(items, id: \.id) { item in
                         Button(action: leave) {
-                            Text(item.title)
-                                .font(.system(size: size, weight: .semibold))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
+                            title(item)
+                                .foregroundStyle(.white.opacity(item.id == current ? 1 : 0.8))
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(ListLine(isCurrent: item.id == current))
+                        .buttonStyle(ListLine())
                         .focused($line, equals: of(item.id))
                         .id(item.id)
                     }
                 }
-                .padding(.vertical, 50)
-                .padding(.horizontal, 16)
+                .background(alignment: .top) {
+                    highlight
+                        .foregroundStyle(.white.opacity(hasRemote ? 1 : 0.2))
+                        .shadow(color: .black.opacity(hasRemote ? 0.3 : 0), radius: 14, y: 6)
+                }
+                // Black wherever the highlight is, and only there. Changed line
+                // by line, the next one was black before the white got to it.
+                .overlay {
+                    VStack(spacing: gap) { ForEach(items, id: \.id) { title($0) } }
+                        .foregroundStyle(.black)
+                        .mask(alignment: .top) { highlight }
+                        .opacity(hasRemote ? 1 : 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .animation(.easeOut(duration: 0.16), value: hasRemote)
+                .padding(.vertical, Self.fade)
+                .padding(.horizontal, 18)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: proxy.size.height)
             }
             .scrollIndicators(.hidden)
-            // Gone before they reach the edge of the glass.
+            // Gone before they reach the edge of the glass. The first line and
+            // the last stop short of it, so the highlight on them is whole.
             .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0), .init(color: .black, location: 0.06),
-                        .init(color: .black, location: 0.94), .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fade)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fade)
+                }
             }
             .onAppear { scroller.scrollTo(current, anchor: .center) }
         } }
@@ -355,6 +475,12 @@ private struct TVTimelineList: View {
         case .year: years.map { .year($0.id) }
         case .month: (years.first { $0.id == year }?.months ?? []).map { .month($0.id) }
         }
+    }
+
+    private func goBack() {
+        pending?.cancel()
+        chosen = nil
+        onReturn()
     }
 
     private func leave() {
@@ -405,28 +531,10 @@ private struct Quiet: ButtonStyle {
     }
 }
 
-/// A year or a month: white where the remote is, and outlined where the photos
-/// are when the remote is in the other column.
+/// A year or a month. The list draws the highlight; see `column`.
 private struct ListLine: ButtonStyle {
-    let isCurrent: Bool
-
     func makeBody(configuration: Configuration) -> some View {
-        Drawn(isCurrent: isCurrent, configuration: configuration)
-    }
-
-    private struct Drawn: View {
-        let isCurrent: Bool
-        let configuration: Configuration
-        @Environment(\.isFocused) private var isFocused
-
-        var body: some View {
-            configuration.label
-                .foregroundStyle(isFocused ? Color.black : .white.opacity(isCurrent ? 1 : 0.75))
-                .background {
-                    Capsule().fill(.white.opacity(isFocused ? 1 : isCurrent ? 0.22 : 0))
-                }
-                .scaleEffect(isFocused ? 1.08 : 1)
-        }
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 

@@ -25,7 +25,6 @@ final class AssetDetailModel {
     /// Names of shared spaces this photo has been added to in this session, so
     /// the action can confirm rather than silently succeeding.
     var addedTo: [String] = []
-    var addError: String?
     /// A short confirmation for the edits that change nothing on screen —
     /// rating and tagging both happen entirely inside the Information panel,
     /// so without this they look like they did nothing.
@@ -181,19 +180,6 @@ final class AssetDetailModel {
             detailError = nil
         } catch {
             detailError = error.localizedDescription
-        }
-    }
-
-    /// Links the existing blob into another space. Costs no storage — the file
-    /// is content-addressed and already on the NAS, so this is one row.
-    func addTo(_ space: SpaceDTO, client: FrameStationClient?) async {
-        guard let client else { return }
-        do {
-            _ = try await client.linkAsset(spaceID: space.id, assetID: item.assetID)
-            if !addedTo.contains(space.name) { addedTo.append(space.name) }
-            addError = nil
-        } catch {
-            addError = error.localizedDescription
         }
     }
 
@@ -762,10 +748,12 @@ struct AssetDetailView: View {
         return video(from: displayedItem, in: pages, forward: forward)
     }
 
+    #if os(macOS)
     private func goToAdjacentVideo(forward: Bool) {
         guard let target = adjacentVideo(forward: forward) else { return }
         handOver(to: target)
     }
+    #endif
 
     /// Goes to another clip the way a player does: on a Mac the new one cuts
     /// in over the old, already playing, and the pager moves underneath. See
@@ -864,8 +852,8 @@ struct AssetDetailView: View {
         }
         .animation(.easeOut(duration: 0.25), value: tvBarShown)
         .task(id: BarHide(item: displayedItem.id, focus: tvFocus, shown: tvBarShown, info: showInfo)) {
-            // Only while the photo has the remote. On the buttons, or in the album
-            // menu, it went away from under somebody still choosing.
+            // Only while the photo has the remote. On the button, it went away
+            // from under somebody about to press it.
             guard tvBarShown, tvFocus == .photo, !showInfo else { return }
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
@@ -1678,7 +1666,6 @@ struct AssetDetailView: View {
             for place in outcome.places where !model.addedTo.contains(place) {
                 model.addedTo.append(place)
             }
-            model.addError = nil
         }
     }
     #endif
@@ -1698,7 +1685,6 @@ struct AssetDetailView: View {
     /// leave no trace on screen, then the shared-space confirmation.
     private var toast: String? {
         let model = currentModel
-        if let error = model.addError { return error }
         if let notice = model.notice { return notice }
         if !model.addedTo.isEmpty { return "Added to \(model.addedTo.joined(separator: ", "))" }
         return nil
@@ -1711,7 +1697,7 @@ struct AssetDetailView: View {
                 Spacer()
                 Text(toast)
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(currentModel.addError == nil ? .white : .orange)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .glassCapsule(tint: .viewerGlassTint, interactive: false)
                     .padding(.bottom, 150)
@@ -1989,159 +1975,51 @@ struct AssetDetailView: View {
     #if os(tvOS)
     /// The action bar's verbs for a video, as the transport bar's menu items.
     private var transportActions: TVTransportActions {
-        let model = cache.model(for: displayedItem, spaceID: space.id)
-        return TVTransportActions(
-            isFavorite: model.isFavorite,
-            toggleFavorite: { Task { await model.toggleFavorite(session.client) } },
+        TVTransportActions(
             showInfo: { showInfo = true },
             // Whatever is either side, photo or clip: the player keeps left and
             // right for skipping, so this is the way on through the album.
             previous: neighbor(by: -1) == nil ? nil : { step(by: -1) },
-            next: neighbor(by: 1) == nil ? nil : { step(by: 1) },
-            spaces: session.sharedSpaces.filter { $0.id != space.id }.map { target in
-                .init(name: target.name) {
-                    Task { await model.addTo(target, client: session.client) }
-                }
-            },
-            isAddedToSpace: !model.addedTo.isEmpty
+            next: neighbor(by: 1) == nil ? nil : { step(by: 1) }
         )
     }
-    #endif
 
-    #if !os(iOS)
-    /// White, but on a television whatever the button itself asks for: dark on
-    /// the white one that has the focus.
-    private static var barButton: AnyShapeStyle {
-        #if os(tvOS)
-        AnyShapeStyle(.primary)
-        #else
-        AnyShapeStyle(.white)
-        #endif
-    }
-
+    /// When a photo was taken, and Info. Nothing here changes the photo: a
+    /// television is for watching, and favorites, albums and the rest are for
+    /// the devices the family keeps its library on (his word, 2026-12-30).
     private var actionBar: some View {
-        let model = cache.model(for: displayedItem, spaceID: space.id)
-        return HStack(spacing: 34) {
-            // No swipe on a Mac or an Apple TV, so the thing an iPhone does
-            // with a flick needs a button here. Only while watching a video —
-            // on a photo they would have nothing to say.
-            if displayedItem.mediaType == .video {
-                Button {
-                    goToAdjacentVideo(forward: false)
-                } label: {
-                    Image(systemName: "backward.end")
-                }
-                .disabled(adjacentVideo(forward: false) == nil)
-                .help("Previous video from this day")
-                #if os(macOS)
-                .keyboardShortcut(.leftArrow, modifiers: .command)
-                #endif
-
-                Button {
-                    goToAdjacentVideo(forward: true)
-                } label: {
-                    Image(systemName: "forward.end")
-                }
-                .disabled(adjacentVideo(forward: true) == nil)
-                .help("Next video from this day")
-                #if os(macOS)
-                .keyboardShortcut(.rightArrow, modifiers: .command)
-                #endif
-            }
-
-            #if os(tvOS)
+        HStack(spacing: 34) {
             Text(Self.tvStamp.string(from: displayedItem.capturedAt))
                 .font(.headline)
                 .monospacedDigit()
                 .foregroundStyle(.white)
             Spacer()
-            #endif
-
-            Button {
-                Task { await model.toggleFavorite(session.client) }
-            } label: {
-                Image(systemName: model.isFavorite ? "heart.fill" : "heart")
-                    .foregroundStyle(
-                        model.isFavorite ? AnyShapeStyle(Color.accentColor) : Self.barButton
-                    )
-                    #if os(tvOS)
-                    .tvBarCircle()
-                    #endif
-            }
-            .accessibilityLabel(model.isFavorite ? "Unfavorite" : "Favorite")
-            #if os(tvOS)
-            .focused($tvFocus, equals: .bar)
-            #endif
-
             Button { showInfo = true } label: {
-                #if os(tvOS)
                 // The button is the circle.
-                Image(systemName: "info").fontWeight(.semibold).tvBarCircle()
-                #else
-                Image(systemName: "info.circle")
-                #endif
+                Image(systemName: "info")
+                    .fontWeight(.semibold)
+                    .frame(width: 84, height: 84)
+                    .contentShape(Circle())
             }
             .accessibilityLabel("Info")
-
-            // The action neither reference app has: put this photo in a shared
-            // space. A row, not a copy — the bytes are already on the NAS.
-            if !session.sharedSpaces.isEmpty {
-                Menu {
-                    ForEach(session.sharedSpaces.filter { $0.id != space.id }) { target in
-                        Button {
-                            Task { await model.addTo(target, client: session.client) }
-                        } label: {
-                            Label(target.name, systemImage: "person.2")
-                        }
-                    }
-                } label: {
-                    Image(systemName: model.addedTo.isEmpty
-                          ? "rectangle.stack.badge.plus"
-                          : "rectangle.stack.badge.person.crop.fill")
-                        #if os(tvOS)
-                        .tvBarCircle()
-                        #endif
-                }
-                #if os(tvOS)
-                .menuStyle(.button)
-                #endif
-                .accessibilityLabel("Add to Shared Space")
-            }
+            .focused($tvFocus, equals: .bar)
         }
-        #if os(tvOS)
         .font(.system(size: 34, weight: .medium))
         .contentButton(.glassCircle)
         .environment(\.colorScheme, .dark)
-        #else
-        .font(.title3)
-        .foregroundStyle(.white)
-        #endif
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity)
-        #if os(tvOS)
         .background {
             LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
                 .padding(.top, -60)
                 .ignoresSafeArea()
         }
         .focusSection()
-        #else
-        .background(.black.opacity(0.55))
-        #endif
     }
     #endif
 }
 
 // MARK: - One page
-
-#if os(tvOS)
-extension View {
-    /// Every button under a photo the same size and round, whatever its symbol.
-    fileprivate func tvBarCircle() -> some View {
-        frame(width: 84, height: 84).contentShape(Circle())
-    }
-}
-#endif
 
 /// The media for one photo, and nothing else.
 ///

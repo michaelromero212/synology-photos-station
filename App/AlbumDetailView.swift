@@ -51,9 +51,14 @@ struct AlbumDetailView: View {
                 ContentUnavailableView {
                     Label("Empty album", systemImage: "rectangle.stack")
                 } description: {
+                    #if os(tvOS)
+                    // Added on the devices that have them.
+                    Text("Photos added to this album will appear here.")
+                    #else
                     Text(album.mayAdd
                         ? "Add photos from this device and they'll appear here."
                         : "Photos added to this album will appear here.")
+                    #endif
                 } actions: {
                     #if os(iOS)
                     if album.mayAdd {
