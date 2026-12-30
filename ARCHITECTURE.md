@@ -1730,11 +1730,15 @@ An album the page makes has to say what it is, and be worth opening.
   named is theirs, whole. The card's count, covers and people, the album
   itself and its highlights all read the same stretches. Keys stay whole
   days, so kept albums match as before.
-- **A birthday is whoever's at the cake.** Of the people the owner named,
-  it's whoever is in the most photos showing the cake, in two at least and
-  half of those with anyone named in them. A child of the family in nearly
-  as many wins over an adult, since a child's parents are at their cake too.
-  Twins, a tie, or the owner's own birthday leave the title as it was.
+- **A birthday is whoever's at the cake.** It's whoever the photos showing
+  the cake are most of, in two at least and half of those with anyone named
+  in them, and a photo of them alone behind the candles counts for more than
+  one they're standing in. A child of the family in nearly as many wins over
+  an adult, since a child's parents are at their cake too. Birthdays known
+  from other years settle what isn't plain. Twins, a tie, or somebody the
+  owner hasn't named leave the title as it was. The owner's own is named
+  since 2026-12-30. The whole of it is in `NAS-ANALYSIS.md`, "Whose day it
+  was".
 - **How old they turned is what the cake says.** Only a child of the family
   gets an age: a son, daughter, grandchild, niece, nephew or cousin, never a
   parent or the owner. A cupcake brought to a parent at a restaurant says

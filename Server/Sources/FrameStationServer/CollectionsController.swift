@@ -154,7 +154,18 @@ struct CollectionsController: RouteCollection {
         let years = try await libraryYears(spaceID: spaceID, on: sql)
         let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
         let primaryHolidays = Self.evidenced(calendar, by: evidence)
-        let events = Self.events(in: evidence, excluding: primaryHolidays)
+        var events = Self.events(in: evidence, excluding: primaryHolidays)
+        // What the devices missed and the NAS plainly saw. See
+        // `missedLifeEvents`.
+        if curation.readsBoth {
+            events.merge(
+                try await missedLifeEvents(
+                    events: events, calendar: calendar, evidence: evidence,
+                    spaceID: spaceID, userID: userID, on: sql
+                ),
+                uniquingKeysWith: { _, missed in missed }
+            )
+        }
 
         let onThisDay = try await onThisDayCollections(
             spaceID: spaceID, today: today, userID: userID, on: sql
@@ -205,7 +216,7 @@ struct CollectionsController: RouteCollection {
         // not the morning at the pool before it. See `EventScope`.
         let scope = curation.enabled && curation.isPersonal
             ? try await Self.eventScope(
-                spaceID: spaceID, userID: userID, source: curation.source,
+                spaceID: spaceID, userID: userID, source: curation.source, both: curation.readsBoth,
                 events: events, named: named, on: sql
             )
             : EventScope()
@@ -214,8 +225,7 @@ struct CollectionsController: RouteCollection {
         // NAS can independently confirm a date the devices ruled out.
         var holidays = primaryHolidays
         var rescued = Set<String>()
-        if curation.enabled, curation.holidays, curation.isPersonal,
-           curation.source == .devices, curation.nas != "off" {
+        if curation.holidays, curation.readsBoth {
             let rejected = calendar.filter { day, name in
                 primaryHolidays[day] == nil && events[day] == nil &&
                     (evidence[day]?.total ?? 0) > 0 && CurationVocabulary.clearHolidayEvidence[name] != nil
@@ -502,12 +512,28 @@ struct CollectionsController: RouteCollection {
         let pictured = try await Self.photosOf(
             askedPeople, on: askedDays, spaceID: spaceID, userID: userID, scope: scope, on: sql
         )
+        // A birthday, a graduation or a wedding that names no one still opens
+        // on its moment, where one shows somebody's face.
+        let unnamedMoments = Set(cards.filter { $0.people.isEmpty && $0.card.spaceID == nil }
+            .flatMap { Self.days(inKey: $0.card.key) }
+            .flatMap { scope.momentPhotos[$0] ?? [] })
+        let momentGrades = try await Self.coverGrades(
+            of: unnamedMoments, userID: userID, faces: curation.showsPeople, on: sql
+        )
         func shown(_ named: Named) -> CollectionSummary {
-            guard !named.people.isEmpty else { return named.card }
             let card = named.card
+            let isPhoto = card.kicker == CollectionSummary.featuredPhotoKicker
+            guard !named.people.isEmpty else {
+                guard card.kind == .day, card.spaceID == nil, !isPhoto else { return card }
+                let covers = Self.leading(
+                    card.coverAssetIDs, with: Self.days(inKey: card.key).flatMap { scope.momentPhotos[$0] ?? [] },
+                    grades: momentGrades
+                )
+                return covers == card.coverAssetIDs ? card : card.withCovers(covers, versions: nil)
+            }
             let covers = Self.showing(
                 named.people, covers: card.coverAssetIDs, days: Self.days(inKey: card.key),
-                photos: pictured, scope: scope
+                photos: pictured, scope: scope, theMoment: !isPhoto
             )
             return covers == card.coverAssetIDs ? card : card.withCovers(covers, versions: nil)
         }
@@ -622,20 +648,39 @@ struct CollectionsController: RouteCollection {
         /// Whose birthday each birthday party was, by day. See
         /// `whoseBirthday`.
         var birthdays: [String: Presence] = [:]
-        /// The parties whose cake was photographed with people the owner
-        /// named, in two photos at least: there, the cake says whose it was,
-        /// or that it isn't plain, and nothing else is asked.
-        var cakeDays: Set<String> = []
+        /// The parties whose cake was photographed with somebody at it, in two
+        /// photos at least, and the graduations whose caps and gowns were:
+        /// there, those photos say whose it was, or that it isn't plain, and
+        /// nothing else is asked.
+        var settled: Set<String> = []
+        /// When each person's birthday comes round, by the parties above.
+        var comingRound = Birthdays()
+        /// Whose graduation, wedding or game each other event was, by day. A
+        /// wedding is two people's.
+        var whose: [String: [Presence]] = [:]
         /// What's written in each party's photos of the cake, by day: the
         /// numbers the owner's devices read in each. See `writtenAge`.
         var writing: [String: [CakeWriting]] = [:]
         var isEmpty: Bool { byDay.isEmpty }
 
-        func sawTheCake(on days: [String]) -> Bool { days.contains(where: cakeDays.contains) }
+        func isSettled(on days: [String]) -> Bool { days.contains(where: settled.contains) }
 
         /// Whose birthday it was, on any of these days.
         func birthday(on days: [String]) -> Presence? {
             days.lazy.compactMap { birthdays[$0] }.first
+        }
+
+        /// Whose birthday it was, on a card of these days with `count`
+        /// photos: by the cake, and where the cake was photographed with no
+        /// one, whoever the day's photos are of. Then someone whose birthday
+        /// it is about now by other years, or else the one person it's plainly
+        /// of, and never someone whose birthday is another time of year.
+        func birthday(on days: [String], there: Presences, of count: Int) -> Presence? {
+            if let theirs = birthday(on: days) { return theirs }
+            guard !isSettled(on: days), let day = days.last else { return nil }
+            let due = there.ranked.filter { $0.photos >= 3 && comingRound.isDue($0.personID, on: day) }
+            if due.count == 1 { return due[0] }
+            return there.focus(of: count).flatMap { comingRound.isElsewhere($0.personID, on: day) ? nil : $0 }
         }
     }
 
@@ -687,53 +732,84 @@ struct CollectionsController: RouteCollection {
             ))
             if row.day < people.firstDay[row.personID, default: "9999"] { people.firstDay[row.personID] = row.day }
         }
-        (people.birthdays, people.cakeDays, people.writing) = try await birthdayPeople(
-            userID: userID, scope: scope, on: sql
-        )
+        try await findWhoseDays(&people, userID: userID, scope: scope, on: sql)
         return people
     }
 
-    /// Someone in the photos that show a birthday's cake.
-    struct CakeSeat {
-        let personID: UUID
-        let name: String
-        let relation: String?
-        let isMe: Bool
-        var photos = 0
-        /// Their share of the faces in those photos, by area, added up: the
-        /// one the photos are taken of is nearest the camera.
-        var prominence = 0.0
-    }
-
-    /// Whose birthday each birthday party was: the person at the cake, from
-    /// the faces in the photos that show it (see `whoseBirthday`). And what
-    /// those photos have written in them, for how old they turned (see
-    /// `writtenAge`).
-    static func birthdayPeople(
-        userID: UUID, scope: EventScope, on sql: any SQLDatabase
-    ) async throws -> (whose: [String: Presence], seen: Set<String>, writing: [String: [CakeWriting]]) {
-        let cakes = scope.showing.filter { scope.tags[$0.key] == "birthday" }
-        let files = Array(Set(cakes.values.joined()))
-        guard !files.isEmpty else { return ([:], [], [:]) }
-        struct Face: Decodable {
-            let sha256: String
-            let personID: UUID
-            let name: String
-            let relation: String?
-            let isMe: Bool
-            let box: [Float]
+    /// Whose each event was, from everyone in the photos that show it, and
+    /// what the photos of a birthday's cake have written in them, for how old
+    /// they turned (see `writtenAge`). The rules are in WhoseDay.swift.
+    static func findWhoseDays(
+        _ people: inout NamedPeople, userID: UUID, scope: EventScope, on sql: any SQLDatabase
+    ) async throws {
+        let theirs = scope.showing.filter { day, _ in
+            scope.tags[day].map { CurationVocabulary.lifeEvents.contains($0) || games[$0] != nil } ?? false
         }
-        let faces = try await sql.raw("""
-            SELECT pf.sha256, p.id AS "personID", p.name, p.relation, p.is_me AS "isMe", pf.box
-            FROM person_faces pf
-            JOIN people p ON p.id = pf.person_id AND p.name IS NOT NULL AND NOT p.hidden
-            WHERE pf.user_id = \(bind: userID) AND pf.state IN ('auto', 'confirmed')
-              AND pf.sha256 = ANY(\(bind: files)::text[])
-            """).all(decoding: Face.self)
-        let byFile = Dictionary(grouping: faces, by: \.sha256)
+        let (shots, known) = try await eventShots(
+            Array(Set(theirs.values.joined())), moments: Set(scope.moments.values.joined()),
+            userID: userID, on: sql
+        )
+        func named(_ shots: [EventShot]) -> Int {
+            shots.count { $0.faces.keys.contains { known[$0]?.name != nil } }
+        }
+        func presence(_ person: Someone, on day: String) -> Presence? {
+            person.name.map { name in
+                Presence(
+                    personID: person.id, name: name, relation: person.relation, isMe: person.isMe,
+                    photos: people.byDay[day]?.first { $0.personID == person.id }?.photos ?? 1
+                )
+            }
+        }
+
+        var cakes: [String: (seats: [EventSeat], photos: Int, strangers: Int)] = [:]
+        for (day, files) in theirs {
+            let all = files.sorted().compactMap { shots[$0] }
+            let here = all.filter { !$0.faces.isEmpty }
+            let seats = EventSeat.seats(at: here, people: known)
+            let strangers = all.count(where: \.isOfStranger)
+            let isSettled = named(here) >= 2 || strangers >= strangersDay
+            switch scope.tags[day] {
+            case "birthday":
+                cakes[day] = (seats, named(here), strangers)
+                if isSettled { people.settled.insert(day) }
+            case "graduation":
+                people.whose[day] = whoGraduated(seats, photos: here.count, strangers: strangers)
+                    .flatMap { presence($0, on: day) }.map { [$0] }
+                if isSettled { people.settled.insert(day) }
+            case "wedding":
+                let two = whoMarried(all, people: known).compactMap { presence($0, on: day) }
+                people.whose[day] = two.isEmpty ? nil : two
+            default:
+                people.whose[day] = whoPlayed(seats, photos: named(here)).flatMap { presence($0, on: day) }.map { [$0] }
+            }
+        }
+        // Twice: whose each party plainly was says when each birthday comes
+        // round, and that settles some that weren't plain, or were wrong.
+        func birthdays(knowing birthdays: Birthdays) -> [String: Someone] {
+            var found: [String: Someone] = [:]
+            for (day, cake) in cakes {
+                let seen = (people.byDay[day] ?? []).sorted { $0.photos > $1.photos }
+                let most = seen.first.flatMap { first in
+                    first.photos >= 2 && (seen.dropFirst().first?.photos ?? 0) < first.photos ? first.personID : nil
+                }
+                found[day] = whoseBirthday(
+                    cake.seats, photos: cake.photos, strangers: cake.strangers, on: day,
+                    birthdays: birthdays, mostSeen: most
+                )
+            }
+            return found
+        }
+        people.comingRound = Birthdays(parties: birthdays(knowing: Birthdays()).mapValues(\.id))
+        for (day, person) in birthdays(knowing: people.comingRound) {
+            people.birthdays[day] = presence(person, on: day)
+        }
+
         // The numbers the owner's phone read in them: whole numbers from 1 to
         // 18, never the writing (`PhotoAnalyzer.readNumbers`).
         struct Written: Decodable { let sha256: String; let written: [Int] }
+        let party = theirs.filter { scope.tags[$0.key] == "birthday" }
+        let files = Array(Set(party.values.joined()))
+        guard !files.isEmpty else { return }
         let written = try await sql.raw("""
             SELECT sha256, written::int8[] AS written
             FROM media_observations
@@ -741,71 +817,15 @@ struct CollectionsController: RouteCollection {
               AND cardinality(written) > 0
             """).all(decoding: Written.self)
         let numbers = Dictionary(written.map { ($0.sha256, Set($0.written)) }, uniquingKeysWith: { a, _ in a })
-        var writing: [String: [CakeWriting]] = [:]
-        var found: [String: Presence] = [:]
-        var seen = Set<String>()
-        for (day, files) in cakes {
+        for (day, files) in party {
             let read = files.compactMap { file in
-                numbers[file].map { CakeWriting(numbers: $0, people: Set((byFile[file] ?? []).map(\.personID))) }
-            }
-            if !read.isEmpty { writing[day] = read }
-            var seats: [UUID: CakeSeat] = [:]
-            var photos = 0
-            for file in files {
-                guard let here = byFile[file], !here.isEmpty else { continue }
-                photos += 1
-                // Each person once a photo, by their largest face in it.
-                var largest: [UUID: (face: Face, area: Double)] = [:]
-                for face in here {
-                    let area = face.box.count == 4 ? Double(max(0, face.box[2]) * max(0, face.box[3])) : 0
-                    if area >= largest[face.personID]?.area ?? -1 { largest[face.personID] = (face, area) }
-                }
-                let total = largest.values.reduce(0) { $0 + $1.area }
-                for (id, seen) in largest {
-                    var seat = seats[id] ?? CakeSeat(
-                        personID: id, name: seen.face.name, relation: seen.face.relation, isMe: seen.face.isMe
-                    )
-                    seat.photos += 1
-                    seat.prominence += total > 0 ? seen.area / total : 1 / Double(largest.count)
-                    seats[id] = seat
+                numbers[file].map { numbers in
+                    CakeWriting(numbers: numbers, people: Set((shots[file]?.faces.keys).map(Array.init) ?? [])
+                        .filter { known[$0]?.name != nil })
                 }
             }
-            if photos >= 2 { seen.insert(day) }
-            found[day] = whoseBirthday(Array(seats.values), photos: photos)
+            if !read.isEmpty { people.writing[day] = read }
         }
-        return (found, seen, writing)
-    }
-
-    /// Whose birthday it was, from the photos of the cake: whoever is in the
-    /// most of them, and in two at least and half of those with anyone named
-    /// in them. A child of the family in nearly as many wins over an adult,
-    /// since a child's parents are at their cake too. Nil where it isn't
-    /// plain, such as twins, and for the owner's own.
-    static func whoseBirthday(_ seats: [CakeSeat], photos: Int) -> Presence? {
-        let regulars = seats
-            .filter { $0.photos >= 2 && $0.photos * 2 >= photos }
-            .sorted {
-                ($0.photos, $0.prominence, $1.name, $1.personID.uuidString)
-                    > ($1.photos, $1.prominence, $0.name, $0.personID.uuidString)
-            }
-        guard let top = regulars.first else { return nil }
-        var pick = top
-        if !isChildLike(top.relation),
-           let child = regulars.first(where: {
-               isChildLike($0.relation) && ($0.photos + 1 >= top.photos || $0.photos * 5 >= top.photos * 4)
-           }) {
-            pick = child
-        }
-        // Plain: no one else of their kind is in as many, as near the camera.
-        if let rival = regulars.first(where: {
-            $0.personID != pick.personID && isChildLike($0.relation) == isChildLike(pick.relation)
-        }), rival.photos >= pick.photos, rival.prominence * 1.25 > pick.prominence {
-            return nil
-        }
-        guard !pick.isMe else { return nil }
-        return Presence(
-            personID: pick.personID, name: pick.name, relation: pick.relation, isMe: false, photos: pick.photos
-        )
     }
 
     /// One person across a card's days, the most photographed first.
@@ -873,7 +893,8 @@ struct CollectionsController: RouteCollection {
     /// fits, and never wordy:
     /// - a birthday party plainly someone's: "Celebrating Thomas's 2nd
     ///   Birthday", or "Thomas's Birthday" when his age isn't plain;
-    /// - a graduation or a game: "Emma's Graduation", "Jack's Soccer Game";
+    /// - a graduation, a wedding or a game: "Emma's Graduation", "Sam &
+    ///   Alex's Wedding", "Jack's Soccer Game";
     /// - a family holiday: "Deem Christmas 2023", "Family Thanksgiving 2024";
     ///   Halloween plainly one child's: "Thomas's Halloween 2023".
     ///
@@ -934,23 +955,32 @@ struct CollectionsController: RouteCollection {
         there: Presences, people: NamedPeople, days: [String]
     ) -> Named? {
         if isEvent, let event = CurationVocabulary.events.first(where: { $0.title == occasion }) {
-            // A birthday is whoever's at the cake, where the cake was
-            // photographed with people the owner named; anything else,
-            // whoever the photos are of.
-            let cake = event.tag == "birthday" && people.sawTheCake(on: days)
-            guard let focus = cake ? people.birthday(on: days) : there.focus(of: card.count) else { return nil }
-            let first = firstName(focus.name)
+            // Whoever the photos that show it are of, and otherwise whoever
+            // the day's are.
+            let whose = days.lazy.compactMap { people.whose[$0] }.first ?? []
+            let theirs: [Presence]
+            switch event.tag {
+            case "birthday": theirs = [people.birthday(on: days, there: there, of: card.count)].compactMap { $0 }
+            case "wedding": theirs = whose
+            default:
+                theirs = whose.isEmpty && !people.isSettled(on: days)
+                    ? [there.focus(of: card.count)].compactMap { $0 } : whose
+            }
+            guard let person = theirs.first else { return nil }
+            let first = firstName(person.name)
             let title: String
             switch event.tag {
             case "birthday":
-                title = birthdayTitle(first, age: turned(focus, on: days, people: people))
+                title = birthdayTitle(first, age: turned(person, on: days, people: people))
             case "graduation":
                 title = "\(first)'s Graduation"
+            case "wedding":
+                title = "\(theirs.map { firstName($0.name) }.joined(separator: " & "))'s Wedding"
             default:
                 guard let game = games[event.tag] else { return nil }
                 title = "\(first)'s \(game)"
             }
-            return Named(card: moved(card, to: title, from: event.title), people: [focus.personID])
+            return Named(card: moved(card, to: title, from: event.title), people: theirs.map(\.personID))
         }
         if isHoliday, card.title.hasPrefix(occasion) {
             if gatheringHolidays.contains(occasion), let family = there.familyWord {
@@ -1096,8 +1126,7 @@ struct CollectionsController: RouteCollection {
         if tradition.title.hasPrefix("Birthday on ") || tradition.title.hasPrefix(birthday) {
             let whose = tradition.years.map { year in
                 let days = days(inKey: year.key)
-                return (year, people.sawTheCake(on: days)
-                    ? people.birthday(on: days) : Presences(people, days: days).focus(of: year.count))
+                return (year, people.birthday(on: days, there: Presences(people, days: days), of: year.count))
             }
             let found = Set(whose.compactMap { $0.1?.personID })
             guard found.count == 1, whose.filter({ $0.1 != nil }).count >= 2,
@@ -2673,11 +2702,21 @@ struct CollectionsController: RouteCollection {
         )
         let years = Set(days.compactMap { Int($0.prefix(4)) }).sorted()
         let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
-        let events = Self.events(in: evidence, excluding: Self.evidenced(calendar, by: evidence))
+        var events = Self.events(in: evidence, excluding: Self.evidenced(calendar, by: evidence))
+        if curation.readsBoth {
+            events.merge(
+                try await missedLifeEvents(
+                    events: events, calendar: calendar, evidence: evidence,
+                    spaceID: spaceID, userID: userID, on: sql
+                ),
+                uniquingKeysWith: { _, missed in missed }
+            )
+        }
         guard !events.isEmpty else { return EventScope() }
         let named = try await occasionNames(spaceID: spaceID, userID: userID, years: years, on: sql)
         return try await Self.eventScope(
-            spaceID: spaceID, userID: userID, source: curation.source, events: events, named: named, on: sql
+            spaceID: spaceID, userID: userID, source: curation.source, both: curation.readsBoth,
+            events: events, named: named, on: sql
         )
     }
 
@@ -2718,6 +2757,57 @@ struct CollectionsController: RouteCollection {
             )
         }
         return found
+    }
+
+    /// The birthdays, graduations and weddings the NAS plainly saw on days
+    /// the devices looked at and called something else, or nothing.
+    ///
+    /// Held to the moment itself: photos with a face in them that show the
+    /// event and its moment both, as many and as large a share of the day as
+    /// the event asks of either reading. A cake on a table says nothing. Not a
+    /// day the devices already gave one of the three, and never a holiday,
+    /// which is that holiday, as `holidays` decides.
+    ///
+    /// Only days in `evidence`, so the album finds what the page found.
+    func missedLifeEvents(
+        events: [String: CurationVocabulary.Event], calendar: [String: String],
+        evidence: [String: DayEvidence], spaceID: UUID, userID: UUID, on sql: any SQLDatabase
+    ) async throws -> [String: CurationVocabulary.Event] {
+        guard !evidence.isEmpty else { return [:] }
+        struct Row: Decodable { let day: String; let tag: String; let n: Int }
+        let tags = CurationVocabulary.lifeEvents.sorted()
+        // Found by `terms`, which hold every one of these tags and are
+        // indexed.
+        let rows = try await sql.raw("""
+            SELECT to_char(\(unsafeRaw: TimelineController.localTime), 'YYYY-MM-DD') AS day, w.tag,
+                   count(DISTINCT a.sha256)::int AS n
+            FROM nas_observations o
+            JOIN unnest(\(bind: tags)::text[]) AS w(tag)
+              ON w.tag = ANY(o.tags) AND (w.tag || '_moment') = ANY(o.tags)
+            JOIN assets a ON a.sha256 = o.sha256
+            JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)
+                                AND sa.deleted_at IS NULL
+            WHERE o.user_id = \(bind: userID) AND o.terms && \(bind: tags)::text[]
+              AND o.people_count >= 1 AND NOT ('utility' = ANY(o.tags))
+              AND \(unsafeRaw: TimelineController.visible)
+            GROUP BY 1, 2
+            """).all(decoding: Row.self)
+        var counts: [String: [String: Int]] = [:]
+        for row in rows { counts[row.day, default: [:]][row.tag] = row.n }
+        var missed: [String: CurationVocabulary.Event] = [:]
+        for (day, seen) in counts {
+            guard let looked = evidence[day], looked.isAnalyzed, calendar[day] == nil,
+                  events[day].map({ !CurationVocabulary.lifeEvents.contains($0.tag) }) ?? true
+            else { continue }
+            missed[day] = CurationVocabulary.event(
+                clearing: { event in
+                    let n = seen[event.tag, default: 0]
+                    return n >= event.minPhotos && Double(n) >= event.minShare * Double(looked.usable)
+                },
+                count: { seen[$0, default: 0] }
+            )
+        }
+        return missed
     }
 
     /// What a trip turned out to be, over all of its days together: the first
@@ -4314,6 +4404,8 @@ struct CollectionsController: RouteCollection {
         let id: UUID
         let priority: Int
         let clear: Bool
+        /// Shows the event's moment. See `CurationVocabulary.moments`.
+        let moment: Bool
         let confidence: Float
         let seed: String
     }
@@ -4355,6 +4447,7 @@ struct CollectionsController: RouteCollection {
             let ordinal: Int
             let id: UUID
             let both: Bool
+            let moment: Bool
             let labels: String
             let seed: String
         }
@@ -4365,6 +4458,8 @@ struct CollectionsController: RouteCollection {
         let rows = try await sql.raw("""
             SELECT r.ordinal, a.id, md5(a.id::text || \(bind: coverSeed)) AS seed,
                    COALESCE(r.tag = ANY(o.tags) AND r.tag = ANY(n.tags), false) AS "both",
+                   COALESCE((r.tag || '_moment') = ANY(o.tags), false)
+                       OR COALESCE((r.tag || '_moment') = ANY(n.tags), false) AS moment,
                    (COALESCE(o.labels, '[]'::jsonb) || COALESCE(n.labels, '[]'::jsonb))::text AS labels
             FROM (SELECT DISTINCT d FROM unnest(\(bind: days)::text[]) d) q
             CROSS JOIN LATERAL (
@@ -4407,7 +4502,7 @@ struct CollectionsController: RouteCollection {
             let strong = labels.filter { rule?.strong[$0.id] != nil }.map(\.confidence).max()
             let supporting = labels.filter { rule?.supporting[$0.id] != nil }.map(\.confidence).max() ?? 0
             let photo = SignPhoto(id: row.id, priority: request.priority, clear: row.both || (strong ?? 0) >= 0.5,
-                                  confidence: strong ?? supporting, seed: row.seed)
+                                  moment: row.moment, confidence: strong ?? supporting, seed: row.seed)
             result[request.tradition, default: [:]][request.lead, default: []].append(photo)
         }
         return result
@@ -4460,6 +4555,9 @@ struct CollectionsController: RouteCollection {
             if a.priority != b.priority { return a.priority > b.priority }
             if a.clear != b.clear { return a.clear }
             let left = grade(a.id), right = grade(b.id)
+            // Somebody at the moment itself, over a good photo of the cake.
+            let atLeft = a.moment && left.level >= 3, atRight = b.moment && right.level >= 3
+            if atLeft != atRight { return atLeft }
             if left.level != right.level { return left.level > right.level }
             if a.confidence != b.confidence { return a.confidence > b.confidence }
             if left.face != right.face { return left.face > right.face }
@@ -4686,11 +4784,13 @@ struct CollectionsController: RouteCollection {
     /// tradition card, prefer a replacement that also shows the occasion.
     ///
     /// A cover that already shows them stays, a featured photo too: only a
-    /// card whose cover doesn't changes. Where no photo shows them clearly,
-    /// the covers are left as they were.
+    /// card whose cover doesn't changes. With `theMoment`, it gives way to one
+    /// of them at the moment itself, behind the candles or in the cap and
+    /// gown, which is what the card is about. Where no photo shows them
+    /// clearly, the covers are left as they were.
     static func showing(
         _ people: [UUID], covers: [UUID], days: [String], photos: [String: [Pictured]], scope: EventScope,
-        signs: [UUID: [SignPhoto]] = [:]
+        signs: [UUID: [SignPhoto]] = [:], theMoment: Bool = false
     ) -> [UUID] {
         guard let lead = people.first else { return covers }
         // Each photo's faces of the people the card names.
@@ -4704,29 +4804,34 @@ struct CollectionsController: RouteCollection {
             let face: Pictured
             let named: Int
             let atTheEvent: Bool
+            let atTheMoment: Bool
             var good: Bool { face.aesthetic > CollectionsController.goodLooking }
         }
-        let ranked = faces.values
+        let choices = faces.values
             .compactMap { shots -> Choice? in
                 guard let face = shots.filter({ $0.personID == lead && $0.isClear }).max(by: { $0.size < $1.size }),
                       face.drawn, !face.utility
                 else { return nil }
                 return Choice(
                     face: face, named: Set(shots.map(\.personID)).count,
-                    atTheEvent: scope.showing[face.day]?.contains(face.sha256) == true
+                    atTheEvent: scope.showing[face.day]?.contains(face.sha256) == true,
+                    atTheMoment: scope.moments[face.day]?.contains(face.sha256) == true
                 )
             }
             .sorted { a, b in
                 if a.named != b.named { return a.named > b.named }
+                if a.atTheMoment != b.atTheMoment { return a.atTheMoment }
                 if a.atTheEvent != b.atTheEvent { return a.atTheEvent }
                 if a.good != b.good { return a.good }
                 if a.face.size != b.face.size { return a.face.size > b.face.size }
                 if a.face.pick != b.face.pick { return a.face.pick }
                 return (a.face.seed, a.face.id.uuidString) < (b.face.seed, b.face.id.uuidString)
             }
-            .map(\.face.id)
-        guard !ranked.isEmpty else { return covers }
-        if let current = covers.first, ranked.contains(current) { return covers }
+        guard let best = choices.first else { return covers }
+        let ranked = choices.map(\.face.id)
+        if let current = covers.first, let now = choices.first(where: { $0.face.id == current }) {
+            guard theMoment, best.atTheMoment, !now.atTheMoment, best.named >= now.named else { return covers }
+        }
         let depth = max(covers.count, 1)
         // Only the parent tradition gets this preference. Promote one
         // portrait with the sign, replacing that year's pick if present.
@@ -4737,6 +4842,16 @@ struct CollectionsController: RouteCollection {
         }
         let picks = Array(ranked.prefix(depth))
         return Array((picks + covers.filter { !picks.contains($0) }).prefix(depth))
+    }
+
+    /// `covers`, led by the best photo of an event's moment that has a face in
+    /// it, unless a photo of the moment leads them already.
+    static func leading(_ covers: [UUID], with moments: [UUID], grades: [UUID: CoverGrade]) -> [UUID] {
+        guard let current = covers.first, !moments.contains(current) else { return covers }
+        let best = moments.filter { (grades[$0] ?? .missing).level >= 3 }
+            .max { (grades[$0]!, $1.uuidString) < (grades[$1]!, $0.uuidString) }
+        guard let best else { return covers }
+        return Array(([best] + covers.filter { $0 != best }).prefix(covers.count))
     }
 
     // MARK: - Formatting

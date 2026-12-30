@@ -35,7 +35,11 @@ enum CurationVocabulary {
     ///    day" (his library, 2026-11-11). "Sport" alone no longer makes a
     ///    game, nothing on or by the water is one, lakes have their own days
     ///    and stays, and "On the water" is "Boating".
-    static let version = 6
+    /// 7: the moment itself. Someone blowing out the candles, sitting behind
+    ///    the cake or opening their presents, a graduate in the cap and gown,
+    ///    a bride and groom: what says whose day it was (his ask,
+    ///    2026-12-30). See `moments`.
+    static let version = 7
 
     // MARK: - Labels to tags
 
@@ -185,6 +189,34 @@ enum CurationVocabulary {
                           "restaurant": 0.3]),
     ]
 
+    /// The moment a life event is about, in one photo. It says whose day it
+    /// was rather than what the day was: a guest with a slice of cake is at
+    /// the party, and whoever is behind the candles is who it's for. See
+    /// `CollectionsController.whoseBirthday`.
+    ///
+    /// The labels only the NAS reads (`momentLabels`) are whole phrases,
+    /// "someone blowing out the candles on a birthday cake", and a photo of
+    /// the cake alone is most of the way to one, so they're held to a higher
+    /// bar than a thing is.
+    static let moments: [Rule] = [
+        Rule(momentTag("birthday"),
+             strong: ["blowing_candles": 0.8, "birthday_person": 0.8, "opening_presents": 0.8],
+             supporting: ["birthday_cake": 0.5, "candle": 0.3]),
+        Rule(momentTag("graduation"), strong: ["graduate": 0.8, "graduation": 0.6]),
+        Rule(momentTag("wedding"),
+             strong: ["bride_and_groom": 0.8, "wedding_dress": 0.5, "bride": 0.5]),
+    ]
+
+    /// What a photo of an event's moment is tagged besides the event.
+    static func momentTag(_ event: String) -> String { event + "_moment" }
+
+    /// Labels that are only ever a moment. The NAS reads them; Vision has no
+    /// word for any. Not something a person would look for, or by a name
+    /// they'd type.
+    static let momentLabels: Set<String> = [
+        "blowing_candles", "birthday_person", "opening_presents", "graduate", "bride_and_groom",
+    ]
+
     /// Labels that mark a photo as a record rather than a picture, tagged
     /// `utility`.
     ///
@@ -208,7 +240,7 @@ enum CurationVocabulary {
             thresholds.filter { confidence[$0.key, default: 0] >= $0.value }.map(\.key)
         }
         var tags: [String] = []
-        for rule in rules where !meets(rule.strong).isEmpty
+        for rule in rules + moments where !meets(rule.strong).isEmpty
             || (meets(rule.supporting).count >= 2 && meets(rule.unless).isEmpty) {
             tags.append(rule.tag)
         }
@@ -225,13 +257,13 @@ enum CurationVocabulary {
 
     /// Tags that are the server's bookkeeping rather than something a person
     /// would look for.
-    static let unsearchable: Set<String> = ["utility", "gathering"]
+    static let unsearchable: Set<String> = Set(["utility", "gathering"] + moments.map(\.tag))
 
     /// What a photo can be found by: its tags, and the labels Vision was fairly
     /// sure of. Stored as `media_observations.terms`, indexed.
     static func terms(labels: [ObservedLabel], tags: [String]) -> [String] {
         var terms = Set(tags.filter { !unsearchable.contains($0) })
-        for label in labels where label.confidence >= searchConfidence {
+        for label in labels where label.confidence >= searchConfidence && !momentLabels.contains(label.id) {
             terms.insert(label.id)
         }
         return terms.sorted()

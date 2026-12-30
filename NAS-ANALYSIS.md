@@ -337,11 +337,37 @@ faces are used for anything.
      a list of names). As the owner names people, the albums the library
      made take them in. Nothing is guessed beyond the photos and what the
      owner said, and a name the owner gave an album is never touched.
-     - A birthday party, a graduation or a game that's plainly one person's
-       (them in at least three and half of its photos, and twice as many as
-       anyone else; never the owner) is named for them: "Thomas's Birthday",
-       "Emma's Graduation", "Jack's Soccer Game". The place moves to the line
-       under it.
+     - A birthday party, a graduation, a wedding or a game that's plainly
+       somebody's is named for them: "Thomas's Birthday", "Emma's
+       Graduation", "Sam & Alex's Wedding", "Jack's Soccer Game". The place
+       moves to the line under it. Whose it was goes by the photos that show
+       it (the next point), and only where nobody is in those by who the
+       day's photos are of: in at least three and half of them, and twice as
+       many as anyone else.
+     - **Whose day it was** (`WhoseDay.swift`, the owner's ask, 2026-12-30:
+       "blowing out candles or sitting in front of the cake"). Being in a
+       photo of the cake says someone was there. Being who the photo is *of*,
+       alone in it or with a face taking up two and a half times as much of
+       it as any other, says more, and more again with the candles lit
+       (`CurationVocabulary.moments`). A child in nearly as many still wins
+       over an adult. A party like it in two other years, within a week of
+       the same date, says when someone's birthday is: that settles a party
+       that isn't plain, and rules them out of one more than six weeks away.
+       It stays "Birthday party" for twins, for a tie, for someone behind the
+       cake the owner hasn't named, and for a friend's party, where more of
+       the cake's photos are of a face the NAS doesn't know.
+     - The owner's own birthday is named too, where a photo at the cake is of
+       them ("Pat's Birthday", decided 2026-12-30; it was left as it was
+       until then, since an owner beside the cake is mostly a parent leaning
+       in). Never with an age.
+     - A graduation is whoever the photos of the cap and gown are most of, by
+       half as much again as anyone else. A wedding is the two people alone
+       together in the photos of the dress, never two guests. A game is
+       whoever is in half the photos that show it, never the owner.
+     - The owner's phone and the NAS each say what a photo shows, and inside
+       an event either is enough. A birthday, graduation or wedding the phone
+       missed altogether is one when the NAS saw its moment, with somebody in
+       it, in as many photos as the phone would have needed.
      - With a child's age where it's plain: "Celebrating Thomas's 2nd
        Birthday". Only for someone the owner called their child, grandchild,
        niece, nephew or cousin, first photographed at least two months into
@@ -361,9 +387,12 @@ faces are used for anything.
        Birthday" showed two other people and a dog). Its cover is a photo of
        the first person it names, their face big enough to be them (40
        pixels) and where the card shows it, with the others it names where a
-       photo has them too, at the cake on a birthday, then the good-looking
-       photos and the bigger face. A cover that already shows them stays, a
-       featured photo too. Every card on the page, Over the Years and its
+       photo has them too, at the moment itself where there's one (behind
+       the candles, in the cap and gown), then at the cake on a birthday, then
+       the good-looking photos and the bigger face. A cover that already shows
+       them stays, unless there's one of them at the moment; a featured photo
+       always does. An event that names nobody leads with somebody at its
+       moment too. Every card on the page, Over the Years and its
        years included, from one look at those people's photos.
      - All of it is added as the page is drawn and never saved, so it follows
        names as they change and goes when People does.

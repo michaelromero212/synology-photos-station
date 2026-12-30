@@ -569,6 +569,15 @@ unless you've turned NAS analysis off. Years without a match keep their
 usual covers and follow years with one. The individual year cards, yearly
 trips and other rows keep their usual covers.
 
+**December 30, 2026.** Birthdays, graduations and weddings are named for
+whoever they were for whenever the photos make that plain: alone behind the
+candles, in the cap and gown, the couple together. That includes your own
+birthday. When it isn't plain, the album keeps its general name. Your
+devices and the NAS each say what a photo shows, so either can find the
+cake. The covers of those albums show the moment. No new rows. This is for
+your own photos: albums made from Family Shared keep their general names.
+Rules: `NAS-ANALYSIS.md`, "Whose day it was".
+
 ### 12.2 Design
 
 **A. The NAS reads the family's photos.** `AnalysisWorker` takes files from

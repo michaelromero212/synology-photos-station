@@ -550,9 +550,11 @@ until_true 180 '[ "$(kid_count)" = "26" ]'
 check "a headshot with pixels enough for his page beats one the app would enlarge" \
   "$(q "SELECT left(sha256, 12) FROM assets WHERE id = '$ROOMY'")-0-v6" "$(kid_face)"
 check "and his big face is as big as it's asked for" "768" "$(face_width "$API/v1/spaces/$P1/people/$K/face?size=768")"
-# Her own birthday, were she the owner: not named for whoever else is there.
+# Her own birthday, were she the owner: hers, and without how old, since an
+# owner isn't a child of the family's (decided 2026-12-30; until then the
+# owner's own was left unnamed).
 curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/people/$E/me" -H "$A1" -H 'Content-Type: application/json' -d '{"isMe":true}'
-check "the owner's own birthday isn't given to anyone else" "Birthday party" \
+check "the owner's own birthday is the owner's" "Emma's Birthday" \
   "$(curl -s "$API/v1/spaces/$P1/collections?date=2026-10-12" -H "$A1" | python3 -c 'import sys,json; print(" ".join(c["title"] for c in (json.load(sys.stdin).get("allOccasions") or []) if c["key"] == "2025-08-09"))')"
 curl -s -o /dev/null -X PUT "$API/v1/spaces/$P1/people/$E/me" -H "$A1" -H 'Content-Type: application/json' -d '{"isMe":false}'
 
@@ -563,12 +565,14 @@ echo "A card shows whoever it names"
 # photos of Emma: the photos the page used to put first. One is four photos
 # in one minute, too short to be an album, so it can only be a featured
 # photo, and that photo can only be one of hers.
+# Both are a month or so after his birthday in May: far enough not to say how
+# old he turned, and not so far that it couldn't be his party.
 shows_kid(){ q "SELECT CASE WHEN EXISTS (SELECT 1 FROM person_faces pf JOIN assets a ON a.sha256 = pf.sha256 WHERE a.id = '$1' AND pf.person_id = '$K' AND pf.state IN ('auto', 'confirmed')) THEN 'yes' ELSE 'no' END"; }
 SHORT=(); n=0; for who in kid kid emma emma; do
-  n=$((n + 1)); SHORT+=("$(photo "short$n" $((540 + n * 60)) "2024-09-25" $who)")
+  n=$((n + 1)); SHORT+=("$(photo "short$n" $((540 + n * 60)) "2024-06-12" $who)")
 done
 LONG=(); n=0; for who in kid kid emma emma; do
-  n=$((n + 1)); LONG+=("$(photo "long$n" $((900 + n)) "2024-10-20" $who)")
+  n=$((n + 1)); LONG+=("$(photo "long$n" $((900 + n)) "2024-06-20" $who)")
 done
 until_true 180 '[ "$(kid_count)" = "30" ]'
 check "he's in his new photos" "30" "$(kid_count)"
@@ -577,16 +581,16 @@ SEEN=$(python3 -c 'import json,sys; cake=[{"id":"birthday_cake","confidence":0.9
 curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' -d "$SEEN" >/dev/null
 PAGE=$(curl -s "$API/v1/spaces/$P1/collections?date=2026-10-12" -H "$A1")
 album(){ echo "$PAGE" | python3 -c 'import sys,json; print(" ".join("%s|%s" % (c["title"], c["coverAssetIDs"][0]) for c in (json.load(sys.stdin).get("allOccasions") or []) if c["key"] == sys.argv[1]))' "$1"; }
-LONGCARD=$(album 2024-10-20)
+LONGCARD=$(album 2024-06-20)
 check "the party long enough to be an album is his" "Thomas's Birthday" "${LONGCARD%%|*}"
 check "and its cover shows him, not the better photos of Emma" "yes" "$(shows_kid "${LONGCARD##*|}")"
-check "the short one isn't an album" "" "$(album 2024-09-25)"
+check "the short one isn't an album" "" "$(album 2024-06-12)"
 # Which photos are featured is dealt by the date; find a day that deals one
 # of hers from the short party.
 FEAT=""
 for n in $(seq 0 150); do
   d=$(python3 -c 'import datetime,sys; print(datetime.date(2026, 10, 12) + datetime.timedelta(days=int(sys.argv[1])))' "$n")
-  FEAT=$(curl -s "$API/v1/spaces/$P1/collections?date=$d" -H "$A1" | python3 -c 'import sys,json; print(" ".join("%s|%s" % (c["title"], c["coverAssetIDs"][0]) for c in (json.load(sys.stdin).get("featured") or []) if c["key"] == "2024-09-25"))')
+  FEAT=$(curl -s "$API/v1/spaces/$P1/collections?date=$d" -H "$A1" | python3 -c 'import sys,json; print(" ".join("%s|%s" % (c["title"], c["coverAssetIDs"][0]) for c in (json.load(sys.stdin).get("featured") or []) if c["key"] == "2024-06-12"))')
   [ -n "$FEAT" ] && break
 done
 check "a featured photo from a party too short for an album says whose it was" "Thomas's Birthday" "${FEAT%%|*}"
@@ -650,11 +654,11 @@ listed = {tuple(line.rstrip("\n").split("\t")[1:]) for line in open(sys.argv[1])
 shown = {(c["key"], c["title"]) for c in (page.get("allTrips") or []) + (page.get("allOccasions") or [])}
 shown |= {(t["id"], t["title"]) for t in page.get("traditions") or []}
 print("nothing on the page" if not shown else "\n".join(sorted(" ".join(c) for c in shown - listed)))' "$ROOT/titles.txt")"
-has "a day too short for an album too" "Thomas's Birthday" "$(grep "2024-09-25" "$ROOT/titles.txt")"
+has "a day too short for an album too" "Thomas's Birthday" "$(grep "2024-06-12" "$ROOT/titles.txt")"
 check "and nothing is saved" "$BEFORE" "$(standing)"
 has "compared with itself, nothing would change" "Nothing would change." "$(titles --compare < "$ROOT/titles.txt")"
-has "compared with another version's, what's renamed is said" "September 25, 2024: Birthday party → Thomas's Birthday" \
-  "$(python3 -c 'import sys; print("".join(l.replace("Thomas\x27s Birthday", "Birthday party") if "2024-09-25" in l else l for l in open(sys.argv[1])))' "$ROOT/titles.txt" | titles --compare)"
+has "compared with another version's, what's renamed is said" "June 12, 2024: Birthday party → Thomas's Birthday" \
+  "$(python3 -c 'import sys; print("".join(l.replace("Thomas\x27s Birthday", "Birthday party") if "2024-06-12" in l else l for l in open(sys.argv[1])))' "$ROOT/titles.txt" | titles --compare)"
 q "UPDATE media_observations o SET tags = b.tags, vocabulary_version = b.vocabulary_version FROM seen_before b WHERE b.user_id = o.user_id AND b.sha256 = o.sha256"
 q "DROP TABLE seen_before"
 

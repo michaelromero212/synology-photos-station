@@ -28,6 +28,11 @@ struct EventScope: Sendable {
     /// By day, the files inside the event whose photos show it: the cake,
     /// the field, the stage.
     var showing: [String: Set<String>] = [:]
+    /// Of those, the ones that show its moment: the candles lit, the cap and
+    /// gown. See `CurationVocabulary.moments`.
+    var moments: [String: Set<String>] = [:]
+    /// The same photos by asset, for a cover.
+    var momentPhotos: [String: [UUID]] = [:]
 
     var isEmpty: Bool { outside.isEmpty && showing.isEmpty }
 
@@ -52,6 +57,7 @@ struct EventScope: Sendable {
     struct Row: Decodable, Sendable {
         /// The placement, `space_assets.id`.
         let id: UUID
+        let assetID: UUID
         let sha256: String
         let day: String
         /// Seconds, on the photo's own wall clock.
@@ -60,6 +66,10 @@ struct EventScope: Sendable {
         let lon: Double?
         /// Whether its photo shows the day's event.
         let shows: Bool
+        /// The same by the devices' reading or the NAS's, or shows the
+        /// event's moment by either.
+        let seen: Bool
+        let moment: Bool
         /// A screenshot or a document.
         let utility: Bool
         /// The day's event.
@@ -69,6 +79,10 @@ struct EventScope: Sendable {
     /// The event in each day: the stretches that show it, grown to the
     /// stretches beside them at the same place. A day where nothing shows it
     /// is left whole, as it was.
+    ///
+    /// Which stretches those are goes by the reading the page is built from,
+    /// and by either one only on a day that reading missed. Inside them, a
+    /// photo shows the event if either says so.
     static func plan(_ rows: [Row]) -> EventScope {
         var scope = EventScope()
         for (day, photos) in Dictionary(grouping: rows, by: \.day) {
@@ -81,7 +95,8 @@ struct EventScope: Sendable {
                     stretches.append([row])
                 }
             }
-            var kept = stretches.map { $0.contains { $0.shows && !$0.utility } }
+            let missed = !photos.contains { $0.shows && !$0.utility }
+            var kept = stretches.map { $0.contains { (missed ? $0.seen : $0.shows) && !$0.utility } }
             guard kept.contains(true) else { continue }
             var grew = true
             while grew {
@@ -99,8 +114,12 @@ struct EventScope: Sendable {
                 for row in stretch {
                     if !kept[index] {
                         scope.outside.insert(row.id)
-                    } else if row.shows, !row.utility {
+                    } else if row.seen, !row.utility {
                         scope.showing[day, default: []].insert(row.sha256)
+                        if row.moment {
+                            scope.moments[day, default: []].insert(row.sha256)
+                            scope.momentPhotos[day, default: []].append(row.assetID)
+                        }
                     }
                 }
             }
@@ -142,8 +161,11 @@ struct EventScope: Sendable {
 extension CollectionsController {
     /// What of each event day was the event, for the person's own library.
     /// Not a day the person named: their name is for the whole day.
+    ///
+    /// With `both`, a photo inside the event shows it by the devices' reading
+    /// or by the NAS's.
     static func eventScope(
-        spaceID: UUID, userID: UUID, source: ObservationSource,
+        spaceID: UUID, userID: UUID, source: ObservationSource, both: Bool = false,
         events: [String: CurationVocabulary.Event], named: [String: String],
         on sql: any SQLDatabase
     ) async throws -> EventScope {
@@ -156,11 +178,15 @@ extension CollectionsController {
         // library holds a few hundred event days and tens of thousands of
         // others. A photo with no capture time of its own stays where it was.
         let rows = try await sql.raw("""
-            SELECT sa.id, a.sha256, w.day, w.tag,
+            SELECT sa.id, a.id AS "assetID", a.sha256, w.day, w.tag,
                    extract(epoch FROM a.local_captured_at)::float8 AS at,
                    a.lat, a.lon,
                    COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false) AS utility,
-                   COALESCE(w.tag = ANY(o.tags), false) AS shows
+                   COALESCE(w.tag = ANY(o.tags), false) AS shows,
+                   COALESCE(ARRAY[w.tag, w.tag || '_moment'] && o.tags, false)
+                       OR COALESCE(ARRAY[w.tag, w.tag || '_moment'] && n.tags, false) AS seen,
+                   COALESCE((w.tag || '_moment') = ANY(o.tags), false)
+                       OR COALESCE((w.tag || '_moment') = ANY(n.tags), false) AS moment
             FROM unnest(\(bind: days)::text[], \(bind: tags)::text[]) AS w(day, tag)
             JOIN assets a ON a.local_captured_at >= w.day::timestamp
                          AND a.local_captured_at < w.day::timestamp + interval '1 day'
@@ -168,6 +194,9 @@ extension CollectionsController {
                                 AND sa.deleted_at IS NULL
             LEFT JOIN \(unsafeRaw: source.table) o
                    ON o.user_id = \(bind: userID) AND o.sha256 = a.sha256
+            LEFT JOIN nas_observations n
+                   ON \(bind: both) AND n.user_id = \(bind: userID) AND n.sha256 = a.sha256
+                      AND NOT ('utility' = ANY(n.tags))
             """).all(decoding: EventScope.Row.self)
         return EventScope.plan(rows)
     }

@@ -74,6 +74,11 @@ struct CurationController: RouteCollection {
             ObservationSource(nas: nas, preview: nasPreview)
         }
 
+        /// Whether a photo's two readings can both be asked: the page is
+        /// built from what the person's own devices saw, and the NAS has
+        /// looked as well.
+        var readsBoth: Bool { enabled && isPersonal && source == .devices && nas != "off" }
+
         /// Whether the page may save and refine kept albums. Not while
         /// previewing; see `CuratedAlbums.persists`.
         var persistsAlbums: Bool {
