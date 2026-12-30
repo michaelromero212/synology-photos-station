@@ -39,7 +39,7 @@ TMP="${TMP%/}"
 DERIVED="$HOME/Library/Developer/Xcode/DerivedData"
 ARCHIVES="$HOME/Library/Developer/Xcode/Archives"
 SIMDEVICES="$HOME/Library/Developer/CoreSimulator/Devices"
-DEVLOG="$HOME/.framestation-dev/logs/server.log"
+DEVLOGS="$HOME/.framestation-dev/logs"
 PSQL="/opt/homebrew/opt/postgresql@16/bin/psql"
 PGPORT=55432
 
@@ -270,23 +270,23 @@ else
     say "  dev Postgres isn't running; skipped"
 fi
 
-section "dev server log"
-if [ -f "$DEVLOG" ]; then
-    size=$(stat -f %z "$DEVLOG" 2>/dev/null || echo 0)
+section "dev server and Postgres logs"
+for log in "$DEVLOGS/server.log" "$DEVLOGS/postgres.log"; do
+    name=$(basename "$log")
+    [ -f "$log" ] || { say "  no $name"; continue; }
+    size=$(stat -f %z "$log" 2>/dev/null || echo 0)
     if [ "$size" -gt $((50 * 1024 * 1024)) ]; then
         kb=$((size / 1024)); TOTAL_KB=$((TOTAL_KB + kb))
         if [ "$APPLY" = 1 ]; then
-            tail -n 20000 "$DEVLOG" > "$DEVLOG.1"; : > "$DEVLOG"
-            say "  trimmed  $(human "$kb")  $DEVLOG  (last 20,000 lines kept in server.log.1)"
+            tail -n 20000 "$log" > "$log.1"; : > "$log"
+            say "  trimmed  $(human "$kb")  $log  (last 20,000 lines kept in $name.1)"
         else
-            say "  would trim  $(human "$kb")  $DEVLOG  (keep last 20,000 lines in server.log.1)"
+            say "  would trim  $(human "$kb")  $log  (keep last 20,000 lines in $name.1)"
         fi
     else
-        say "  server.log is $(human $((size / 1024))); under 50 MB"
+        say "  $name is $(human $((size / 1024))); under 50 MB"
     fi
-else
-    say "  none"
-fi
+done
 
 section "orphan exiftool -stay_open processes (report only)"
 found=0

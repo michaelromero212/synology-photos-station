@@ -10,17 +10,17 @@ running and deploying what exists today.
 timeline with delta sync, shared spaces with attribution, albums, tags and
 ratings, video playback that continues into the next clip, the iOS backup
 engine, search by place, and Recently Deleted with a 29-day window in every
-library. Push is built and verified in the simulator but has never made a real
-APNs round trip — that needs an Apple Developer account and a physical device;
-turning it on is now one file on the NAS (see DEPLOY.md, "Turning on push").
+library. Push is off until the NAS has a key for it: one file, as DEPLOY.md
+says under "Turning on push".
 
 It also behaves when the NAS doesn't: an unreachable server is named as such
 rather than blamed on the phone, losing the network no longer burns the backup
 queue's retry budget, and launching out of range shows the cached library
 instead of a sign-in form.
 
-Remaining: the view-only macOS/tvOS clients. The iPhone and iPad grid is a
-`UICollectionView` laid out from the manifest (`TimelineCollection.swift`).
+The iPhone, iPad, Mac and Apple TV apps go out through TestFlight (SHIPPING.md).
+The iPhone and iPad grid is a `UICollectionView` laid out from the manifest
+(`TimelineCollection.swift`).
 
 ---
 
@@ -61,7 +61,8 @@ xcodegen generate
 ```
 
 Three targets: `FrameStation-iOS` (iPhone + iPad, the only one that backs up),
-`FrameStation-macOS` and `FrameStation-tvOS` (both view-only).
+`FrameStation-macOS` (browses, edits and uploads files, with no Photos backup)
+and `FrameStation-tvOS` (view-only).
 
 `project.yml` is the source of truth for version, build number, and signing —
 XcodeGen overwrites Xcode's General tab on every regeneration, so set them there.
@@ -78,9 +79,8 @@ alpha — the system applies the mask), the pre-rounded macOS ladder, tvOS
 parallax layers, and small previews for checking legibility at Settings-row
 size. Asset catalogs live under `App/Resources/<platform>/Assets.xcassets`.
 
-**Still to do:** the tvOS layered `.imagestack` and the Xcode 26 Icon Composer
-`.icon` document for Liquid Glass light/dark/tinted variants. Layer PNGs are
-already generated.
+**Still to do:** the Icon Composer `.icon` document for Liquid Glass
+light/dark/tinted variants. Layer PNGs are already generated.
 
 ### Tests
 
@@ -95,7 +95,7 @@ tests:
 FRAMESTATION_LIVE_URL=http://127.0.0.1:8099 swift test --package-path Packages/FrameStationKit
 ```
 
-137 tests, across XCTest and Swift Testing. The ones worth knowing about:
+Tests across XCTest and Swift Testing. The ones worth knowing about:
 `TransferFailureTests` pins which failures may cost an item a retry;
 `CacheLimitTests` writes past the disk cap and asserts the newest entry
 survives while the oldest is evicted; and `TimelineStoreTests` drives delta
@@ -467,12 +467,10 @@ volume. Btrfs matters here: once this replaces Synology Photos it holds the
 family's only copy, and snapshots plus checksums are the difference between a
 bad day and a lost decade.
 
-**Then set `FRAMESTATION_ROOT` in `.env` to match, exactly.** The path is
-case-sensitive, and `docker-compose.yml` defaults to lowercase
-`/volume1/framestation` — so a `.env` that omits the key, or spells it
-differently to the shared folder, does not error. Docker creates a second
-directory at the other spelling and writes there instead, which looks like a
-working deployment with an empty library. This NAS uses `/volume1/FrameStation`;
+**Then set `FRAMESTATION_MEDIA` in `.env` to match, exactly.** The path is
+case-sensitive, and `docker-compose.yml` defaults to `/volume1/FrameStation` —
+so a `.env` that omits the key, or spells it differently to the shared folder,
+points the server at some other folder. This NAS uses `/volume1/FrameStation`;
 whatever you choose, it goes in `.env` rather than being left to the default.
 
 #### 4. Create the bind-mount directories
@@ -485,9 +483,9 @@ standard Docker does — it fails the container with
 mkdir -p /volume1/docker/framestation/{pgdata,blobs,derivatives,incoming}
 ```
 
-`Shared` holds shared-space libraries (`FRAMESTATION_SHARED_ROOT`, mounted at
-`/data/Shared`). Postgres chowns `pgdata` to its own user on first boot, so no
-permissions work is needed.
+That is `FRAMESTATION_DATA`. Shared libraries live in the shared folder from
+step 3, which the server sees as `/shared`. Postgres chowns `pgdata` to its own
+user on first boot, so no permissions work is needed.
 
 #### 5. Configure and start
 

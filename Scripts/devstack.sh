@@ -158,18 +158,21 @@ check_paths() {
     fi
 }
 
-# The dev server log is append-only and was never trimmed (88 MB once). Over
-# 50 MB, keep the last 20,000 lines in server.log.1 and empty the live file.
-# Truncating in place is safe: launchd holds the file open for appending.
-trim_server_log() {
-    local log="$LOGS/server.log" size
-    [ -f "$log" ] || return 0
-    size=$(stat -f %z "$log" 2>/dev/null || echo 0)
-    if [ "$size" -gt $((50 * 1024 * 1024)) ]; then
-        tail -n 20000 "$log" > "$log.1"
-        : > "$log"
-        echo "  trimmed server.log ($((size / 1024 / 1024)) MB); last 20,000 lines are in server.log.1"
-    fi
+# The dev logs are append-only and were never trimmed (server.log was 88 MB
+# once, postgres.log 324 MB). Over 50 MB, keep a log's last 20,000 lines beside
+# it as .1 and empty the live file. Truncating in place is safe: launchd holds
+# the file open for appending.
+trim_logs() {
+    local log size
+    for log in "$LOGS/server.log" "$LOGS/postgres.log"; do
+        [ -f "$log" ] || continue
+        size=$(stat -f %z "$log" 2>/dev/null || echo 0)
+        if [ "$size" -gt $((50 * 1024 * 1024)) ]; then
+            tail -n 20000 "$log" > "$log.1"
+            : > "$log"
+            echo "  trimmed $(basename "$log") ($((size / 1024 / 1024)) MB); last 20,000 lines are in $(basename "$log").1"
+        fi
+    done
 }
 
 stop_strays() {
@@ -193,7 +196,7 @@ install)
 
     echo "stopping anything already running…"
     stop_strays
-    trim_server_log
+    trim_logs
     write_plists
     for label in "$LABEL_DB" "$LABEL_SRV"; do
         launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
@@ -216,7 +219,7 @@ restart)
     # After `swift build`: a running process keeps executing the image it
     # started with, so a rebuilt binary does nothing until the process is
     # replaced. This is that step.
-    trim_server_log
+    trim_logs
     launchctl kickstart -k "$DOMAIN/$LABEL_SRV"
     # Generous: the server loads ~170k geonames places before it listens,
     # and a short wait reported a false failure on a server that was fine.

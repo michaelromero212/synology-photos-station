@@ -325,7 +325,7 @@ targets:
         product: FrameStationKit
 
   # ---------------------------------------------------------------------------
-  # tvOS — view-only, 10-foot layout, slideshow.
+  # tvOS — view-only, 10-foot layout.
   # ---------------------------------------------------------------------------
   FrameStation-tvOS:
     type: application

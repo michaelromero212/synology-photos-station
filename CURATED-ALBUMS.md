@@ -75,7 +75,7 @@ SDKs, not recalled.
 | Question | Answer | Where |
 |---|---|---|
 | Architecture | Vapor + Postgres 16 in Docker on the NAS (DS920+, Celeron J4125, 8 GB). SwiftUI apps share two packages: `FrameStationAPI` holds the wire types, compiled into both server and apps, and `FrameStationKit` holds the client, stores and thumbnail loader. SQL is hand-written; there's no ORM. | ARCHITECTURE.md §2 |
-| Platforms | iOS and iPadOS are full clients. macOS and tvOS are view-only. | ARCHITECTURE.md §1, `project.yml` |
+| Platforms | iOS and iPadOS are full clients. macOS does everything but Photos backup. tvOS is view-only. | ARCHITECTURE.md §1, `project.yml` |
 | Deployment targets | iOS 17.0, macOS 14.0, tvOS 17.0, built with Xcode 27.0 against the 27 SDKs. | `project.yml` |
 | NAS access | HTTPS only, through DSM's reverse proxy on a Let's Encrypt certificate; there's no plain-HTTP path on the LAN or remotely. Requests carry a bearer device token. The NAS makes `thumb-256` and `thumb-512` eagerly and `preview-2048` lazily, and serves them through the API. Uploads are chunked over a background `URLSession`. | ARCHITECTURE.md §10, `Derivatives.swift` |
 | Media identity | `assets.id` (UUID) is the file. `space_assets.id` is that file's placement in one library. `assets.sha256` is computed for every file and indexed, but it isn't unique, because a shared copy is its own row. **Asset ids don't survive an index `rebuild`; SHA-256 does.** | ARCHITECTURE.md §3a and §5, migration 0014 |

@@ -15,7 +15,7 @@ Replaces Synology Photos entirely. Not a wrapper around it.
 | Library | 500–800 GB → est. **~100,000 photos + ~3,000 videos** |
 | NAS | Synology DS920+ (Celeron J4125, 4 cores, QuickSync), **8 GB RAM**, DSM 7.2+ |
 | Deployment | Private. One NAS, one household. Not distributed to other people. |
-| Clients | iOS + iPadOS (full), macOS (view-only), tvOS (view-only) |
+| Clients | iOS + iPadOS (full), macOS (everything but Photos backup), tvOS (view-only) |
 | Remote access | Existing DDNS + port forward + Let's Encrypt cert, via DSM reverse proxy |
 
 Deliberately **out of scope for v1**: face recognition, object/semantic search,
@@ -1321,9 +1321,9 @@ ThumbHash decoding. XcodeGen project layout, same as ReelStation.
 
 | Platform | Role |
 |---|---|
-| iOS | Full — backup, browse, upload, share, free up space |
+| iOS | Full — backup, browse, upload, share |
 | iPadOS | Full, sidebar layout |
-| macOS | **View-only.** Same sidebar layout as iPadOS. No Photos backup. |
+| macOS | Browse, edit, share, and upload files (`MacUploads`). Same sidebar layout as iPadOS. No Photos backup. |
 | tvOS | View-only, 10-foot layout. A television is for watching: since December 30, 2026, at the owner's request, nothing there changes the library. It has no Favorite, no adding to a shared library and no Recently Deleted; a photo has Info, and a video Info, Previous and Next. Hearts given on a phone still show, and so does the Favorites album. The library runs in the same order as on the phone, oldest at the top and open on the newest, and photos and page titles scroll off the top of the screen (`TVPhotoGrid`, `underScreenTitle`). The tab bar stays up over the library as it scrolls. The year and month you're at stand beside the photos in large type (`TVTimelineBrowser`). Going through rows in a hurry, by holding Up or Down or swiping, opens a list of years and months on a sheet of glass there, as Right from the end of a row does; the photos follow the remote through it, a click or Left stays, and Back returns to the photo it was opened from. The sheet slides in from the edge and back out, and moves without fading, since half-clear glass draws as a flat gray; a shade behind it keeps the type readable, so the glass itself is clear. One highlight glides from line to line, and what's pressed while the list is still arriving counts. The grid is a collection view (`TVPhotoGrid`), since a SwiftUI lazy stack offers the remote the whole library's height and one press of Up in 40,000 photos took half a minute. Under the newest day are the count, Personal \| All and the zoom (`TVGridEnd`). Left and right turn the photos, with the grid keeping up behind, so Back is to the photo on screen (`TVGridController.follow`). Signing in is laid out like ReelStation's (`TVSignInView`), and More and Cache Management like the Apple TV's own Settings (`TVSettingsPage`). No bell or Recent Activity since December 2026. Focus is drawn by `contentButton` in `TVFocus`: album cards use the system's lift and shine, and settings, search suggestions and the viewer's round buttons are glass that turns white. Pages draw their own background (`TVPageBackground`), since the system's follows the television's light or dark while a menu is open. No slideshow yet. |
 
 ### Grid performance
@@ -2158,7 +2158,7 @@ camera, no lens, no exposure, and no map at all). Top to bottom:
 |---|---|---|
 | Face bubbles over image | *deferred* | Leave the slot so adding faces later isn't a redesign |
 | Caption | `space_assets.description` | Inline "Add a Caption", not a modal |
-| Look Up / Live Text | VisionKit `ImageAnalysisInteraction` | On-device, public API, zero server work — near-free parity with a marquee Apple feature |
+| Look Up / Live Text | *not built* | VisionKit `ImageAnalysisInteraction`: on-device, public API, zero server work — near-free parity with a marquee Apple feature |
 | Date · time + filename | `assets.captured_at` + tz offset | `Saturday • Jul 4, 2026 • 3:55 PM`, editable |
 | **Added by** | `space_assets.uploaded_by_user_id`, `uploaded_at` | **Shared spaces only.** Avatar + name + relative time |
 | Camera card | `assets` EXIF columns | See below |
@@ -2371,10 +2371,9 @@ routers don't support it and it caps throughput by bouncing traffic through the
 router. ReelStation already hit this: a `.synology.me` login broke previews and
 playback at home while API calls worked.
 
-`CertificateTrustDelegate` and `CertificateTrustStore` still port over as the
-foreground fallback for a misconfigured or expired certificate — host-scoped,
-fingerprint-shown, ATS never globally disabled. They should just never fire in a
-correctly configured install.
+ReelStation's `CertificateTrustDelegate` and `CertificateTrustStore` were to come
+over as a foreground fallback for a misconfigured or expired certificate. They
+never did: nothing in the app accepts a certificate the system doesn't trust.
 
 ---
 
@@ -2404,7 +2403,7 @@ of watching progress bars before anything is evaluable.
 | **M11** ✅ | Search: place | `/places` and `/search`, the search screen, and the magnifier left of `+`. Verified against real geocoded coordinates — typing "California" matched two different place names. |
 | **M12** ✅ | Video continuation | "Play All Videos" removed in favour of an Auto Play setting. **Auto-advance works**: a finished clip rolls into the next one from the same day and plays. The cause of the old failure was `TabView(.page)` — it builds pages lazily and silently ignores a programmatic selection to a page it has not built, so the destination never existed. Replaced with a `UIPageViewController` representable, which also gives the preload hook. Next videos are prepared while the current one plays (`VideoPreloader`), so arriving costs no round trip. Skip-to-next is a button in the viewer chrome; macOS and tvOS get Previous/Next. Horizontal paging works both ways, video to photo to video, verified on device. |
 | **M13** ✅ | Recently Deleted | Every library — see §9a. 29-day window owned by `RetentionWorker`, per-tile countdown, Select with Recover All / Delete All, restore via the reconciler |
-| **M14** | macOS / iPadOS / tvOS | Shared package, view-only clients |
+| **M14** ✅ | macOS / iPadOS / tvOS | Shared package. The Mac does everything but Photos backup; the Apple TV is view-only |
 | — | ~~Free Up Space~~ | **Dropped** 2026-08-10, was M7. See §8 |
 
 ---
