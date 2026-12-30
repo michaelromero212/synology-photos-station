@@ -359,7 +359,8 @@ A worker in the style of `DerivationWorker` and `RetentionWorker`.
   observation can hold one whole number from 1 to 18, the age written in it
   (`media_observations.written`).
 - **Social Media (approved by Mike on 2026-12-27):** the iPhone reads
-  your own screenshots after new photos and birthdays. The phone reader
+  your own screenshots, taking turns with the photo scan since 2026-12-30:
+  a batch of photos, then a batch of screenshots, newest first. The phone reader
   (step 2) tries the 512-pixel thumbnail first and asks for the full-screen
   preview only when unsure. If still unsure it reports “not social”. Only
   a platform name or “not social” goes to your NAS for each id. The text

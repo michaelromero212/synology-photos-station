@@ -1600,6 +1600,9 @@ your iPhone to tell whether each is a social media post. The phone reader
 warrants making a full-screen preview on the NAS. Still unsure counts as
 “not social”. Two signs have to agree, one specific to the platform, and
 signs of private content such as a conversation rule the screenshot out.
+The phone takes turns, a batch of photos and then a batch of the newest
+unread screenshots among those it has done, so a big library doesn't wait for
+all of it (2026-12-30). Until then screenshots came last.
 Only the platform name or “not social” goes back for each id. The text stays
 in memory for the read and is never sent, stored or logged. Curation must
 be on. People can be off.

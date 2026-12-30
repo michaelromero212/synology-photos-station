@@ -22,8 +22,8 @@ import Observation
 /// NAS calls a birthday are read for the age written in them, a few at a time
 /// (`readWriting`). Whole numbers leave the phone, never the writing.
 ///
-/// Last come screenshots. With or without People, only the name of the
-/// app a post came from, if any, leaves the phone.
+/// Screenshots take turns with the photos, a batch of each. With or without
+/// People, only the name of the app a post came from, if any, leaves the phone.
 ///
 /// Nothing about what a photo showed is logged. The diagnostics export gets
 /// counts and durations only, because that file gets shared.
@@ -61,6 +61,9 @@ final class CurationRunner {
     /// the NAS may have to make first, so they go one at a time and few to a
     /// batch.
     private static let readingBatchSize = 8
+    /// Batches of photos between looks for screenshots, once there were none to
+    /// read. Most libraries have few, and each look is a request.
+    private static let screenshotRest = 10
     /// Held back before the first photo, so opening the app is about the grid
     /// someone came to look at, not about this.
     private static let settleDelay: Duration = .seconds(3)
@@ -154,6 +157,17 @@ final class CurationRunner {
         var read = 0
         var screenshots = 0
         var screening: TimeInterval = 0
+        /// Photo batches still to go before screenshots get another turn.
+        var resting = 0
+        func readScreenshots() async -> Reading {
+            let started = Date()
+            let result = await readSocial(spaceID: space.id, client: client, analyzer: analyzer)
+            if case .read(let count) = result {
+                screenshots += count
+                screening += Date().timeIntervalSince(started)
+            }
+            return result
+        }
         pass: while !Task.isCancelled {
             // Looked at again while the app stays open, so a backup finishing
             // or the phone cooling down picks this up without anyone having to
@@ -174,10 +188,11 @@ final class CurationRunner {
                 state = .waiting("Can't reach your NAS")
                 break
             }
-            // Caught up. Then the birthday photos' writing, a batch at a time,
-            // with the library looked at again between batches in case backup
-            // has added photos. Photos keep arriving while the app is open, so
-            // once all three are done, look again now and then rather than stopping.
+            // Caught up. Then the birthday photos' writing and what's left of
+            // the screenshots, a batch at a time, with the library looked at
+            // again between batches in case backup has added photos. Photos
+            // keep arriving while the app is open, so once all three are done,
+            // look again now and then rather than stopping.
             guard !page.items.isEmpty else {
                 let started = Date()
                 switch await readWriting(spaceID: space.id, client: client, analyzer: analyzer) {
@@ -185,11 +200,9 @@ final class CurationRunner {
                     read += count
                     reading += Date().timeIntervalSince(started)
                 case .caughtUp:
-                    let start = Date()
-                    switch await readSocial(spaceID: space.id, client: client, analyzer: analyzer) {
-                    case .read(let count):
-                        screenshots += count
-                        screening += Date().timeIntervalSince(start)
+                    switch await readScreenshots() {
+                    case .read:
+                        break
                     case .caughtUp:
                         state = .finished
                         try? await Task.sleep(for: Self.caughtUpDelay)
@@ -265,6 +278,24 @@ final class CurationRunner {
             } catch {
                 state = .waiting("Can't reach your NAS")
                 break
+            }
+
+            // The screenshots' turn: the newest unread among the photos done
+            // so far. Left until the whole library was done, Social Media
+            // stayed missing from one of 40,000, nearly all of it screenshots
+            // (2026-12-30).
+            //
+            // Trouble here never ends the pass, as it does above. The photos
+            // go on without it, and find out for themselves if the NAS is gone.
+            if resting > 0 {
+                resting -= 1
+                continue
+            }
+            switch await readScreenshots() {
+            case .read, .stopped:
+                break
+            case .caughtUp, .unreachable:
+                resting = Self.screenshotRest
             }
         }
 
