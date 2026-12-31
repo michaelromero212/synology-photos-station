@@ -3,7 +3,8 @@ import Foundation
 import SQLKit
 import Vapor
 
-/// `FrameStationServer analysis status | enroll <person> | remove <person>`.
+/// `FrameStationServer analysis status | enroll <person> | remove <person>`,
+/// and `analysis screenshots`, which has its own notes (`ScreenshotsCommand`).
 ///
 /// It starts one library at a time, from here: nobody's photos are read by
 /// the NAS's analyzer until they're enrolled. Their People switch is in the
@@ -20,7 +21,7 @@ struct AnalysisCommand: AsyncCommandGroup {
         [
             "status": Status(), "enroll": Enroll(), "remove": Remove(), "verify": Verify(),
             "time-grouping": TimeGrouping(), "people-matches": PeopleMatches(),
-            "album-titles": AlbumTitlesCommand(),
+            "album-titles": AlbumTitlesCommand(), "screenshots": ScreenshotsCommand(),
         ]
     }
 
@@ -44,7 +45,7 @@ struct AnalysisCommand: AsyncCommandGroup {
             let sql = context.application.sql
             let person = try await AnalysisCommand.find(signature.person, sql: sql)
             try await sql.raw("""
-                UPDATE users SET nas_analysis = 'shadow'
+                UPDATE users SET nas_analysis = 'shadow', nas_screenshots = true
                 WHERE id = \(bind: person.id) AND nas_analysis = 'off'
                 """).run()
             context.console.info("\(person.name): analyzed by the NAS in shadow mode. Their People page fills in as it reads.")
@@ -62,13 +63,17 @@ struct AnalysisCommand: AsyncCommandGroup {
         func run(using context: CommandContext, signature: Signature) async throws {
             let sql = context.application.sql
             let person = try await AnalysisCommand.find(signature.person, sql: sql)
-            try await sql.raw("UPDATE users SET nas_analysis = 'off', nas_preview = false WHERE id = \(bind: person.id)").run()
+            try await sql.raw("""
+                UPDATE users SET nas_analysis = 'off', nas_preview = false, nas_screenshots = false
+                WHERE id = \(bind: person.id)
+                """).run()
             struct Count: Decodable { let count: Int }
             let removed = try await sql.raw("""
                 WITH gone AS (DELETE FROM nas_analysis WHERE user_id = \(bind: person.id) RETURNING 1)
                 SELECT count(*)::int AS count FROM gone
                 """).first(decoding: Count.self)?.count ?? 0
             try await sql.raw("DELETE FROM people WHERE user_id = \(bind: person.id)").run()
+            try await sql.raw("DELETE FROM nas_social WHERE user_id = \(bind: person.id)").run()
             context.console.info("\(person.name): no longer analyzed by the NAS; \(removed) analyses deleted, faces and people included.")
         }
     }
@@ -351,6 +356,12 @@ struct AnalysisCommand: AsyncCommandGroup {
             let library: Int
             /// "decode 2, unsupported 1": the codes behind skips and failures.
             let reasons: String
+            /// Of their own library, for the Social Media album. Whether the
+            /// NAS reads them at all is `readsScreenshots`.
+            let readsScreenshots: Bool
+            let screenshots: Int
+            let screenshotsRead: Int
+            let screenshotsFailed: Int
         }
         let rows = try await sql.raw("""
             SELECT u.display_name AS name, u.nas_analysis AS state, u.curation_enabled AS curation,
@@ -370,7 +381,18 @@ struct AnalysisCommand: AsyncCommandGroup {
                    COALESCE((SELECT string_agg(e.error || ' ' || e.n, ', ' ORDER BY e.n DESC, e.error)
                              FROM (SELECT error, count(*) AS n FROM nas_analysis n
                                    WHERE n.user_id = u.id AND n.status <> 'done' AND n.error IS NOT NULL
-                                   GROUP BY error) e), '') AS reasons
+                                   GROUP BY error) e), '') AS reasons,
+                   u.nas_screenshots AS "readsScreenshots",
+                   (SELECT count(DISTINCT a.sha256)::int
+                    FROM space_members m
+                    JOIN spaces s ON s.id = m.space_id AND s.kind = 'personal'
+                    JOIN space_assets sa ON sa.space_id = s.id AND sa.deleted_at IS NULL
+                    JOIN assets a ON a.id = sa.asset_id
+                    WHERE m.user_id = u.id AND a.derived_at IS NOT NULL
+                      AND \(unsafeRaw: TimelineController.visible)
+                      AND \(CollectionsController.subtypeFilter(.screenshot))) AS screenshots,
+                   (SELECT count(*)::int FROM nas_social n WHERE n.user_id = u.id AND n.error IS NULL) AS "screenshotsRead",
+                   (SELECT count(*)::int FROM nas_social n WHERE n.user_id = u.id AND n.error IS NOT NULL) AS "screenshotsFailed"
             FROM users u
             WHERE u.deleted_at IS NULL
               AND (u.nas_analysis <> 'off' OR EXISTS (SELECT 1 FROM nas_analysis n WHERE n.user_id = u.id))
@@ -403,6 +425,9 @@ struct AnalysisCommand: AsyncCommandGroup {
             if !row.reasons.isEmpty {
                 console.info("  why: \(row.reasons)")
             }
+            console.info(row.readsScreenshots
+                ? "  screenshots: \(row.screenshotsRead) of \(row.screenshots) read, \(row.screenshotsFailed) failed"
+                : "  screenshots: not read by the NAS (\(row.screenshots) in their library)")
         }
     }
 }

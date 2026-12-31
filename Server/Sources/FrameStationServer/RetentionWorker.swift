@@ -113,8 +113,9 @@ actor RetentionWorker {
         let nas = await forgetting(.nasAnalysis, on: sql)
         let devices = await forgetting(.deviceObservations, on: sql)
         let exclusions = await forgetting(.socialExclusions, on: sql)
-        if nas + devices + exclusions > 0 {
-            app.logger.info("retention: removed \(devices) device observations and \(nas) NAS analyses, plus \(exclusions) social exclusions of files no longer in their libraries")
+        let screenshots = await forgetting(.nasScreenshots, on: sql)
+        if nas + devices + exclusions + screenshots > 0 {
+            app.logger.info("retention: removed \(devices) device observations and \(nas) NAS analyses, plus \(exclusions) social exclusions and \(screenshots) screenshot readings of files no longer in their libraries")
         }
 
         do {
@@ -301,6 +302,8 @@ actor RetentionWorker {
         /// analyzes for them (`AnalysisWorker`): their family's vacation photos
         /// in Family Shared are part of their albums and their people.
         case nasAnalysis
+        /// Which screenshots the NAS found to be posts (`nas_social`).
+        case nasScreenshots
     }
 
     /// Forgets `what` for every file its person no longer holds. Returns how
@@ -379,6 +382,9 @@ actor RetentionWorker {
             along = ""
         case .socialExclusions:
             table = "social_exclusions"
+            along = ""
+        case .nasScreenshots:
+            table = "nas_social"
             along = ""
         case .nasAnalysis:
             // Its faces and scene labels go with the row, by cascade. The names

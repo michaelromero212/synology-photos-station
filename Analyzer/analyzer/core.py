@@ -1,4 +1,6 @@
-"""What the analyzer sees in a photo or a video: numbers, never words.
+"""What the analyzer sees in a photo or a video: numbers, never words. The
+one exception is `Analyzer.read`, for screenshots, whose words only pass through
+on their way to the server; see text.py.
 
 Everything here is deterministic. The model files are checked by hash, the
 thread count is fixed, frames and faces come back in a fixed order, and nothing
@@ -26,6 +28,8 @@ import numpy as np
 import onnxruntime as ort
 import pillow_heif
 from PIL import Image, ImageFile, ImageOps
+
+from . import text
 
 # Bumped whenever the same file would give a different answer: a new model, a
 # new render size, a new sampling rule. The server analyzes again whatever an
@@ -106,7 +110,7 @@ def _round(value):
 
 
 class Analyzer:
-    """The three models, loaded once, and the roots files may be read from."""
+    """The models, loaded once, and the roots files may be read from."""
 
     def __init__(self, models_dir, manifest_path, roots):
         self.roots = [os.path.realpath(r) for r in roots if r]
@@ -115,7 +119,11 @@ class Analyzer:
         with open(manifest_path) as f:
             manifest = json.load(f)["models"]
         paths = {}
+        # The models behind `analyze`, and those behind `read`. Kept apart: the
+        # server files each analysis under the models that made it, and reading
+        # screenshots changes none of those.
         self.models = {}
+        self.reader_models = {}
         for entry in manifest:
             path = os.path.join(models_dir, entry["file"])
             if not os.path.isfile(path):
@@ -124,7 +132,8 @@ class Analyzer:
             if digest != entry["sha256"]:
                 raise SystemExit("model %s does not match its pinned SHA-256" % entry["file"])
             paths[entry["role"]] = path
-            self.models[entry["role"]] = "%s@%s" % (entry["name"], digest[:12])
+            group = self.reader_models if entry["role"].startswith("text-") else self.models
+            group[entry["role"]] = "%s@%s" % (entry["name"], digest[:12])
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = THREADS
@@ -145,6 +154,16 @@ class Analyzer:
         )
         self.recognizer = cv2.FaceRecognizerSF.create(paths["face-recognizer"], "")
 
+        # Every screenshot is another size and every line another width, so
+        # memory kept for the next of the same shape would only pile up.
+        options.enable_cpu_mem_arena = False
+        options.enable_mem_pattern = False
+        # A notice for every constant it tidies out of these two, at each start.
+        options.log_severity_level = 3
+        self.text = text.TextReader(
+            paths["text-detector"], paths["text-reader"], paths["text-alphabet"], options
+        )
+
     # ------------------------------------------------------------ requests
 
     def health(self):
@@ -154,6 +173,9 @@ class Analyzer:
             "analyzer": ANALYZER_VERSION,
             "models": self.models,
             "threads": THREADS,
+            # A server from before screenshots ignores this; one that knows it
+            # reads none while it's missing.
+            "reader": {"version": text.READER_VERSION, "models": self.reader_models},
         }
 
     def resolve(self, path):
@@ -215,6 +237,19 @@ class Analyzer:
                 "sceneMS": round(scene_s * 1000),
                 "totalMS": round((time.perf_counter() - started) * 1000),
             },
+        }
+
+    def read(self, path, large=False):
+        """The lines of text in a screenshot. `large` is the second look."""
+        started = time.perf_counter()
+        real = self.resolve(path)
+        rgb = _photo(real, lambda width, height: text.box_for(width, height, large))
+        lines = self.text.read(rgb)
+        return {
+            "protocol": PROTOCOL,
+            "reader": text.READER_VERSION,
+            "lines": lines,
+            "timings": {"totalMS": round((time.perf_counter() - started) * 1000)},
         }
 
     # ------------------------------------------------------------ models
@@ -285,8 +320,9 @@ def _to_rgb(image):
     return image.convert("RGB")
 
 
-def _photo(path):
-    """The photo upright, its long side at most FACE_SIDE, as RGB bytes."""
+def _photo(path, box_for=lambda width, height: (FACE_SIDE, FACE_SIDE)):
+    """The photo upright as RGB bytes, no larger than the box `box_for` gives
+    for its size: unless asked otherwise, a long side of at most FACE_SIDE."""
     try:
         image = Image.open(path, formats=_OPENABLE)
     except FileNotFoundError:
@@ -302,10 +338,10 @@ def _photo(path):
             if image.format in ("JPEG", "MPO"):
                 # Decode at a fraction of full size when the JPEG allows it,
                 # as vips does for thumbnails.
-                image.draft("RGB", (FACE_SIDE, FACE_SIDE))
+                image.draft("RGB", box_for(*image.size))
             upright = ImageOps.exif_transpose(image)
             rgb = _to_rgb(upright)
-            rgb.thumbnail((FACE_SIDE, FACE_SIDE), Image.BILINEAR, reducing_gap=2.0)
+            rgb.thumbnail(box_for(*rgb.size), Image.BILINEAR, reducing_gap=2.0)
             array = np.asarray(rgb, dtype=np.uint8)
     except Image.DecompressionBombError:
         raise Rejected("too-large")

@@ -6,6 +6,7 @@ Checks:
 - the models match their pinned hashes;
 - photos decode (a HEIC with an iOS 18 HDR gain map, a rotated JPEG, a PNG
   with transparency, a JPEG cut short), and so do videos;
+- the words in a screenshot are read, and where they are;
 - the same file gives the same bytes twice;
 - paths outside the allowed roots are refused.
 
@@ -30,7 +31,7 @@ os.environ["XDG_CACHE_HOME"] = os.path.join(_HOME, ".cache")
 
 import av  # noqa: E402
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 from . import core  # noqa: E402
 
@@ -71,6 +72,19 @@ def gradient(width, height):
         (yy * 255 // max(1, height - 1)),
         ((xx + yy) * 127 // max(1, width + height - 2)),
     ], axis=-1).astype(np.uint8)
+
+
+SCREEN = [(300, "Post your reply"), (900, "1,204 Reposts"), (1800, "Sample Person")]
+
+
+def make_screenshot(path):
+    """Three lines on a page the size of an iPhone's, in Pillow's own font."""
+    page = Image.new("RGB", (1179, 2556), (255, 255, 255))
+    draw = ImageDraw.Draw(page)
+    font = ImageFont.load_default(56)
+    for y, words in SCREEN:
+        draw.text((90, y), words, font=font, fill=(20, 20, 20))
+    page.save(path)
 
 
 def make_video(path, seconds=12, fps=10):
@@ -157,6 +171,24 @@ def main():
         except core.Rejected as r:
             check("JPEG cut short is read as far as it goes", False, r.code)
 
+        screen = os.path.join(work, "screenshot.png")
+        make_screenshot(screen)
+        read = analyzer.read(screen)
+        found = [line["text"] for line in read["lines"]]
+        check("a screenshot's words are read", found == [words for _, words in SCREEN], repr(found))
+        check("and each is where it was", len(found) == len(SCREEN) and all(
+            abs(line["box"][1] * 2556 - y) < 40 and abs(line["box"][0] * 1179 - 90) < 40
+            for line, (y, _) in zip(read["lines"], SCREEN)))
+        again = analyzer.read(screen)
+        check("the same screenshot gives the same lines twice", read["lines"] == again["lines"])
+        larger = [line["text"] for line in analyzer.read(screen, large=True)["lines"]]
+        check("a second, larger look reads it too", larger == found, repr(larger))
+        blank = os.path.join(work, "blank.png")
+        Image.new("RGB", (1179, 2556), (240, 240, 240)).save(blank)
+        check("a page with no words has none", analyzer.read(blank)["lines"] == [])
+        check("reading leaves the analysis models as they were",
+              sorted(analyzer.health()["models"]) == ["face-detector", "face-recognizer", "scene"])
+
         clip = os.path.join(work, "clip.mp4")
         codec = make_video(clip)
         started = time.perf_counter()
@@ -186,6 +218,12 @@ def main():
             os.symlink(secret, link)
             check("a file outside the roots is refused", rejected(secret) == "outside-roots")
             check("a symlink out of the roots is refused", rejected(link) == "outside-roots")
+            try:
+                analyzer.read(link)
+                refused = None
+            except core.Rejected as r:
+                refused = r.code
+            check("for reading as well", refused == "outside-roots")
         finally:
             shutil.rmtree(outside, ignore_errors=True)
         check("a relative path is refused", rejected("rotated.jpg") == "bad-request")

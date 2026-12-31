@@ -318,6 +318,19 @@ Progress, failures by reason, and the analyzer's models:
 ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose exec server ./FrameStationServer analysis status'
 ```
 
+Enrolling someone also has the NAS read their screenshots for the Social Media
+album. For people enrolled before 2026-12-31 that's off until you say so, and
+`compare` counts how often the NAS and their iPhone agree
+([NAS-ANALYSIS.md](NAS-ANALYSIS.md) §10):
+
+```bash
+ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose exec server ./FrameStationServer analysis screenshots on "<name>"'
+```
+
+```bash
+ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose exec server ./FrameStationServer analysis screenshots compare "<name>"'
+```
+
 To take a library out again and delete what was stored, faces included, use
 `analysis remove "<name>"`. `docker compose stop analyzer` pauses everything;
 the server logs once and waits. After restoring a database, `analysis verify

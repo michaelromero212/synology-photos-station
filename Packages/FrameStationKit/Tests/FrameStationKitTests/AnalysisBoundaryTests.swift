@@ -26,8 +26,13 @@ final class AnalysisBoundaryTests: XCTestCase {
     }
 
     func testTheAnalyzerCannotReachTheNetwork() throws {
-        let files = swiftFiles(under: "Packages/FrameStationKit/Sources/FrameStationAnalysis")
-        XCTAssertFalse(files.isEmpty, "Found no analyzer source to check")
+        // The rules it reads screenshots by are a module of their own, shared
+        // with the server, and are held to the same.
+        let rules = swiftFiles(under: "Packages/FrameStationAPI/Sources/SocialPosts")
+        XCTAssertFalse(rules.isEmpty, "Found no screenshot rules to check")
+        let analyzer = swiftFiles(under: "Packages/FrameStationKit/Sources/FrameStationAnalysis")
+        XCTAssertFalse(analyzer.isEmpty, "Found no analyzer source to check")
+        let files = analyzer + rules
 
         let forbidden = [
             "import FrameStationKit", "import FrameStationAPI", "import Network",

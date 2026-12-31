@@ -17,7 +17,8 @@ import Vapor
 /// is also what keeps this behind the derivation queue. The analyzer runs one
 /// request at a time, at the lowest CPU priority, in a container of its own,
 /// so this loop never needs to pace itself: the app's requests always come
-/// first.
+/// first. When no photo or video is waiting, it reads screenshots for the
+/// Social Media album (`ScreenshotReading.swift`).
 ///
 /// Results stay per person, but a file is read once for the household. When
 /// someone else already has it analyzed by this analyzer and these models,
@@ -36,8 +37,9 @@ actor AnalysisWorker {
     /// A file that fails is tried this many times, six hours apart.
     static let maxAttempts = 3
 
-    private let app: Application
-    private let client: AnalyzerClient
+    // Not private, like a few below: `ScreenshotReading.swift` uses them too.
+    let app: Application
+    let client: AnalyzerClient
     private let seal: FaceSeal
     /// Turns each file's scene into labels and tags as soon as it's stored.
     private let scorer: NASScorer?
@@ -52,8 +54,10 @@ actor AnalysisWorker {
     /// Files in a row the analyzer couldn't find or read. One is that file;
     /// ten in a row is a mount, and analysis pauses rather than marking the
     /// whole library failed.
-    private var missesInARow = 0
+    var missesInARow = 0
     static let missesBeforePausing = 10
+    /// What the analyzer says when it can't get at a file, whatever's in it.
+    static let mountCodes: Set<String> = ["outside-roots", "unreadable", "not-found"]
     /// The file the analyzer last went quiet on, and how many times in a row.
     private var strikes: (key: String, count: Int)?
     static let crashesBeforeSettingAside = 3
@@ -63,6 +67,14 @@ actor AnalysisWorker {
         /// Taken from another person's analysis of the same file.
         var copied = 0
         var skipped = 0
+        var failed = 0
+        var started = ContinuousClock.now
+    }
+
+    var screenshots = Screenshots()
+
+    struct Screenshots {
+        var read = 0
         var failed = 0
         var started = ContinuousClock.now
     }
@@ -95,7 +107,7 @@ actor AnalysisWorker {
 
     /// The analyzer can't read file after file where the server keeps them.
     /// A mount is wrong, not the files, so nothing more is recorded.
-    private struct Paused: Error {
+    struct Paused: Error {
         let code: String
     }
 
@@ -116,6 +128,9 @@ actor AnalysisWorker {
                 let batch = try await candidates(version: health.analyzer)
                 if batch.isEmpty {
                     await report(version: health.analyzer, force: true)
+                    // Every photo is done, so screenshots get a turn. A few,
+                    // then a look for new photos.
+                    if try await readScreenshots(health: health) { continue }
                     try? await Task.sleep(for: idle)
                     continue
                 }
@@ -165,15 +180,7 @@ actor AnalysisWorker {
         if try await copy(item, health: health) { return }
 
         let kind = MediaType(rawValue: item.mediaType) ?? .photo
-        // The library copy when there is one, the blob otherwise, as every
-        // other reader does. See ARCHITECTURE.md §3a.
-        let path: String
-        if let library = item.storagePath, FileManager.default.fileExists(atPath: library) {
-            path = library
-        } else {
-            path = app.blobStore.blobPath(sha256: item.sha256, fileExtension: item.blobExt).path
-        }
-        guard FileManager.default.fileExists(atPath: path) else {
+        guard let path = storedFile(sha256: item.sha256, blobExt: item.blobExt, storagePath: item.storagePath) else {
             try await record(item, status: "failed", code: "missing-file", health: health)
             return
         }
@@ -218,7 +225,7 @@ actor AnalysisWorker {
             app.logger.debug("analysis: \(item.sha256.prefix(8)) \(kind.rawValue), \(analysis.frames) frame(s), \(analysis.durationMS) ms")
         } catch AnalyzerClient.Failure.rejected(let code) {
             switch code {
-            case "outside-roots", "unreadable", "not-found":
+            case _ where Self.mountCodes.contains(code):
                 missesInARow += 1
                 if missesInARow >= Self.missesBeforePausing {
                     missesInARow = 0
@@ -235,6 +242,15 @@ actor AnalysisWorker {
         } catch AnalyzerClient.Failure.malformed {
             try await record(item, status: "failed", code: "malformed", health: health)
         }
+    }
+
+    /// Where a file is on disk: the library copy when there is one, the blob
+    /// otherwise, as every other reader does. See ARCHITECTURE.md §3a. Nil
+    /// when neither is there.
+    func storedFile(sha256: String, blobExt: String, storagePath: String?) -> String? {
+        if let storagePath, FileManager.default.fileExists(atPath: storagePath) { return storagePath }
+        let blob = app.blobStore.blobPath(sha256: sha256, fileExtension: blobExt).path
+        return FileManager.default.fileExists(atPath: blob) ? blob : nil
     }
 
     private func save(_ item: Candidate, _ analysis: AnalyzerClient.Analysis) async throws {

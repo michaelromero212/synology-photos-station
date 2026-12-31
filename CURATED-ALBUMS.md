@@ -22,7 +22,9 @@ written. Implementation started 2026-10-05, after the answers recorded in §8.
   from 1 to 18 reaches the NAS, never the writing. See ARCHITECTURE.md,
   "Every album has a reason".
 - Since 2026-12-27 it also reads your own screenshots for Social Media (§6.5).
-  This needs Curate Albums on and works with People off.
+  This needs Curate Albums on and works with People off. Since 2026-12-31 the
+  NAS can read them as well, in the background ([NAS-ANALYSIS.md](NAS-ANALYSIS.md)
+  §10).
 
 The current design is in ARCHITECTURE.md, "Curated albums". Faces, videos
 and the NAS's own analyzer, in shadow mode since 2026-11-05, are in
@@ -365,6 +367,9 @@ A worker in the style of `DerivationWorker` and `RetentionWorker`.
   preview only when unsure. If still unsure it reports “not social”. Only
   a platform name or “not social” goes to your NAS for each id. The text
   is never sent, stored or logged.
+- **The NAS reads them too (approved by Mike on 2026-12-31):** in the
+  analyzer, which has no network, by the same rules, for the family's own
+  libraries. It keeps the same single answer and never the text.
 - **Logging:** ids, versions, durations and counts. Never labels, titles, places
   or filenames. The in-app diagnostics log is exported as Markdown and shared,
   so anything written to it leaves the house.
@@ -460,7 +465,7 @@ images, and those stay out of the repo and out of CI (spec §53, Q8).
 |---|---|---|---|
 | 1 | Can an original leave? | No. Analysis reads the phone's own Photos copy or NAS thumbnails, and sends only observations to the NAS, which already holds the original. | Network capture during analysis shows only NAS traffic. |
 | 2 | A video frame? | No. Frames are sampled in memory. | Same capture, and a code review of the frame path. |
-| 3 | OCR text? | For birthday photos with People on, the phone sends an age from 1 to 18 or none. On 2026-12-27 Mike approved reading your own screenshots for social media posts. The phone reader sends only a platform name or “not social”. Text is never sent, stored or logged. | `testWrittenNumbersTravelAsNumbersOnly` and `testSocialReadingsTravelAsIDsAndPlatformsOnly` pin both wire formats. |
+| 3 | OCR text? | For birthday photos with People on, the phone sends an age from 1 to 18 or none. On 2026-12-27 Mike approved reading your own screenshots for social media posts. The phone reader sends only a platform name or “not social”. Text is never sent, stored or logged. Since 2026-12-31 the NAS reads them too, in memory, and keeps no more than that. | `testWrittenNumbersTravelAsNumbersOnly` and `testSocialReadingsTravelAsIDsAndPlatformsOnly` pin both wire formats. `smoke-screenshots.sh` searches the database, logs and answers for the words. |
 | 4 | Face information? | Counts only: no landmarks, embeddings or identity. | Schema review. |
 | 5 | GPS? | Observations carry none. Titles use the coarse `place_name` that already exists. | Schema review. |
 | 6 | Embeddings? | None are stored in v1. | Schema review. |

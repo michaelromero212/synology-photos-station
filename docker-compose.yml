@@ -146,7 +146,8 @@ services:
 
   analyzer:
     # What the NAS sees in photos and videos: pinned open models (SigLIP 2,
-    # YuNet, SFace), checked by hash at every start. See NAS-ANALYSIS.md.
+    # YuNet, SFace, and PP-OCRv5 for the text in screenshots), checked by hash
+    # at every start. See NAS-ANALYSIS.md.
     # Built by CI for linux/amd64 and pulled like the server.
     image: ${FRAMESTATION_ANALYZER_IMAGE:-ghcr.io/michaelromero212/framestation-analyzer:latest}
     build:

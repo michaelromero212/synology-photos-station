@@ -3,6 +3,7 @@ import Foundation
 import FrameStationAPI
 import NIOCore
 import NIOHTTP1
+import SocialPosts
 
 /// The analyzer container's one way in: HTTP over a Unix socket, one request
 /// at a time. See NAS-ANALYSIS.md and Analyzer/analyzer/server.py.
@@ -20,6 +21,9 @@ struct AnalyzerClient: Sendable {
     static let faceDimensions = 128
     static let maxFrames = 16
     static let maxFacesPerFrame = 64
+    /// The analyzer stops at 200 lines of 500 characters.
+    static let maxLines = 400
+    static let maxLineCharacters = 1_000
 
     let socketPath: String
     let http: HTTPClient
@@ -32,6 +36,12 @@ struct AnalyzerClient: Sendable {
         let analyzer: Int
         let models: [String: String]
         let threads: Int
+        /// Nil from an analyzer that can't read a screenshot's text.
+        let reader: Reader?
+
+        struct Reader: Decodable, Sendable {
+            let version: Int
+        }
 
         /// The model ids as one string, in a fixed order, for the record.
         var modelSummary: String {
@@ -68,6 +78,16 @@ struct AnalyzerClient: Sendable {
         let models: [String: String]
         let frames: [WireFrame]
         let timings: WireTimings
+    }
+
+    private struct WireLine: Decodable {
+        let text: String
+        let box: [Double]
+    }
+
+    private struct WireLines: Decodable {
+        let `protocol`: Int
+        let lines: [WireLine]
     }
 
     private struct WireError: Decodable {
@@ -150,6 +170,33 @@ struct AnalyzerClient: Sendable {
             throw Failure.malformed("did not decode")
         }
         return try Self.checked(wire, expectFaces: faces)
+    }
+
+    /// The lines of text in a screenshot, for `SocialPost` and nothing else.
+    /// They're the person's own words and their friends': never store, log or
+    /// return them. No error thrown here carries any.
+    func read(path: String, large: Bool) async throws -> [SocialPost.Line] {
+        struct Body: Encodable {
+            let path: String
+            let large: Bool
+        }
+        let payload = try JSONEncoder().encode(Body(path: path, large: large))
+        let data = try await send(uri: "/v1/read", method: .POST, body: payload, timeout: .seconds(180))
+        guard let wire = try? JSONDecoder().decode(WireLines.self, from: data) else {
+            throw Failure.malformed("did not decode")
+        }
+        guard wire.protocol == Self.protocolVersion else { throw Failure.malformed("protocol \(wire.protocol)") }
+        guard wire.lines.count <= Self.maxLines else { throw Failure.malformed("line count") }
+        return try wire.lines.map { line in
+            guard line.text.count <= Self.maxLineCharacters, line.box.count == 4,
+                  line.box.allSatisfy({ $0.isFinite && (0...1).contains($0) })
+            else { throw Failure.malformed("line") }
+            // The analyzer counts down from the top, the rules up from the
+            // bottom, as Vision does.
+            return SocialPost.Line(text: line.text, box: CGRect(
+                x: line.box[0], y: 1 - line.box[1] - line.box[3], width: line.box[2], height: line.box[3]
+            ))
+        }
     }
 
     private func send(uri: String, method: HTTPMethod, body: Data?, timeout: TimeAmount) async throws -> Data {

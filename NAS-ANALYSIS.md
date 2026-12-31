@@ -4,7 +4,8 @@
 and the server stores the results. Since phase 2 (§7), what the scenes mean can
 be judged on the phone, photo by photo and as a preview of the whole Albums
 page. Since phase 3, the people it finds are on the Albums page, to name and
-correct. Nothing else changes for anyone until they switch it on.
+correct. Nothing else changes for anyone until they switch it on. Since
+2026-12-31 it can also read screenshots, for the Social Media album (§10).
 
 This is the "separate explicit product/security design" that
 [CURATED-ALBUMS-SPEC.md](CURATED-ALBUMS-SPEC.md) §36 requires before anything
@@ -75,6 +76,8 @@ rebuild held about two cores at nice 17.
 | Scene | SigLIP 2 base, patch 32, 256 px, vision tower | Apache 2.0 | `onnx-community/siglip2-base-patch32-256-ONNX` @ `7efccb86`, `onnx/vision_model.onnx` | `0ddb7507…cdcc9719` |
 | Find faces | YuNet 2023mar | MIT | `opencv/face_detection_yunet` @ `3cc26e7f` | `8f2383e4…ed2552fa4` |
 | Recognize faces | SFace 2021dec | Apache 2.0 | `opencv/face_recognition_sface` @ `3d708243` | `0ba9fbfa…87c34e79` |
+| Find lines of text | PP-OCRv5 mobile, detector | Apache 2.0 | `PaddlePaddle/PP-OCRv5_mobile_det_onnx` @ `e6f4fa85` | `a4319856…f597b6e61d` |
+| Read a line | PP-OCRv5 mobile, English, and its alphabet | Apache 2.0 | `PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx` @ `3fafbc3b` | `b5f833df…8eabc557f`, `27e91d05…8b441067` |
 
 The full hashes are in `Analyzer/models.json`.
 
@@ -115,7 +118,8 @@ checked by hash.
   the LAN, the database, DSM or the server's port.
 - **One way in:** a Unix socket in a Docker volume that only it and the server
   mount. The server asks "analyze this file" and the analyzer answers with
-  numbers. It handles one request at a time.
+  numbers. Asked to read a screenshot, it answers with the lines of text (§10).
+  It handles one request at a time.
 - **Reads originals, never writes them.** The homes, the shared media folder
   and the blob store are each mounted read-only. A request names a path; the
   analyzer resolves it, symlinks included, and refuses anything that isn't a
@@ -174,6 +178,8 @@ checked by hash.
   either. Derived, and made again when the concepts, the calibration or the
   vocabulary change. **`nas_calibration`:** a threshold per label, with the
   overlap it was measured on. See §7, phase 2.
+- **`nas_social`** and **`users.nas_screenshots`** (0049): which of a person's
+  screenshots are social posts, and whether the NAS reads them (§10).
 - **`users.nas_analysis`:** `off`, `shadow` or `on`, off by default.
   - `shadow` analyzes and stores, and changes nothing anyone sees.
   - `on` is for when results start feeding the Albums page.
@@ -699,6 +705,9 @@ faces are used for anything.
     analyzer's models.
   - `analysis enroll <person>`: starts shadow mode for one library.
   - `analysis remove <person>`: stops it and deletes what was stored.
+  - `analysis screenshots on|off|compare <person>`: reads one person's
+    screenshots, stops and deletes the readings, or compares them with what
+    their iPhone found. `everyone` in place of a name is everyone enrolled.
   - `analysis verify <person>`: counts how many of the person's faces open
     with the key in `secrets/`, for after a restore.
   - `analysis time-grouping <faces>`: times People's grouping on made-up
@@ -711,7 +720,9 @@ faces are used for anything.
   minute of a decision.
 - **Stopping it:** `docker compose stop analyzer`. The server waits for it.
 - **A model change:** bump `ANALYZER_VERSION` in `Analyzer/analyzer/core.py`.
-  The server re-analyzes older rows in the background, newest first.
+  The server re-analyzes older rows in the background, newest first. The text
+  reader has a version of its own, `READER_VERSION` in `text.py`, so a change
+  there reads the screenshots again and nothing else.
 - **A library update** (the lock, Python or the base image): prove the new set
   on the J4125 before it ships, with real faces. Leave `ANALYZER_VERSION` alone
   unless the answers move. No sudo is needed:
@@ -745,8 +756,14 @@ faces are used for anything.
    server sends it paths, not bytes.
 2. **Can a video frame leave?** No. Frames are decoded in memory inside the
    analyzer.
-3. **Can OCR text leave?** No. The NAS reads no text. A person's phone reads
-   one thing, and only for someone with People on: the age written in the
+3. **Can OCR text leave?** No. Since 2026-12-31 the NAS reads the text in a
+   person's own screenshots, to find social media posts. The words go from the
+   analyzer to the server over their socket, through the rules in memory, and
+   are gone: never stored, logged, or sent to any device. What's kept is the
+   app's name, or that it isn't a post. `smoke-screenshots.sh` looks for the
+   words afterward in the database, both logs and the API's answers. See §10.
+   A person's phone reads its screenshots the same way, and one thing more, for
+   someone with People on: the age written in the
    photos the NAS calls a birthday (a "2" candle, "2nd" on the cake, a "TWO"
    banner), with Vision, on the phone. One whole number from 1 to 18, or
    none, is all that reaches the NAS (`media_observations.written`). The
@@ -781,9 +798,9 @@ faces are used for anything.
 15. **Can people delete it?** Yes: "Delete AI data" and
     `RetentionWorker`'s hourly pass after a permanent delete, which runs
     whether or not the analyzer does. The pass takes the NAS's analysis, its
-    faces and the names given to them once no library the person belongs to
-    still holds the file, and what their phones saw once no library they're in
-    still holds it.
+    faces, the names given to them and its readings of screenshots once no
+    library the person belongs to still holds the file, and what their phones
+    saw once no library they're in still holds it.
 16. **Are user overrides preserved?** Shadow mode changes nothing. Later,
     names and edits always win.
 17. **Are logs privacy-safe?** Yes: counts, timings and hash prefixes only.
@@ -792,3 +809,66 @@ faces are used for anything.
     the SHA-256 is checked at build and at every start.
 19. **Can one person's AI data leak to another?** No. Rows are keyed by person,
     and nothing compares one person's faces with another's.
+
+## 10. Reading screenshots
+
+**Approved by Mike on 2026-12-31**, and meant for everyone. It replaces his
+2026-12-27 decision that only the iPhone reads them. An iPhone reads while its
+app is open, and one library in the family holds about 34,500 screenshots. The
+NAS goes on around the clock, needs nobody's phone, and picks up new
+screenshots by itself.
+
+**What it does:**
+- **After the photos.** `AnalysisWorker` turns to screenshots
+  (`ScreenshotReading.swift`) only when no photo or video is waiting for
+  anyone, ten at a time, newest first. A new photo never waits long.
+- **People's own libraries only**, since only those have the Social Media
+  album. A screenshot is whatever the Screenshots album says it is.
+- **Finding the words:** the analyzer opens the original, shrinks its shorter
+  side to 512 pixels, the size the iPhones read, and returns each line of text
+  and where it is (`Analyzer/analyzer/text.py`).
+- **Deciding:** the server puts the lines through `SocialPost`, the same rules
+  the iPhone uses, in one module (`Packages/FrameStationAPI`). When they see
+  part of a post but not whose, it asks for one larger look, at 768 pixels.
+  Still unsure is not a post.
+- **What's kept** (`nas_social`): per person and file, the app's name or that
+  it isn't a post, the versions of the reader and the rules, and a short code
+  if it couldn't be read. A failure is tried three times, six hours apart.
+- **The album** takes a screenshot when either the NAS or the iPhone found a
+  post in it. "Not Social Media" outranks both. The iPhone isn't asked to read
+  what the NAS already has, and otherwise reads as before, so an older server,
+  or a person not switched on, loses nothing.
+
+**Privacy.** The words are in memory for the moment it takes to decide. They're
+never stored, logged, put in an error or returned by any endpoint. The Curated
+Albums settings say the NAS reads screenshots, to the people whose it reads.
+Turning Curate Albums off stops it, "Delete AI Data" deletes the readings, and
+`RetentionWorker` takes the reading of a file deleted for good.
+
+**Measured on 2026-12-31**, on 400 made-up screens, 200 of them posts:
+
+| | Posts found | Wrong app | Not a post, let in |
+|---|---|---|---|
+| iPhone's way (Vision, 512-pixel thumbnail) | 193 of 200 | 0 | 0 of 200 |
+| NAS's way | 193 of 200 | 0 | 0 of 200 |
+
+- **Speed:** about a quarter of a second a screen on an M3 Pro, two threads.
+  The scene and face models run 11 to 12 times slower on the NAS, so expect
+  2.5 to 5 seconds for most screenshots there and about 10 for a full page of
+  text. That's one to four days for 34,500. Not yet measured on the NAS itself.
+- **Memory:** about 0.3 GB more for a moment while a page is read, and 0.5 GB
+  for a larger look, given back afterward. Within the container's 2 GB.
+- **The database:** with 45,000 photos, 35,000 of them screenshots, finding the
+  next ten takes 13 to 28 ms on this Mac, and the album's count 30 to 36 ms
+  (it was 25).
+
+**Turning it on.** Off until switched on, so one library can be judged first:
+
+1. `analysis screenshots on "<name>"`, for someone whose iPhone has read a few
+   hundred already.
+2. `analysis status` shows how far it's got.
+3. `analysis screenshots compare "<name>"` counts where the two agree. With
+   `--dates` it lists when the ones that differ were taken, to look them up in
+   the app.
+4. `analysis screenshots on everyone`. Anyone enrolled later gets it with
+   `analysis enroll`.

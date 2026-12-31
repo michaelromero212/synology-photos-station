@@ -16,8 +16,13 @@ let package = Package(
     ],
     products: [
         .library(name: "FrameStationAPI", targets: ["FrameStationAPI"]),
+        // The rules that tell a social post from its text, for the iPhone and
+        // the server alike. Apart from the wire types, because the code that
+        // looks at photos may not import those. See `SocialPost`.
+        .library(name: "SocialPosts", targets: ["SocialPosts"]),
     ],
     targets: [
         .target(name: "FrameStationAPI"),
+        .target(name: "SocialPosts"),
     ]
 )

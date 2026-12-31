@@ -1390,8 +1390,8 @@ failing to build. `MediaSubtypeTests` pins them.
 Migration 0047 recognizes TikTok videos and Facebook photos by the start of
 an entry's value in the metadata dump, including when an import or upload
 copies that dump. These stay in the album with curation off. With it on,
-the album also includes screenshots your phone recognized as posts. The
-card and its pages use the same test. “Not Social Media” hides the file by
+the album also includes screenshots your phone or the NAS recognized as posts.
+The card and its pages use the same test. “Not Social Media” hides the file by
 hash for you alone and survives Delete AI Data, which clears the readings.
 
 ### Search v1 — place, built
@@ -1619,7 +1619,14 @@ unread screenshots among those it has done, so a big library doesn't wait for
 all of it (2026-12-30). Until then screenshots came last.
 Only the platform name or “not social” goes back for each id. The text stays
 in memory for the read and is never sent, stored or logged. Curation must
-be on. People can be off.
+be on. People can be off. One Vision fails on is left unread, not called
+“not social” (2026-12-31).
+
+On 2026-12-31 he approved the NAS reading them too, since a phone reads only
+while its app is open. The analyzer finds the words, and the server decides by
+the same rules (`SocialPost`, one module for both) and forgets them. It keeps
+the platform name or “not social” (`nas_social`). See
+[NAS-ANALYSIS.md](NAS-ANALYSIS.md) §10.
 
 Since November 2026 the NAS also looks for itself, because faces need more
 pixels than a thumbnail and videos need the file. Pinned open models run in a

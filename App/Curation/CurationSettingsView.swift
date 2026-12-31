@@ -80,6 +80,10 @@ struct CurationSettingsView: View {
                         + "Turn off People and your NAS stops recognizing faces for you. "
                         + "Faces in photos you add to a shared library can still be "
                         + "recognized for the others in it."
+                        + (nas.screenshots == true
+                            ? " Your NAS reads the text in your screenshots too, to find social "
+                                + "media posts. It keeps only the app’s name, never the text."
+                            : "")
                     )
                 }
                 .disabled(isSaving)

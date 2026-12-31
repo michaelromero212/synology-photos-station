@@ -184,14 +184,16 @@ struct CurationController: RouteCollection {
     private func nasStatus(
         userID: UUID, analyzed: Int, total: Int, on sql: any SQLDatabase
     ) async throws -> NASAnalysisStatus? {
-        struct Row: Decodable { let state: String; let preview: Bool; let people: Bool }
+        struct Row: Decodable { let state: String; let preview: Bool; let people: Bool; let screenshots: Bool }
         guard let row = try await sql.raw("""
-            SELECT nas_analysis AS state, nas_preview AS preview, people_enabled AS people
+            SELECT nas_analysis AS state, nas_preview AS preview, people_enabled AS people,
+                   nas_screenshots AS screenshots
             FROM users WHERE id = \(bind: userID)
             """).first(decoding: Row.self), row.state != "off"
         else { return nil }
         return NASAnalysisStatus(
-            state: row.state, analyzed: analyzed, total: total, preview: row.preview, people: row.people
+            state: row.state, analyzed: analyzed, total: total, preview: row.preview, people: row.people,
+            screenshots: row.screenshots
         )
     }
 
@@ -275,6 +277,10 @@ struct CurationController: RouteCollection {
         // their rows). See NAS-ANALYSIS.md §6.
         try await req.sql.raw("""
             DELETE FROM nas_analysis WHERE user_id = \(bind: device.userID)
+            """).run()
+        // And which screenshots it found to be posts.
+        try await req.sql.raw("""
+            DELETE FROM nas_social WHERE user_id = \(bind: device.userID)
             """).run()
         // And the people it found, names included: a name only ever meant
         // the faces it was given to, and those are gone.
@@ -560,6 +566,9 @@ struct CurationController: RouteCollection {
         """
     }
 
+    /// Screenshots the caller's phone hasn't read, leaving out what the NAS has
+    /// already read for them: the album takes either's word, so the phone's
+    /// time and battery go to the rest.
     @Sendable
     func pendingSocial(req: Request) async throws -> PendingAnalysisResponse {
         let device = try req.auth.require(AuthenticatedDevice.self)
@@ -579,6 +588,10 @@ struct CurationController: RouteCollection {
             JOIN assets a ON a.id = sa.asset_id
             JOIN media_observations o ON o.sha256 = a.sha256
             WHERE \(Self.unreadSocial(spaceID: spaceID, userID: device.userID, version: version))
+              AND NOT EXISTS (
+                  SELECT 1 FROM nas_social n
+                  WHERE n.user_id = o.user_id AND n.sha256 = o.sha256 AND n.error IS NULL
+              )
             ORDER BY \(unsafeRaw: TimelineController.localTime) DESC, a.id
             LIMIT \(bind: limit)
             """).all(decoding: Row.self)

@@ -23,6 +23,7 @@ let package = Package(
             name: "FrameStationServer",
             dependencies: [
                 .product(name: "FrameStationAPI", package: "FrameStationAPI"),
+                .product(name: "SocialPosts", package: "FrameStationAPI"),
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "PostgresKit", package: "postgres-kit"),
                 .product(name: "Crypto", package: "swift-crypto"),

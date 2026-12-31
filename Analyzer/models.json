@@ -34,6 +34,39 @@
       "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
       "bytes": 38696353,
       "license": "Apache-2.0"
+    },
+    {
+      "role": "text-detector",
+      "name": "pp-ocrv5-mobile-det",
+      "repo": "PaddlePaddle/PP-OCRv5_mobile_det_onnx",
+      "revision": "e6f4fa85f00e168c862bc462aebca69eef9b3d3d",
+      "path": "inference.onnx",
+      "file": "pp-ocrv5-mobile-det.onnx",
+      "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+      "bytes": 4826518,
+      "license": "Apache-2.0"
+    },
+    {
+      "role": "text-reader",
+      "name": "pp-ocrv5-mobile-rec-en",
+      "repo": "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx",
+      "revision": "3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b",
+      "path": "inference.onnx",
+      "file": "pp-ocrv5-mobile-rec-en.onnx",
+      "sha256": "b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f",
+      "bytes": 7848423,
+      "license": "Apache-2.0"
+    },
+    {
+      "role": "text-alphabet",
+      "name": "pp-ocrv5-mobile-rec-en-alphabet",
+      "repo": "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx",
+      "revision": "3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b",
+      "path": "inference.yml",
+      "file": "pp-ocrv5-mobile-rec-en.yml",
+      "sha256": "27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067",
+      "bytes": 3964,
+      "license": "Apache-2.0"
     }
   ]
 }

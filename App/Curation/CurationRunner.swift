@@ -51,6 +51,8 @@ final class CurationRunner {
     /// the same J4125.
     private let isBackingUp: @MainActor () -> Bool
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Screenshots Vision couldn't read since the app was opened.
+    @ObservationIgnored private var unreadable: Set<UUID> = []
 
     /// Photos per round trip: few enough that stopping halfway wastes little,
     /// enough that the round trips don't dominate.
@@ -64,6 +66,9 @@ final class CurationRunner {
     /// Batches of photos between looks for screenshots, once there were none to
     /// read. Most libraries have few, and each look is a request.
     private static let screenshotRest = 10
+    /// Screenshots Vision may fail on before the trouble is Vision's, not
+    /// theirs, and the rest wait for the app's next launch.
+    private static let maxUnreadable = 100
     /// Held back before the first photo, so opening the app is about the grid
     /// someone came to look at, not about this.
     private static let settleDelay: Duration = .seconds(3)
@@ -393,6 +398,10 @@ final class CurationRunner {
 
     /// A preview makes work and a permanent file on the NAS. Most screenshots
     /// can be decided from the thumbnail it already has.
+    ///
+    /// One that Vision couldn't read is never sent as "not a post": that would
+    /// be final, and the screenshot would stay out of Social Media for good.
+    /// It's left unread and passed over until the app's next launch.
     @available(iOS 18.0, *)
     private func readSocial(
         spaceID: UUID, client: FrameStationClient, analyzer: PhotoAnalyzer
@@ -400,26 +409,34 @@ final class CurationRunner {
         guard !Task.isCancelled, holdBack == nil else { return .stopped }
         let version = PhotoAnalyzer.socialReadingVersion
         do {
-            guard let page = try await client.pendingSocial(
-                spaceID: spaceID, readingVersion: version, limit: Self.batchSize
-            ), !page.items.isEmpty else { return .caughtUp }
+            // The unreadable ones are still offered, newest first, so ask past
+            // them.
+            guard unreadable.count < Self.maxUnreadable, let page = try await client.pendingSocial(
+                spaceID: spaceID, readingVersion: version, limit: Self.batchSize + unreadable.count
+            ) else { return .caughtUp }
+            let items = Array(page.items.filter { !unreadable.contains($0.assetID) }.prefix(Self.batchSize))
+            guard !items.isEmpty else { return .caughtUp }
             guard !Task.isCancelled, holdBack == nil else { return .stopped }
             state = .analyzing
             guard let thumbnails = await fetchThumbnails(
-                page.items, client: client, skipTemporaryFailures: true
+                items, client: client, skipTemporaryFailures: true
             ) else { return .unreachable }
 
-            func read(_ data: Data) async -> PhotoAnalyzer.SocialResult {
+            // Vision now and then fails a picture it reads a moment later.
+            func read(_ data: Data) async -> PhotoAnalyzer.SocialResult? {
                 await Task.detached(priority: .utility) {
-                    (try? await analyzer.readSocial(imageData: data)) ?? .notSocial
+                    if let result = try? await analyzer.readSocial(imageData: data) { return result }
+                    try? await Task.sleep(for: .milliseconds(500))
+                    return try? await analyzer.readSocial(imageData: data)
                 }.value
             }
 
             var photos: [SocialReading] = []
-            for item in page.items {
+            var failed = 0
+            for item in items {
                 guard !Task.isCancelled, holdBack == nil else { return .stopped }
                 if thumbnails.retry.contains(item.assetID) { continue }
-                var result = PhotoAnalyzer.SocialResult.notSocial
+                var result: PhotoAnalyzer.SocialResult? = .notSocial
                 if let data = thumbnails.data[item.assetID] {
                     result = await read(data)
                     if result == .unsure {
@@ -433,12 +450,23 @@ final class CurationRunner {
                         }
                     }
                 }
+                guard let result else {
+                    // Cut off by the app leaving the screen, it's no failure.
+                    guard !Task.isCancelled, holdBack == nil else { return .stopped }
+                    unreadable.insert(item.assetID)
+                    failed += 1
+                    continue
+                }
                 let platform: String?
                 if case .post(let app) = result { platform = app.rawValue } else { platform = nil }
                 photos.append(SocialReading(assetID: item.assetID, platform: platform))
             }
             guard !Task.isCancelled, holdBack == nil else { return .stopped }
-            guard !photos.isEmpty else { return .caughtUp }
+            if failed > 0 {
+                Diagnostics.shared.log(.measurement, "Curation: \(failed) screenshots couldn't be read; left for later")
+            }
+            // With all of them unreadable, the ones behind them are next.
+            guard !photos.isEmpty else { return failed > 0 ? .read(0) : .caughtUp }
             let response = try await client.submitSocial(
                 spaceID: spaceID, SubmitSocialReadingsRequest(readingVersion: version, photos: photos)
             )

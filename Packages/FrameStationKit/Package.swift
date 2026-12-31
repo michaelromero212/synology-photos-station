@@ -24,9 +24,16 @@ let package = Package(
             ]
         ),
         // Looking at photographs, with Vision on the device. Deliberately
-        // depends on nothing, least of all the client above, so nothing in it
-        // can send a picture anywhere. `AnalysisBoundaryTests` keeps it so.
-        .target(name: "FrameStationAnalysis"),
+        // depends on nothing but the rules for reading a screenshot, which
+        // depend on nothing at all, and least of all on the client above, so
+        // nothing in it can send a picture anywhere. `AnalysisBoundaryTests`
+        // keeps it so, for the rules too.
+        .target(
+            name: "FrameStationAnalysis",
+            dependencies: [
+                .product(name: "SocialPosts", package: "FrameStationAPI"),
+            ]
+        ),
         .testTarget(
             name: "FrameStationKitTests",
             dependencies: ["FrameStationKit", "FrameStationAnalysis"]

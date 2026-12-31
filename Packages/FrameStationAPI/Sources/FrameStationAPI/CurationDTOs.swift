@@ -221,13 +221,19 @@ public struct NASAnalysisStatus: Codable, Sendable, Hashable {
     /// Whether People is on: faces recognized and grouped. Nil from a server
     /// before the switch.
     public let people: Bool?
+    /// Whether the NAS reads their screenshots for Social Media, so the
+    /// settings can say so. Nil from a server before it could.
+    public let screenshots: Bool?
 
-    public init(state: String, analyzed: Int, total: Int, preview: Bool, people: Bool? = nil) {
+    public init(
+        state: String, analyzed: Int, total: Int, preview: Bool, people: Bool? = nil, screenshots: Bool? = nil
+    ) {
         self.state = state
         self.analyzed = analyzed
         self.total = total
         self.preview = preview
         self.people = people
+        self.screenshots = screenshots
     }
 }
 

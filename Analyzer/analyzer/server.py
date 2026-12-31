@@ -2,6 +2,7 @@
 
     GET  /v1/health    the protocol, the analyzer version and the model ids
     POST /v1/analyze   {"path": "/homes/…", "kind": "photo"|"video", "faces": true}
+    POST /v1/read      {"path": "/homes/…", "large": false}   a screenshot's text
 
 The container has no network (`network_mode: none`), so this socket, in a
 volume only the server also mounts, is the only thing that can reach it.
@@ -52,7 +53,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(404, {"error": "not-found"})
 
     def do_POST(self):
-        if self.path != "/v1/analyze":
+        if self.path not in ("/v1/analyze", "/v1/read"):
             self._send(404, {"error": "not-found"})
             return
         try:
@@ -70,9 +71,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(400, {"error": "bad-request"})
             return
         try:
-            result = self.server.analyzer.analyze(
-                request.get("path"), request.get("kind"), bool(request.get("faces", True))
-            )
+            if self.path == "/v1/read":
+                result = self.server.analyzer.read(request.get("path"), bool(request.get("large", False)))
+            else:
+                result = self.server.analyzer.analyze(
+                    request.get("path"), request.get("kind"), bool(request.get("faces", True))
+                )
         except core.Rejected as rejected:
             self._send(422, {"error": rejected.code})
             return
@@ -80,7 +84,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(422, {"error": "too-large"})
             return
         except Exception as error:  # noqa: BLE001 - the type is all that's logged
-            log("analysis failed: %s" % type(error).__name__)
+            log("%s failed: %s" % ("reading" if self.path == "/v1/read" else "analysis", type(error).__name__))
             self._send(500, {"error": "internal"})
             return
         self._send(200, result)
@@ -102,7 +106,8 @@ def main():
     analyzer = core.Analyzer(models, manifest, roots)
     log("models verified and loaded in %.1f s: %s" % (
         time.perf_counter() - started,
-        ", ".join("%s %s" % (role, name) for role, name in sorted(analyzer.models.items())),
+        ", ".join("%s %s" % (role, name) for role, name in sorted(
+            list(analyzer.models.items()) + list(analyzer.reader_models.items()))),
     ))
 
     # A socket left by a previous run would make bind fail.

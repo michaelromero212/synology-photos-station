@@ -3750,16 +3750,22 @@ struct CollectionsController: RouteCollection {
         }
     }
 
-    /// Both the card and the opened album use this. A download still
-    /// identifies itself when the person switches off analysis.
+    /// Both the card and the opened album use this. A screenshot is in when
+    /// either the person's iPhone or the NAS found a post in it. A download
+    /// still identifies itself when the person switches off analysis.
     static func socialFilter(userID: UUID, enabled: Bool) -> SQLQueryString {
         let reading: SQLQueryString = enabled ? """
-            OR (\(subtypeFilter(.screenshot)) AND EXISTS (
+            OR (\(subtypeFilter(.screenshot)) AND (EXISTS (
                 SELECT 1 FROM media_observations r
                 WHERE r.user_id = \(bind: userID) AND r.sha256 = a.sha256
                   AND r.social IS NOT NULL AND r.social_version IS NOT NULL
                   AND r.social = ANY(\(bind: SocialPlatform.allCases.map(\.rawValue)))
-            ))
+            ) OR EXISTS (
+                SELECT 1 FROM nas_social r
+                WHERE r.user_id = \(bind: userID) AND r.sha256 = a.sha256
+                  AND r.platform IS NOT NULL
+                  AND r.platform = ANY(\(bind: SocialPlatform.allCases.map(\.rawValue)))
+            )))
             """ : ""
         return """
             \(unsafeRaw: TimelineController.visible)
