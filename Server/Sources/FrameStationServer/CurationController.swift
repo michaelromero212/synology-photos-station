@@ -77,7 +77,7 @@ struct CurationController: RouteCollection {
         /// by the NAS, with People on.
         var showsPeople: Bool { isPersonal && nas != "off" && people }
 
-        /// Where the page's tags and search's words come from.
+        /// Where the page's tags come from.
         var source: ObservationSource {
             ObservationSource(nas: nas, preview: nasPreview)
         }
@@ -128,18 +128,6 @@ struct CurationController: RouteCollection {
             people: row?.people ?? true,
             checks: SelfCheck.decode(row?.checks)
         )
-    }
-
-    /// Whether this person has curation on, and whose observations their
-    /// search reads. Nil when curation is off.
-    static func observations(userID: UUID, on sql: any SQLDatabase) async throws -> ObservationSource? {
-        struct Row: Decodable { let enabled: Bool; let nas: String; let nasPreview: Bool }
-        guard let row = try await sql.raw("""
-            SELECT curation_enabled AS enabled, nas_analysis AS nas, nas_preview AS "nasPreview"
-            FROM users WHERE id = \(bind: userID)
-            """).first(decoding: Row.self), row.enabled
-        else { return nil }
-        return ObservationSource(nas: row.nas, preview: row.nasPreview)
     }
 
     private func settings(userID: UUID, on sql: any SQLDatabase) async throws -> CurationSettings {
@@ -768,9 +756,10 @@ struct CurationController: RouteCollection {
     }
 }
 
-/// Whose observations a person's page and search read: their devices'
+/// Whose observations a person's page reads: their devices'
 /// (`media_observations`), or the NAS's (`nas_observations`, the same
 /// columns). The NAS's once they've switched to it, or while they preview it.
+/// Search reads the NAS's too, for what the devices haven't: `SearchReading`.
 /// Covers, highlights and featured photos always read the devices', for
 /// Vision's aesthetic scores.
 enum ObservationSource: Sendable, Equatable {

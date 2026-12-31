@@ -163,7 +163,7 @@ struct SearchView: View {
                 systemImage: "magnifyingglass",
                 description: Text(
                     "Photos taken with location turned on can be found by place. "
-                    + "Once your iPhone has analyzed your photos, they can be found "
+                    + "Once your photos have been analyzed, they can be found "
                     + "by what's in them, too."
                 )
             )

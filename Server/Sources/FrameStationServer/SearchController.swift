@@ -13,8 +13,8 @@ extension SearchSuggestionsResponse: @retroactive Content {}
 /// Place is a column the library already has for every photo with GPS, filled
 /// in at import by the offline geocoder. What's in a photo comes from what the
 /// person's own devices recognized (`media_observations.terms`, see
-/// `CurationVocabulary.terms`), so it covers the photos those devices have
-/// analyzed and nothing else. Neither needs an ML runtime here, and nothing
+/// `CurationVocabulary.terms`), and from the NAS's reading where they haven't
+/// looked: see `SearchReading`. Neither needs an ML runtime here, and nothing
 /// leaves the NAS.
 struct SearchController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
@@ -33,12 +33,13 @@ struct SearchController: RouteCollection {
     /// What this library's photos were seen to show, commonest first: the
     /// search screen's other list, beside places.
     ///
-    /// Only what the caller's own devices recognized, so a photo someone else
-    /// shared into a library shows up here once one of the caller's devices
-    /// has analyzed a copy. With nothing typed, only what someone might look
-    /// for (see `CurationVocabulary.suggestionGroups`): an app from before the
-    /// search screen's suggestions lists these, and it used to open on
-    /// "Conveyance", "Portal" and "Furniture". Typing still finds any label.
+    /// Only what was recognized for the caller, by their own devices or by the
+    /// NAS (see `SearchReading`), so a photo someone else shared into a library
+    /// shows up here once either has read it for them. With nothing typed, only
+    /// what someone might look for (see `CurationVocabulary.suggestionGroups`):
+    /// an app from before the search screen's suggestions lists these, and it
+    /// used to open on "Conveyance", "Portal" and "Furniture". Typing still
+    /// finds any label.
     @Sendable
     func things(req: Request) async throws -> ThingsResponse {
         let device = try req.auth.require(AuthenticatedDevice.self)
@@ -51,7 +52,7 @@ struct SearchController: RouteCollection {
         try await SpaceAccess.requireMembership(
             spaceID: spaceID, userID: device.userID, on: req.sql
         )
-        guard let source = try await CurationController.observations(userID: device.userID, on: req.sql) else {
+        guard let reading = try await SearchReading.of(device.userID, on: req.sql) else {
             return ThingsResponse(things: [], total: 0)
         }
 
@@ -67,8 +68,7 @@ struct SearchController: RouteCollection {
             SELECT t.term, count(*)::int AS count
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
-            JOIN \(unsafeRaw: source.table) o
-              ON o.user_id = \(bind: device.userID) AND o.sha256 = a.sha256
+            \(reading.joined(for: device.userID))
             CROSS JOIN LATERAL unnest(o.terms) AS t(term)
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
@@ -85,8 +85,7 @@ struct SearchController: RouteCollection {
             SELECT count(DISTINCT t.term)::int AS total
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
-            JOIN \(unsafeRaw: source.table) o
-              ON o.user_id = \(bind: device.userID) AND o.sha256 = a.sha256
+            \(reading.joined(for: device.userID))
             CROSS JOIN LATERAL unnest(o.terms) AS t(term)
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
@@ -138,16 +137,15 @@ struct SearchController: RouteCollection {
             SearchSuggestion(kind: .place, title: Self.shortName(of: $0.name), query: $0.name)
         }
 
-        // What's in the photos, for someone whose devices look.
-        let source = try await CurationController.observations(userID: device.userID, on: req.sql)
-        if let source {
+        // What's in the photos, for someone with curation on.
+        let reading = try await SearchReading.of(device.userID, on: req.sql)
+        if let reading {
             struct ThingRow: Decodable { let term: String; let count: Int }
             let counted = try await req.sql.raw("""
                 SELECT t.term, count(*)::int AS count
                 FROM space_assets sa
                 JOIN assets a ON a.id = sa.asset_id
-                JOIN \(unsafeRaw: source.table) o
-                  ON o.user_id = \(bind: device.userID) AND o.sha256 = a.sha256
+                \(reading.joined(for: device.userID))
                 CROSS JOIN LATERAL unnest(o.terms) AS t(term)
                 WHERE sa.space_id = \(bind: spaceID)
                   AND sa.deleted_at IS NULL
@@ -182,7 +180,7 @@ struct SearchController: RouteCollection {
             suggestions.append(SearchSuggestion(kind: .year, title: text, query: text))
         }
 
-        return SearchSuggestionsResponse(suggestions: suggestions, recognizesContent: source != nil)
+        return SearchSuggestionsResponse(suggestions: suggestions, recognizesContent: reading != nil)
     }
 
     static let suggestedPlaces = 2
@@ -312,15 +310,14 @@ struct SearchController: RouteCollection {
             spaceID: spaceID, userID: device.userID, on: req.sql
         )
 
-        // Whose observations a word is matched against: the person's devices',
-        // or the NAS's. Nil with curation off, when a word means a place or a
-        // month and nothing more.
-        let source = try await CurationController.observations(userID: device.userID, on: req.sql)
-        let table = (source ?? .devices).table
+        // Whose reading of a photo a word is matched against. Nil with curation
+        // off, when a word means a place or a month and nothing more.
+        let reading = try await SearchReading.of(device.userID, on: req.sql)
+        let joined = (reading ?? .devices).joined(for: device.userID)
 
         let filters: SQLQueryString
         if !text.isEmpty {
-            guard let planned = try await plan(text, userID: device.userID, source: source, on: req.sql) else {
+            guard let planned = try await plan(text, userID: device.userID, reading: reading, on: req.sql) else {
                 return SearchResults(items: [], total: 0, nextOffset: nil)
             }
             filters = planned
@@ -337,14 +334,13 @@ struct SearchController: RouteCollection {
                 """
         }
 
-        // At most one row per photo: observations are keyed by (person, file).
+        // At most one row per photo: each has one reading. See `SearchReading`.
         struct CountRow: Decodable { let total: Int }
         let total = try await req.sql.raw("""
             SELECT count(*)::int AS total
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
-            LEFT JOIN \(unsafeRaw: table) o
-                   ON o.user_id = \(bind: device.userID) AND o.sha256 = a.sha256
+            \(joined)
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: TimelineController.visible)
@@ -359,8 +355,7 @@ struct SearchController: RouteCollection {
                    ) AS "isFavorite"
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
-            LEFT JOIN \(unsafeRaw: table) o
-                   ON o.user_id = \(bind: device.userID) AND o.sha256 = a.sha256
+            \(joined)
             WHERE sa.space_id = \(bind: spaceID)
               AND sa.deleted_at IS NULL
               AND \(unsafeRaw: TimelineController.visible)
@@ -393,7 +388,7 @@ struct SearchController: RouteCollection {
     ///
     /// Nil when nothing usable was typed.
     private func plan(
-        _ text: String, userID: UUID, source: ObservationSource?, on sql: any SQLDatabase
+        _ text: String, userID: UUID, reading: SearchReading?, on sql: any SQLDatabase
     ) async throws -> SQLQueryString? {
         var words = Self.words(in: text)
         var years: [Int] = []
@@ -407,7 +402,7 @@ struct SearchController: RouteCollection {
         guard !words.isEmpty || !years.isEmpty else { return nil }
 
         // With curation off, a word means a place or a month and nothing more.
-        let curated = source != nil
+        let curated = reading != nil
         let local = TimelineController.localTime
         var filters: SQLQueryString = ""
         var index = 0
@@ -421,9 +416,9 @@ struct SearchController: RouteCollection {
             // Two words that are one thing to Vision, such as "birthday cake"
             // or "christmas tree", are taken together when this person's
             // photos hold the pair as one term.
-            if curated, index + 1 < words.count {
+            if let reading, index + 1 < words.count {
                 let compound = Self.termForm(words[index]) + "_" + Self.termForm(words[index + 1])
-                if try await hasTerm(compound, userID: userID, source: source ?? .devices, on: sql) {
+                if try await reading.has(compound, userID: userID, on: sql) {
                     phrase = words[index] + " " + words[index + 1]
                     shown = "o.terms && ARRAY[\(bind: compound)]::text[]"
                     index += 1
@@ -493,17 +488,6 @@ struct SearchController: RouteCollection {
         "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
     ]
 
-    /// Whether any of this person's photos carry a term. An index lookup.
-    private func hasTerm(
-        _ term: String, userID: UUID, source: ObservationSource, on sql: any SQLDatabase
-    ) async throws -> Bool {
-        try await sql.raw("""
-            SELECT 1 AS found FROM \(unsafeRaw: source.table)
-            WHERE user_id = \(bind: userID) AND terms @> ARRAY[\(bind: term)]::text[]
-            LIMIT 1
-            """).first() != nil
-    }
-
     /// `%`, `_` and `\` are wildcards to `LIKE`. Someone searching for a place
     /// with an underscore in it should find that place, not every place.
     private func escapeForLike(_ text: String) -> String {
@@ -511,5 +495,78 @@ struct SearchController: RouteCollection {
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "%", with: "\\%")
             .replacingOccurrences(of: "_", with: "\\_")
+    }
+}
+
+/// Whose reading of a photo search goes by.
+///
+/// The person's own devices', and the NAS's for a photo none of them has read.
+/// An iPad reads a library only while the app is open, which for tens of
+/// thousands of photos may be never, and the NAS has read them all. So "beach"
+/// finds the beach whether or not anybody left an iPad open.
+///
+/// Never both for one photo. Where a device has looked, its reading stands,
+/// as it does for a day on the Albums page (`CollectionsController.reading`).
+enum SearchReading: Sendable, Equatable {
+    /// The devices' alone, for someone the NAS doesn't analyze.
+    case devices
+    /// The NAS's alone: they've switched to it, or they're previewing it.
+    case nas
+    case devicesThenNAS
+
+    /// Nil when curation is off.
+    static func of(_ userID: UUID, on sql: any SQLDatabase) async throws -> SearchReading? {
+        struct Row: Decodable { let enabled: Bool; let nas: String; let nasPreview: Bool }
+        guard let row = try await sql.raw("""
+            SELECT curation_enabled AS enabled, nas_analysis AS nas, nas_preview AS "nasPreview"
+            FROM users WHERE id = \(bind: userID)
+            """).first(decoding: Row.self), row.enabled
+        else { return nil }
+        if ObservationSource(nas: row.nas, preview: row.nasPreview) == .nas { return .nas }
+        return row.nas == "off" ? .devices : .devicesThenNAS
+    }
+
+    /// The readings, one row per file: `sha256`, `terms` and `words`.
+    ///
+    /// One list rather than a join to each table. Postgres can tell how many
+    /// photos a word will match, so a search of 45,000 photos takes as long as
+    /// it does with a single reading. With a join to each it took twice that.
+    private func readings(of userID: UUID) -> SQLQueryString {
+        let devices: SQLQueryString = """
+            SELECT o.sha256, o.terms, o.words FROM media_observations o
+            WHERE o.user_id = \(bind: userID)
+            """
+        let nas: SQLQueryString = """
+            SELECT n.sha256, n.terms, n.words FROM nas_observations n
+            WHERE n.user_id = \(bind: userID)
+            """
+        switch self {
+        case .devices: return devices
+        case .nas: return nas
+        case .devicesThenNAS:
+            return """
+                \(devices)
+                UNION ALL
+                \(nas)
+                  AND NOT EXISTS (SELECT 1 FROM media_observations o
+                                  WHERE o.user_id = n.user_id AND o.sha256 = n.sha256)
+                """
+        }
+    }
+
+    /// Joins the readings to `assets a` as `o`. At most one per photo, so a
+    /// count stays a count of photos. A photo nobody has read has null `terms`
+    /// and `words`, which match nothing.
+    func joined(for userID: UUID) -> SQLQueryString {
+        "LEFT JOIN (\(readings(of: userID))) o ON o.sha256 = a.sha256"
+    }
+
+    /// Whether any of this person's photos carry a term. An index lookup.
+    func has(_ term: String, userID: UUID, on sql: any SQLDatabase) async throws -> Bool {
+        try await sql.raw("""
+            SELECT 1 AS found FROM (\(readings(of: userID))) o
+            WHERE o.terms @> ARRAY[\(bind: term)]::text[]
+            LIMIT 1
+            """).first() != nil
     }
 }

@@ -8,7 +8,8 @@
 #  - the preview builds the page from them and saves nothing, and turning it
 #    off leaves the page as it was;
 #  - "on" uses them and saves as usual;
-#  - search follows the same switch;
+#  - search reads the NAS's words for a photo the phone hasn't read, the
+#    phone's own for one it has, and nobody else's reading;
 #  - nobody else's library is touched.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-nas-scoring.sh
@@ -181,6 +182,57 @@ check "nobody else sees a NAS section" "None" "$(curl -s "$API/v1/curation" -H "
 curl -s -X PUT "$API/v1/curation/settings" -H "$A2" -H 'Content-Type: application/json' -d '{"nasPreview":true}' >/dev/null
 check "someone the NAS doesn't analyze can't preview" "f" "$(q "SELECT nas_preview FROM users WHERE id = '$U2'")"
 
+# search <space> <auth> <words> → the total, and whether a photo came twice
+search(){ curl -s -G "$API/v1/spaces/$1/search" -H "$2" --data-urlencode "q=$3" | python3 -c "
+import sys, json
+d = json.load(sys.stdin); ids = [i['assetID'] for i in d['items']]
+print(d['total'] if len(set(ids)) == len(ids) == d['total'] else 'total %s, %s items, %s different' % (d['total'], len(ids), len(set(ids))))"; }
+things(){ curl -s "$API/v1/spaces/$1/things" -H "$2" | python3 -c "
+import sys, json
+print(','.join(sorted('%s %s' % (t['term'], t['count']) for t in json.load(sys.stdin)['things'] if t['term'] in ('beach', 'dog'))))"; }
+
+echo "Search, before the phone has read anything"
+check "a photo only the NAS has read is found" "4" "$(search "$P1" "$A1" beach)"
+check "two words that are one thing are taken together" "4" "$(search "$P1" "$A1" "birthday cake")"
+check "with a year as well" "4:0" "$(search "$P1" "$A1" "beach 2024"):$(search "$P1" "$A1" "beach 2023")"
+check "the list of things counts them" "beach 4" "$(things "$P1" "$A1")"
+SG=$(curl -s "$API/v1/spaces/$P1/search/suggestions" -H "$A1")
+has "and it's offered as something to try" '"beach"' "$(echo "$SG" | tr 'A-Z' 'a-z')"
+check "someone the NAS doesn't analyze finds only what their phone read" "0" "$(search "$P2" "$A2" "birthday cake")"
+
+echo "Search, once the phone has read some"
+observe(){ curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' \
+  -d "{\"analysisVersion\":1,\"modelVersion\":\"smoke\",\"observations\":[{\"assetID\":\"$1\",\"labels\":[{\"id\":\"$2\",\"confidence\":0.9}],\"aesthetic\":0.4,\"isUtility\":false,\"peopleCount\":0,\"animalCount\":0}]}" | jq '["accepted"]'; }
+check "the phone reads two of the beach photos" "1:1" "$(observe "${BEACH[0]}" dog):$(observe "${BEACH[1]}" beach)"
+check "its own reading stands where it looked, the NAS's elsewhere" "3:1" "$(search "$P1" "$A1" beach):$(search "$P1" "$A1" dog)"
+check "and the list of things agrees" "beach 3,dog 1" "$(things "$P1" "$A1")"
+# On the NAS a photo that's also in a shared library is two assets with one
+# file. Each library still has it once.
+FAM=$(curl -s -X POST "$API/v1/spaces" -H "$A1" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Smoke Family\",\"memberIDs\":[\"$U2\"]}" | jq '["id"]')
+[ -n "$FAM" ] || { echo "setup failed: no shared library"; tail -20 "$ROOT/server.log"; exit 1; }
+COPIES=$(q "WITH c AS (
+  INSERT INTO assets (sha256, byte_size, media_type, mime, blob_ext, width, height, local_captured_at, derived_at)
+  SELECT sha256, byte_size, media_type, mime, blob_ext, width, height, local_captured_at, derived_at
+  FROM assets WHERE id IN ('${BEACH[2]}', '${BEACH[3]}') RETURNING id)
+  INSERT INTO space_assets (space_id, asset_id, uploaded_by_user_id) SELECT '$FAM', id, '$U1' FROM c RETURNING asset_id")
+check "two photos are now two assets each" "2" "$(q "SELECT count(*) FROM (SELECT sha256 FROM assets GROUP BY sha256 HAVING count(*) = 2) x")"
+check "each library still finds a shared photo once" "3:2" "$(search "$P1" "$A1" beach):$(search "$FAM" "$A1" beach)"
+check "and someone else in the library doesn't get the owner's reading" "0" "$(search "$FAM" "$A2" beach)"
+check "nor can they search the owner's own" "404" "$(code "$API/v1/spaces/$P1/search?q=beach" -H "$A2")"
+curl -s -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"enabled":false}' >/dev/null
+check "with Curate Albums off, neither reading is used" "0:0" "$(search "$P1" "$A1" beach):$(search "$P1" "$A1" dog)"
+curl -s -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"enabled":true}' >/dev/null
+check "and both are back with it on" "3:1" "$(search "$P1" "$A1" beach):$(search "$P1" "$A1" dog)"
+curl -s -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"nasPreview":true}' >/dev/null
+check "previewing, search is the NAS's alone" "4:0" "$(search "$P1" "$A1" beach):$(search "$P1" "$A1" dog)"
+curl -s -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"nasPreview":false}' >/dev/null
+# The rest of this suite is a library no phone has read, with nothing shared.
+q "DELETE FROM media_observations WHERE user_id = '$U1'; DELETE FROM space_assets WHERE space_id = '$FAM';
+   DELETE FROM assets WHERE id IN ($(echo "$COPIES" | sed "s/.*/'&'/" | paste -sd, -));
+   DELETE FROM space_members WHERE space_id = '$FAM'; DELETE FROM spaces WHERE id = '$FAM'" >/dev/null
+check "the library is back to how it was" "0:14:2" "$(q "SELECT (SELECT count(*) FROM media_observations) || ':' || (SELECT count(*) FROM assets) || ':' || (SELECT count(*) FROM spaces)")"
+
 echo "The Albums page"
 BEFORE=$(titles "$P1" "$A1")
 lacks "in shadow mode the page doesn't use it" "Birthday party" "$BEFORE"
@@ -202,7 +254,7 @@ check "search finds the beach in the NAS's words" "4" "$(curl -s "$API/v1/spaces
 check "the neighbor's page is their own" "$(titles "$P2" "$A2")" "$(titles "$P2" "$A2")"
 curl -s -X PUT "$API/v1/curation/settings" -H "$A1" -H 'Content-Type: application/json' -d '{"nasPreview":false}' >/dev/null
 check "preview off: the page is exactly as it was" "$BEFORE" "$(titles "$P1" "$A1")"
-check "and search is back to the devices' words" "0" "$(curl -s "$API/v1/spaces/$P1/search?q=beach" -H "$A1" | jq '["total"]')"
+check "and search still finds what only the NAS has read" "4" "$(curl -s "$API/v1/spaces/$P1/search?q=beach" -H "$A1" | jq '["total"]')"
 
 echo "Switched on"
 q "UPDATE users SET nas_analysis = 'on' WHERE id = '$U1'" >/dev/null

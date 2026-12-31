@@ -3,7 +3,8 @@ import FrameStationAPI
 import SwiftUI
 
 /// Curated albums: the two switches, how far along the library is, and the
-/// way to take it all back.
+/// way to take it all back. How far along is the NAS's count for someone it
+/// analyzes, and this device's for anyone else.
 ///
 /// The settings live on the NAS, so flipping one here flips it on every one of
 /// this person's devices. The screen says plainly what leaves the phone,
@@ -39,7 +40,10 @@ struct CurationSettingsView: View {
             }
             .disabled(settings == nil || isSaving)
 
-            if settings?.enabled == true {
+            // One bar, not two. Where the NAS reads this library, its bar is
+            // the one that fills by itself. This device's moves only while the
+            // app is open, so beside it a big library looks stuck for good.
+            if settings?.enabled == true, nas == nil {
                 Section("Your Library") {
                     progressRow
                 }
@@ -75,7 +79,7 @@ struct CurationSettingsView: View {
                         "Your NAS also looks at your photos and videos itself, with no "
                         + "internet connection, and puts the people it finds under People "
                         + "on the Albums page. Turn on the preview to see the Albums page "
-                        + "and search built from what it found. Nothing is saved while you "
+                        + "and search built only from what it found. Nothing is saved while you "
                         + "preview, and turning it off puts everything back as it was. "
                         + "Turn off People and your NAS stops recognizing faces for you. "
                         + "Faces in photos you add to a shared library can still be "
@@ -177,16 +181,16 @@ struct CurationSettingsView: View {
     private var stateLine: String {
         switch runner?.state ?? .idle {
         case .analyzing:
-            return "Analyzing while FrameStation is open."
+            return "Looking through your photos."
         case .waiting(let reason):
             return reason + "."
         case .finished:
-            return "Up to date. New photos are analyzed while FrameStation is open."
+            return "Up to date."
         case .unsupported:
             return "This device needs iOS 18 or later to analyze photos. "
                 + "Albums found by your other devices still appear here."
         case .off, .idle:
-            return "Analyzes while FrameStation is open, on Wi-Fi."
+            return "Picks up by itself when you use FrameStation on Wi-Fi."
         }
     }
 

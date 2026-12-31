@@ -1594,7 +1594,8 @@ empty vocabulary. Keyword extraction plus a backfill is the prerequisite.
 ### Search by what's in a photo
 
 What a person's own iPhone recognized (see "Curated albums" below) is
-searchable. That fixes the empty-vocabulary problem a tag search has: the
+searchable, and what the NAS recognized in the photos no iPhone or iPad of
+theirs has read. That fixes the empty-vocabulary problem a tag search has: the
 vocabulary is what's actually in the photos.
 
 - **Stored for search.** Each analyzed photo stores `terms`: its tags plus the
@@ -1617,8 +1618,14 @@ vocabulary is what's actually in the photos.
   an older server still answers with a place search.
 
 It's per person, like everything curation stores. A photo counts once that
-person's devices have analyzed it, and with curation off, a word means only a
-place or a month.
+person's devices have analyzed it, or the NAS has for them, and with curation
+off, a word means only a place or a month.
+
+**The NAS fills in (2026-12-31).** An iPad reads only while the app is open, so
+in a library of tens of thousands of photos search missed most of them. Each
+photo now goes by one reading: the devices' where one of them has looked, the
+NAS's where none has, as days on the Albums page already did
+(`SearchReading`). Someone the NAS doesn't analyze is searched as before.
 
 ### Curated albums — devices observe, the NAS decides
 
@@ -1658,12 +1665,13 @@ Since November 2026 the NAS also looks for itself, because faces need more
 pixels than a thumbnail and videos need the file. Pinned open models run in a
 container of their own that has no network. It's in shadow mode for now: it
 stores what it sees without changing the page. Its scenes are scored into the
-same labels and tags the phones send (`nas_observations`). A person can
-preview the Albums page and search built from them, with nothing saved, and
-can compare the two readings in the Information panel. The faces it finds are
-grouped into People on the Albums page, which the person names and corrects
-on their iPhone, iPad or Mac. See [NAS-ANALYSIS.md](NAS-ANALYSIS.md), which is
-also the security design for face data.
+same labels and tags the phones send (`nas_observations`). Search uses them for
+photos the phones haven't read. A person can preview the Albums page and search
+built from them alone, with nothing saved, and can compare the two readings in
+the Information panel. The faces it finds are grouped into People on the Albums
+page, which the person names and corrects on their iPhone, iPad or Mac. See
+[NAS-ANALYSIS.md](NAS-ANALYSIS.md), which is also the security design for face
+data.
 
 **Meaning is decided on the NAS, in one table.** `CurationVocabulary` maps
 labels to tags (cake and candles → `birthday`) and tags to occasions, with a

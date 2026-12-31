@@ -319,9 +319,15 @@ faces are used for anything.
        a count of people, never anything about faces.
      - Curated Albums settings show the NAS's progress and a **Preview Albums
        from Your NAS** switch (`users.nas_preview`). While it's on, the Albums
-       page and search are built from the NAS's analysis, on every one of the
-       person's devices, and nothing is saved or renamed (`CuratedAlbums
+       page and search are built from the NAS's analysis alone, on every one of
+       the person's devices, and nothing is saved or renamed (`CuratedAlbums
        .persists`). Off, the page is exactly as it was.
+     - Since 2026-12-31 the NAS's is the only progress there for someone it
+       analyzes. A device reads only while the app is open, and its own bar
+       beside the NAS's looked stuck. It still reads, for the scores below.
+     - Since the same day search doesn't wait for the preview: a photo none of
+       the person's devices has read is found by the NAS's words
+       (`SearchReading`; ARCHITECTURE.md, "Search by what's in a photo").
      - Covers, highlights and featured photos keep Vision's aesthetic scores
        throughout.
    - **On.** `users.nas_analysis = 'on'` makes the NAS's analysis the page's
