@@ -17,8 +17,12 @@ import Darwin
 ///   /volume1/homes/<dsm user>/Photos/Personal/YYYY/MM/IMG_4821.heic        personal
 ///   /volume1/homes/<dsm user>/Photos/Shared/<Space>/YYYY/MM/IMG_4821.heic  shared
 ///
+/// Shared holds a folder for each shared library a person is in, and one for
+/// each album somebody shared with them or they shared (`SharedFolders`).
+///
 /// So opening `Photos` shows two folders, Personal and Shared, and nothing
-/// else of FrameStation's. Synology Photos' own `MobileBackup` and
+/// else of FrameStation's. Both are always there, for everyone with a home,
+/// even with nothing in them yet. Synology Photos' own `MobileBackup` and
 /// `PhotoLibrary` sit beside them until that library is migrated.
 ///
 /// Entries are **reflinks**, not copies or hardlinks. Hardlinks cannot cross
@@ -73,6 +77,9 @@ enum BrowseTree {
         let userID: UUID
         let dsmUsername: String?
         let dsmUID: Int?
+        /// The photo's folder in their `Photos/Shared`, by `SharedFolders`.
+        /// Nil for a personal photo, and for a library or album they aren't in.
+        let sharedFolder: String?
     }
 
     struct Placement {
@@ -86,7 +93,6 @@ enum BrowseTree {
         /// on the last day of a month into the next month's folder.
         let capturedAt: Date?
         let spaceKind: String
-        let spaceName: String
         /// For a personal space, the owner. For a shared space, every member.
         ///
         /// Plural because that is the whole of the access model: a shared
@@ -121,7 +127,26 @@ enum BrowseTree {
         return String(result.prefix(200))
     }
 
-    /// The directory a placement belongs in, or nil when it can't be placed.
+    /// A shared library's or album's name, as a folder.
+    ///
+    /// Not `sanitise` alone, which reads a name as a path and keeps only what
+    /// follows the last slash: an album called "7/4 Party" would be filed under
+    /// "4 Party". Nor may it be one Synology or a Mac keeps for itself, or start
+    /// with the dot that hides a folder. And a folder's name is limited by its
+    /// bytes, which a long one with accents or emoji runs through quickly;
+    /// there's room left here for the number `SharedFolders` may add.
+    static func folderName(_ name: String) -> String {
+        var folder = sanitise(name.replacingOccurrences(of: "/", with: "-"))
+        if folder.hasPrefix(".") || LibraryScanner.excludedDirectories.contains(folder) {
+            folder = "_" + folder
+        }
+        while folder.utf8.count > 240 { folder.removeLast() }
+        return folder.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The two folders everyone's `Photos` holds.
+    static let halves = ["Personal", "Shared"]
+
     /// Where this photograph belongs, once per person entitled to see it.
     ///
     /// A shared space used to resolve to a single folder under the media share.
@@ -143,22 +168,20 @@ enum BrowseTree {
         let (year, month) = monthFolder(for: placement.capturedAt ?? Date())
         let file = fileName(for: placement)
 
-        // An album shared with people gets no folder. Its photos are copies of
-        // ones already in somebody's library, and filed as anything else they
-        // would have landed in each member's Personal folder.
-        guard placement.spaceKind != "album" else { return [] }
-
         return placement.recipients.compactMap { recipient in
             // An invite-only account has no DSM home to write into, so there is
             // nowhere to put their copy. The others still get theirs.
             guard let user = recipient.dsmUsername, !user.isEmpty else { return nil }
 
             var parts = [configuration.homesRoot, sanitise(user), "Photos"]
-            if placement.spaceKind == "shared" {
-                parts.append("Shared")
-                parts.append(sanitise(placement.spaceName))
-            } else {
+            if placement.spaceKind == "personal" {
                 parts.append("Personal")
+            } else {
+                // Shared with them since this sweep worked the folders out.
+                // The next one files it.
+                guard let folder = recipient.sharedFolder else { return nil }
+                parts.append("Shared")
+                parts.append(folder)
             }
             parts.append(contentsOf: [year, month, file])
             return (parts.joined(separator: "/"), recipient)
@@ -190,7 +213,7 @@ enum BrowseTree {
     /// gave it.
     ///
     /// Only `<homes>/<user>/Photos/Personal/YYYY/MM/<file>` and
-    /// `<homes>/<user>/Photos/Shared/<library>/YYYY/MM/<file>` move. A
+    /// `<homes>/<user>/Photos/Shared/<library or album>/YYYY/MM/<file>` move. A
     /// personal copy still loose under `Photos` waits for `relocatePersonal`
     /// to put it under `Personal` first, and anything anywhere else is
     /// somewhere a person put it, so it stays exactly where it is.
@@ -379,6 +402,11 @@ actor BrowseTreeWorker {
     private var unrehomeable: Set<UUID> = []
     /// Home folders already logged as left alone.
     private var notedHomes: Set<String> = []
+    /// Folders `keepHalves` couldn't make, logged once.
+    private var unmakeable: Set<String> = []
+    /// Which of the shared folders are albums, as last written down. Nil until
+    /// it has been read.
+    private var record: AlbumFolderRecord?
 
     init(app: Application, configuration: BrowseTree.Configuration) {
         self.app = app
@@ -404,10 +432,8 @@ actor BrowseTreeWorker {
         let blobExt: String
         let filename: String?
         let capturedAt: Date?
+        let spaceID: UUID
         let spaceKind: String
-        let spaceName: String
-        let dsmUsername: String?
-        let dsmUID: Int?
     }
 
     private struct RecipientRow: Decodable {
@@ -432,19 +458,80 @@ actor BrowseTreeWorker {
     ///
     /// Neither half throws: each logs its own failures and leaves what it
     /// couldn't do for the next sweep.
+    ///
+    /// Copies nobody should have anymore go before anything is moved or made.
+    /// An album shared again after being shared with nobody is a new one with
+    /// the old one's name, and its folder has to be clear of the old copies or
+    /// every photo would land beside its twin under a second name.
     private func sweep() async {
         let sql = app.sql
         let homes = await adoptRealHomes(on: sql)
+        keepHalves(in: homes)
         let linking = await linkingWorks()
         if linking { await rehome(homes, on: sql) }
+        await removeStale(on: sql)
+        let shared = await sharedFolders(on: sql)
         await relocatePersonal(on: sql)
-        await relocateRenamed(on: sql)
+        if let shared { await relocateRenamed(shared, on: sql) }
         await refileMisfiled(on: sql)
         if linking {
             await refillHollow(on: sql)
-            await placeMissing(on: sql)
+            if let shared { await placeMissing(shared, on: sql) }
         }
-        await removeStale(on: sql)
+    }
+
+    /// Makes Personal and Shared in everyone's `Photos`, so both are there
+    /// from the first sweep after somebody signs in rather than from their
+    /// first photo, and come back if they're deleted.
+    ///
+    /// Only in a home that's already on disk and certainly theirs. One the
+    /// tree made up itself would be the wrong place (`HomeFolder`).
+    private func keepHalves(in homes: [Home]) {
+        let manager = FileManager.default
+        for home in homes {
+            for half in BrowseTree.halves {
+                let path = "\(configuration.homesRoot)/\(home.name)/Photos/\(half)"
+                guard !manager.fileExists(atPath: path) else { continue }
+                do {
+                    try manager.createDirectory(atPath: path, withIntermediateDirectories: true)
+                    app.logger.info("browse tree: made \(path)")
+                } catch {
+                    if unmakeable.insert(path).inserted {
+                        app.logger.warning("browse tree: could not make \(path): \(error)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every shared folder as it should be now, with the albums among them
+    /// written down for a rebuild before a photo goes into one. Nil when that
+    /// can't be worked out, and then nothing is filed until it can.
+    private func sharedFolders(on sql: any SQLDatabase) async -> SharedFolders? {
+        let root = app.blobStore.root
+        do {
+            let known: AlbumFolderRecord
+            if let record {
+                known = record
+            } else {
+                do {
+                    known = try AlbumFolderRecord.read(from: root)
+                } catch {
+                    // Written over by the next one: it only settles which of
+                    // two albums keeps a name, and names folders still here.
+                    app.logger.warning("browse tree: could not read which folders are albums: \(error)")
+                    known = AlbumFolderRecord()
+                }
+            }
+            let shared = try await SharedFolders.current(record: known, on: sql)
+            let next = known.updated(for: shared, homesRoot: configuration.homesRoot)
+            if next != known { try next.write(to: root) }
+            record = next
+            return shared
+        } catch {
+            app.logger.error("browse tree shared folders failed: \(String(reflecting: error))")
+            return nil
+        }
     }
 
     /// Proves one File Station copy can be made before trying hundreds.
@@ -794,6 +881,9 @@ actor BrowseTreeWorker {
         for name in home.others {
             let path = "\(configuration.homesRoot)/\(name)"
             if HomeFolder.madeHere(path) {
+                for half in BrowseTree.halves {
+                    Self.removeEmptied("\(path)/Photos/\(half)", under: configuration.homesRoot)
+                }
                 Self.removeEmptied("\(path)/Photos", under: configuration.homesRoot)
             }
             guard FileManager.default.fileExists(atPath: path) else {
@@ -902,134 +992,154 @@ actor BrowseTreeWorker {
         }
     }
 
-    /// Copies filed under a name their shared library no longer has.
+    /// Copies filed under a name their shared library or album no longer has.
     ///
-    /// A library's folder is named for it, in every member's home, and renaming
-    /// the library used to change only the database: the old folder stayed, and
+    /// Its folder is named for it, in every member's home, and renaming a
+    /// library used to change only the database: the old folder stayed, and
     /// every photo added afterward went into a second one under the new name.
     /// So each sweep moves what's filed under an old name. The whole folder in
-    /// one rename where it holds nothing of any other library's, which is
-    /// instant however many photos it holds and keeps anything a member added
-    /// or edited in it; photo by photo where the new name is already a folder.
+    /// one rename where it holds nothing of any other's, which is instant
+    /// however many photos it holds and keeps anything a member added or
+    /// edited in it; photo by photo where the new name is already a folder.
     /// A sweep, like everything here, so a rename the NAS restarted in the
     /// middle of is finished by the next one.
-    private func relocateRenamed(on sql: any SQLDatabase) async {
-        struct Member: Decodable {
+    ///
+    /// One person's home at a time, so trouble in one of them doesn't stop
+    /// everyone else's.
+    private func relocateRenamed(_ shared: SharedFolders, on sql: any SQLDatabase) async {
+        struct Misfiled: Decodable, Hashable {
             let spaceID: UUID
             let userID: UUID
-            let spaceName: String
-            let dsmUsername: String?
         }
+        // Asked once for everyone, as nearly every sweep finds nothing to do.
+        let misfiled: Set<Misfiled>
+        do {
+            let members = shared.members
+            misfiled = Set(try await sql.raw("""
+                SELECT DISTINCT sa.space_id AS "spaceID", be.user_id AS "userID"
+                FROM unnest(\(bind: members.map(\.spaceID))::uuid[], \(bind: members.map(\.userID))::uuid[],
+                            \(bind: members.map { "\(configuration.homesRoot)/\($0.path)/" })::text[])
+                     AS f(space_id, user_id, folder)
+                JOIN space_assets sa ON sa.space_id = f.space_id
+                JOIN browse_entries be ON be.space_asset_id = sa.id AND be.user_id = f.user_id
+                WHERE NOT starts_with(be.path, f.folder)
+                  AND NOT (be.id = ANY(\(bind: Array(unmovable))::uuid[]))
+                """).all(decoding: Misfiled.self))
+        } catch {
+            app.logger.error("browse tree rename check failed: \(String(reflecting: error))")
+            return
+        }
+
+        var moved = 0
+        for member in shared.members
+        where misfiled.contains(Misfiled(spaceID: member.spaceID, userID: member.userID)) {
+            do {
+                moved += try await relocateRenamed(member, on: sql)
+            } catch {
+                app.logger.error("browse tree rename failed: \(String(reflecting: error))")
+            }
+        }
+        if moved > 0 {
+            app.logger.info("browse tree: moved \(moved) photos to their library's or album's new name")
+        }
+    }
+
+    /// The same for one person's folder. Returns how many photos moved.
+    private func relocateRenamed(
+        _ member: SharedFolders.Member, on sql: any SQLDatabase
+    ) async throws -> Int {
         struct Entry: Decodable {
             let id: UUID
             let path: String
             let sha256: String
         }
         struct CountRow: Decodable { let count: Int }
-        do {
-            // Every member of every shared library: a handful of rows.
-            let members = try await sql.raw("""
-                SELECT m.space_id AS "spaceID", m.user_id AS "userID", s.name AS "spaceName",
-                       u.dsm_username AS "dsmUsername"
-                FROM space_members m
-                JOIN spaces s ON s.id = m.space_id AND s.kind = 'shared'
-                JOIN users u ON u.id = m.user_id
-                """).all(decoding: Member.self)
+        let shared = "\(configuration.homesRoot)/\(member.home)/Photos/Shared"
+        let folder = "\(shared)/\(member.folder)"
+        let misfiled = try await sql.raw("""
+            SELECT be.id, be.path, a.sha256
+            FROM browse_entries be
+            JOIN space_assets sa ON sa.id = be.space_asset_id
+            JOIN assets a ON a.id = sa.asset_id
+            WHERE sa.space_id = \(bind: member.spaceID) AND be.user_id = \(bind: member.userID)
+              AND NOT starts_with(be.path, \(bind: folder + "/"))
+              AND NOT (be.id = ANY(\(bind: Array(unmovable))::uuid[]))
+            LIMIT 500
+            """).all(decoding: Entry.self)
+        guard !misfiled.isEmpty else { return 0 }
 
-            let manager = FileManager.default
-            var moved = 0
-            for member in members {
-                guard let user = member.dsmUsername, !user.isEmpty else { continue }
-                let shared = "\(configuration.homesRoot)/\(BrowseTree.sanitise(user))/Photos/Shared"
-                let folder = "\(shared)/\(BrowseTree.sanitise(member.spaceName))"
-                let misfiled = try await sql.raw("""
-                    SELECT be.id, be.path, a.sha256
-                    FROM browse_entries be
-                    JOIN space_assets sa ON sa.id = be.space_asset_id
-                    JOIN assets a ON a.id = sa.asset_id
-                    WHERE sa.space_id = \(bind: member.spaceID) AND be.user_id = \(bind: member.userID)
-                      AND NOT starts_with(be.path, \(bind: folder + "/"))
-                      AND NOT (be.id = ANY(\(bind: Array(unmovable))::uuid[]))
-                    LIMIT 500
-                    """).all(decoding: Entry.self)
-                guard !misfiled.isEmpty else { continue }
-
-                // By the folder each is in now: the old name, normally just one.
-                var byFolder: [String: [Entry]] = [:]
-                for entry in misfiled {
-                    guard entry.path.hasPrefix(shared + "/") else {
-                        // Not this layout's, such as one under the old shared
-                        // root. Left exactly where it is.
-                        unmovable.insert(entry.id)
-                        continue
-                    }
-                    let name = entry.path.dropFirst(shared.count + 1).prefix { $0 != "/" }
-                    byFolder["\(shared)/\(name)", default: []].append(entry)
-                }
-
-                for (old, entries) in byFolder {
-                    let others = try await sql.raw("""
-                        SELECT count(*)::int AS count FROM browse_entries be
-                        JOIN space_assets sa ON sa.id = be.space_asset_id
-                        WHERE be.user_id = \(bind: member.userID) AND sa.space_id <> \(bind: member.spaceID)
-                          AND starts_with(be.path, \(bind: old + "/"))
-                        """).first(decoding: CountRow.self)?.count ?? 0
-                    // A rebuilt library's photo can be the file itself, in a
-                    // member's home (`RebuildCommand`), and if it moved with the
-                    // folder its row would point at nothing. A folder holding
-                    // one moves photo by photo: the copies go, and it stays
-                    // where its row says.
-                    let canonical = try await sql.raw("""
-                        SELECT count(*)::int AS count FROM assets
-                        WHERE starts_with(storage_path, \(bind: old + "/"))
-                        """).first(decoding: CountRow.self)?.count ?? 1
-
-                    if others == 0, canonical == 0,
-                       manager.fileExists(atPath: old), !manager.fileExists(atPath: folder) {
-                        try manager.moveItem(atPath: old, toPath: folder)
-                        try await sql.raw("""
-                            UPDATE browse_entries be
-                            SET path = \(bind: folder) || substr(be.path, length(\(bind: old)) + 1)
-                            FROM space_assets sa
-                            WHERE sa.id = be.space_asset_id AND sa.space_id = \(bind: member.spaceID)
-                              AND be.user_id = \(bind: member.userID)
-                              AND starts_with(be.path, \(bind: old + "/"))
-                            """).run()
-                        moved += entries.count
-                        continue
-                    }
-
-                    var emptied: [String: String] = [:]
-                    for entry in entries {
-                        var target = folder + entry.path.dropFirst(old.count)
-                        if manager.fileExists(atPath: entry.path) {
-                            if manager.fileExists(atPath: target) {
-                                target = Self.deduplicated(target, sha256: entry.sha256)
-                            }
-                            try manager.createDirectory(
-                                atPath: (target as NSString).deletingLastPathComponent,
-                                withIntermediateDirectories: true
-                            )
-                            try manager.moveItem(atPath: entry.path, toPath: target)
-                            moved += 1
-                            let photos = (shared as NSString).deletingLastPathComponent
-                            emptied[(entry.path as NSString).deletingLastPathComponent] = photos
-                        }
-                        try await sql.raw("""
-                            UPDATE browse_entries SET path = \(bind: target) WHERE id = \(bind: entry.id)
-                            """).run()
-                    }
-                    for (emptiedFolder, photos) in emptied.sorted(by: { $0.key.count > $1.key.count }) {
-                        Self.removeEmptied(emptiedFolder, under: photos)
-                    }
-                }
+        // By the folder each is in now: the old name, normally just one.
+        var byFolder: [String: [Entry]] = [:]
+        for entry in misfiled {
+            guard entry.path.hasPrefix(shared + "/") else {
+                // Not this layout's, such as one under the old shared
+                // root. Left exactly where it is.
+                unmovable.insert(entry.id)
+                continue
             }
-            if moved > 0 {
-                app.logger.info("browse tree: moved \(moved) photos to their shared library's new name")
-            }
-        } catch {
-            app.logger.error("browse tree rename failed: \(String(reflecting: error))")
+            let name = entry.path.dropFirst(shared.count + 1).prefix { $0 != "/" }
+            byFolder["\(shared)/\(name)", default: []].append(entry)
         }
+
+        let manager = FileManager.default
+        var moved = 0
+        for (old, entries) in byFolder {
+            let others = try await sql.raw("""
+                SELECT count(*)::int AS count FROM browse_entries be
+                JOIN space_assets sa ON sa.id = be.space_asset_id
+                WHERE be.user_id = \(bind: member.userID) AND sa.space_id <> \(bind: member.spaceID)
+                  AND starts_with(be.path, \(bind: old + "/"))
+                """).first(decoding: CountRow.self)?.count ?? 0
+            // A rebuilt library's photo can be the file itself, in a
+            // member's home (`RebuildCommand`), and if it moved with the
+            // folder its row would point at nothing. A folder holding
+            // one moves photo by photo: the copies go, and it stays
+            // where its row says.
+            let canonical = try await sql.raw("""
+                SELECT count(*)::int AS count FROM assets
+                WHERE starts_with(storage_path, \(bind: old + "/"))
+                """).first(decoding: CountRow.self)?.count ?? 1
+
+            if others == 0, canonical == 0,
+               manager.fileExists(atPath: old), !manager.fileExists(atPath: folder) {
+                try manager.moveItem(atPath: old, toPath: folder)
+                try await sql.raw("""
+                    UPDATE browse_entries be
+                    SET path = \(bind: folder) || substr(be.path, length(\(bind: old)) + 1)
+                    FROM space_assets sa
+                    WHERE sa.id = be.space_asset_id AND sa.space_id = \(bind: member.spaceID)
+                      AND be.user_id = \(bind: member.userID)
+                      AND starts_with(be.path, \(bind: old + "/"))
+                    """).run()
+                moved += entries.count
+                continue
+            }
+
+            var emptied: [String: String] = [:]
+            for entry in entries {
+                var target = folder + entry.path.dropFirst(old.count)
+                if manager.fileExists(atPath: entry.path) {
+                    if manager.fileExists(atPath: target) {
+                        target = Self.deduplicated(target, sha256: entry.sha256)
+                    }
+                    try manager.createDirectory(
+                        atPath: (target as NSString).deletingLastPathComponent,
+                        withIntermediateDirectories: true
+                    )
+                    try manager.moveItem(atPath: entry.path, toPath: target)
+                    moved += 1
+                    let photos = (shared as NSString).deletingLastPathComponent
+                    emptied[(entry.path as NSString).deletingLastPathComponent] = photos
+                }
+                try await sql.raw("""
+                    UPDATE browse_entries SET path = \(bind: target) WHERE id = \(bind: entry.id)
+                    """).run()
+            }
+            for (emptiedFolder, photos) in emptied.sorted(by: { $0.key.count > $1.key.count }) {
+                Self.removeEmptied(emptiedFolder, under: photos)
+            }
+        }
+        return moved
     }
 
     // MARK: - Re-dated and re-named photos
@@ -1213,7 +1323,9 @@ actor BrowseTreeWorker {
     }
 
     /// Removes a folder the move left empty, then its parent, and so on up
-    /// to, but never including, the person's `Photos` folder.
+    /// to, but never including, the person's `Photos` folder and the Personal
+    /// and Shared in it, which are there whether or not they hold anything
+    /// (`keepHalves`).
     ///
     /// "Empty" allows for what Synology leaves behind: its indexing writes an
     /// `@eaDir` thumbnail cache into every folder it has seen, describing
@@ -1222,8 +1334,9 @@ actor BrowseTreeWorker {
     /// and `rmdir` refuses a folder that still holds anything.
     static func removeEmptied(_ folder: String, under photos: String) {
         let manager = FileManager.default
+        let kept = photos.hasSuffix("/Photos") ? BrowseTree.halves.map { "\(photos)/\($0)" } : []
         var current = folder
-        while current.hasPrefix(photos + "/") {
+        while current.hasPrefix(photos + "/"), !kept.contains(current) {
             guard let contents = try? manager.contentsOfDirectory(atPath: current),
                   contents.allSatisfy(HomeFolder.leftovers.contains)
             else { return }
@@ -1236,7 +1349,13 @@ actor BrowseTreeWorker {
     }
 
     /// Placements that somebody entitled to see them has no copy of.
-    private func placeMissing(on sql: any SQLDatabase) async {
+    ///
+    /// Somebody with a DSM account, that is. An account made with an invite
+    /// has no home on the NAS to put one in. Such a photo used to be marked as
+    /// done with, for good, so anyone who joined its library afterward got no
+    /// copy of it, nor did the same person once they had a DSM account. Those
+    /// marks no longer count.
+    private func placeMissing(_ shared: SharedFolders, on sql: any SQLDatabase) async {
         do {
             let rows = try await sql.raw("""
                 SELECT sa.id, a.sha256, a.blob_ext AS "blobExt", sa.filename,
@@ -1249,20 +1368,21 @@ actor BrowseTreeWorker {
                        (a.captured_at
                           + COALESCE(a.captured_tz_off, a.tz_off_fallback, 0) * interval '1 second')
                           AT TIME ZONE 'UTC' AS "capturedAt",
-                       s.kind AS "spaceKind", s.name AS "spaceName"
+                       s.id AS "spaceID", s.kind AS "spaceKind"
                 FROM space_assets sa
                 JOIN assets a ON a.id = sa.asset_id
                 JOIN spaces s ON s.id = sa.space_id
-                WHERE sa.browse_error IS NULL
+                WHERE (sa.browse_error IS NULL OR sa.browse_error LIKE 'no DSM account linked%')
                   AND sa.deleted_at IS NULL
                   AND a.derived_at IS NOT NULL
-                  -- Never placed (see `destinations`), so never waited on: left
-                  -- in, they'd come back first on every pass.
-                  AND s.kind <> 'album'
+                  -- Never placed, so never waited on: left in, they'd come
+                  -- back first on every pass.
+                  AND (s.kind <> 'album' OR \(unsafeRaw: SharedFolders.hasPeople))
                   AND EXISTS (
                       -- Somebody who should have a copy and hasn't got one.
                       SELECT 1 FROM space_members m
-                      WHERE m.space_id = sa.space_id
+                      JOIN users u ON u.id = m.user_id
+                      WHERE m.space_id = sa.space_id AND u.dsm_username <> ''
                         AND NOT EXISTS (
                             SELECT 1 FROM browse_entries be
                             WHERE be.space_asset_id = sa.id AND be.user_id = m.user_id
@@ -1272,7 +1392,7 @@ actor BrowseTreeWorker {
                 LIMIT 100
                 """).all(decoding: Row.self)
 
-            for row in rows { await place(row, on: sql) }
+            for row in rows { await place(row, in: shared, on: sql) }
         } catch {
             app.logger.error("browse tree placement failed: \(String(reflecting: error))")
         }
@@ -1284,7 +1404,19 @@ actor BrowseTreeWorker {
     /// rather than a convenience. Removing somebody from a shared space has to
     /// take the photographs out of their home, or they keep reading a library
     /// they were removed from and the app's membership list becomes decorative.
+    ///
+    /// An album shared with nobody anymore goes from its owner's Shared folder
+    /// too: it's theirs alone, and its photos are in the libraries they came
+    /// from.
+    ///
+    /// 200 at a time until there are none, unless one can't be forgotten: then
+    /// the rest wait for the next sweep, as asking again would only return it.
     private func removeStale(on sql: any SQLDatabase) async {
+        while await removeSomeStale(on: sql) {}
+    }
+
+    /// Returns whether there may be more to remove now.
+    private func removeSomeStale(on sql: any SQLDatabase) async -> Bool {
         struct StaleRow: Decodable {
             let id: UUID
             let path: String
@@ -1299,9 +1431,14 @@ actor BrowseTreeWorker {
                        SELECT 1 FROM space_members m
                        WHERE m.space_id = sa.space_id AND m.user_id = be.user_id
                    )
+                   OR sa.space_id IN (
+                       SELECT s.id FROM spaces s
+                       WHERE s.kind = 'album' AND NOT (\(unsafeRaw: SharedFolders.hasPeople))
+                   )
                 LIMIT 200
                 """).all(decoding: StaleRow.self)
 
+            var forgotten = 0
             var emptied: [String: String] = [:]
             for row in rows {
                 // Unlinked rather than recycled. It is one of several names for
@@ -1309,9 +1446,14 @@ actor BrowseTreeWorker {
                 // the person's own recycle bin is the wrong place for something
                 // they were never entitled to keep.
                 try? FileManager.default.removeItem(atPath: row.path)
-                try? await sql.raw("""
-                    DELETE FROM browse_entries WHERE id = \(bind: row.id)
-                    """).run()
+                do {
+                    try await sql.raw("""
+                        DELETE FROM browse_entries WHERE id = \(bind: row.id)
+                        """).run()
+                    forgotten += 1
+                } catch {
+                    app.logger.warning("browse tree: could not forget \(row.path): \(error)")
+                }
                 if let photos = photosFolder(of: row.path) {
                     emptied[(row.path as NSString).deletingLastPathComponent] = photos
                 }
@@ -1324,12 +1466,14 @@ actor BrowseTreeWorker {
             if !rows.isEmpty {
                 app.logger.info("browse tree: withdrew \(rows.count) entries")
             }
+            return rows.count == 200 && forgotten == rows.count
         } catch {
             app.logger.error("browse tree withdrawal failed: \(String(reflecting: error))")
+            return false
         }
     }
 
-    private func place(_ row: Row, on sql: any SQLDatabase) async {
+    private func place(_ row: Row, in shared: SharedFolders, on sql: any SQLDatabase) async {
         let recipients: [BrowseTree.Recipient]
         do {
             recipients = try await sql.raw("""
@@ -1345,7 +1489,8 @@ actor BrowseTreeWorker {
                   )
                 """).all(decoding: RecipientRow.self).map {
                     BrowseTree.Recipient(
-                        userID: $0.userID, dsmUsername: $0.dsmUsername, dsmUID: $0.dsmUID
+                        userID: $0.userID, dsmUsername: $0.dsmUsername, dsmUID: $0.dsmUID,
+                        sharedFolder: shared.folder(for: row.spaceID, of: $0.userID)
                     )
                 }
         } catch {
@@ -1355,22 +1500,9 @@ actor BrowseTreeWorker {
 
         let placement = BrowseTree.Placement(
             id: row.id, sha256: row.sha256, blobExt: row.blobExt, filename: row.filename,
-            capturedAt: row.capturedAt, spaceKind: row.spaceKind, spaceName: row.spaceName,
-            recipients: recipients
+            capturedAt: row.capturedAt, spaceKind: row.spaceKind, recipients: recipients
         )
-
         let wanted = BrowseTree.destinations(for: placement, configuration: configuration)
-        guard !wanted.isEmpty else {
-            // Every recipient is an invite-only account with no DSM home to
-            // write into. Recorded so the sweep stops reconsidering it every
-            // twenty seconds.
-            try? await note(
-                error: "no DSM account linked — sign in with DSM to get a File Station tree",
-                for: row.id, on: sql
-            )
-            return
-        }
-
         let source = app.blobStore.blobPath(sha256: row.sha256, fileExtension: row.blobExt)
 
         for (intended, recipient) in wanted {

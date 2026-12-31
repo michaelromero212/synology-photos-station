@@ -218,6 +218,14 @@ recorded that way, because the tree unlinks an entry's file, and it's the only
 one; so it stays in its holder's home even if they leave, and a rename moves
 only the copies around it (`BrowseTreeWorker.relocateRenamed`).
 
+An album shared with people has a folder in `Photos/Shared` too, and on disk
+nothing tells it from a library's. The server writes down which are albums, in
+`album-folders.json` beside the blobs (`AlbumFolderRecord`), and a rebuild
+leaves those folders alone and says so. Their photos come back with the
+libraries they came from. One that was only in an album stays in its folder,
+and is in the app again once somebody adds it. Without that file, an album
+comes back as a shared library.
+
 `Scripts/smoke-rebuild.sh` is the proof, against its own database: drop the
 schema entirely, run the command, and check that the library comes back —
 right photos in the right libraries, EXIF dates and dimensions read off the
@@ -740,6 +748,9 @@ folder. A second, human-readable tree mirrors every placement:
     /volume1/homes/<dsm user>/Photos/Shared/<Space>/YYYY/MM/IMG_9001.jpg
 
 Opening `Photos` shows Personal and Shared, and nothing else of FrameStation's.
+Since the end of 2026 both are there for everyone with a home, even with nothing
+in them (`BrowseTreeWorker.keepHalves`), and Shared holds a folder for each
+shared library a person is in and for each album shared with them or by them.
 Personal copies used to sit loose at the root of `Photos`. Since October 2026
 the browse-tree worker moves those into `Personal` by rename, which keeps
 anything edited in File Station. It then removes the folders they leave once
@@ -768,8 +779,10 @@ root is a real escalation and should be a decision, not a side effect of
 upgrading.
 
 An account created by invite rather than DSM login has no home directory to
-write into. That is recorded as `browse_error` on the placement rather than
-retried forever.
+write into, so its placements are passed over. They used to be marked with a
+`browse_error` and never looked at again, which also kept them from anyone who
+joined the library later. Once the account signs in with DSM, its copies are
+made.
 
 **A person's home is found in any capitalization.** DSM signs `gavin rivera` in
 as `Gavin Rivera`, but the NAS's disk keeps the two apart. The name used to be
@@ -792,10 +805,23 @@ sweep step, `relocateRenamed`, finds copies filed under a name their library no
 longer has and moves them. Where the old folder holds nothing of another
 library's, it moves the whole folder in one rename, which is instant and keeps
 anything a member added there. Where the new name is already a folder, it moves
-them one by one. Albums, personal or shared, have no folders, so renaming an
-album touches nothing on disk. Leaving a library takes its photos out of your
-home, as it always did, and now the folders that empties too.
+them one by one. Leaving a library takes its photos out of your home, as it
+always did, and now the folders that empties too.
 `Scripts/smoke-browse-rename.sh` covers both.
+
+**An album shared with people has a folder like a library's.** Until December
+31, 2026 it had none, so an album everyone saw in the app was nowhere to be
+found in File Station. Now `Photos/Shared/<album>` is in the home of everyone in
+it, its owner included, and follows its name, its photos and its people as a
+library's does. An album nobody else is in has no folder, and neither does one
+inside a shared library: their photos are already in Personal, or in that
+library's folder. The copies are reflinks, so an album takes up no more space.
+
+Two albums can have one name, or a library's, and each gets a folder of its own:
+the second is `Beach Trip (2)`. Numbers are worked out for each person from what
+they're in themselves, so one never hints at an album they can't see. A library
+always keeps its plain name, and so does the album that already has it. See
+`SharedFolders` and `Scripts/smoke-browse-albums.sh`.
 
 ## 5. Database
 

@@ -25,13 +25,20 @@ import Vapor
 /// the other homes' copies recorded as those members' own, and its members the
 /// people whose homes hold it.
 ///
+/// An album shared with people has a folder beside the libraries', and isn't
+/// one: brought back as one, it would turn up in everyone's app as a second
+/// family library. Nothing on disk tells the two apart, so the server writes
+/// down which are albums (`AlbumFolderRecord`), and those are left alone.
+///
 /// ## What comes back, and what does not
 ///
 /// The photos come back, with their EXIF, dates, places, dimensions and
 /// attribution-by-folder. Everything a person typed does not: favorites,
 /// ratings, tags, captions and albums live only in the database, and a folder
-/// has nowhere to keep them. That is a real limit of the design and this
-/// command says so out loud rather than implying a clean recovery.
+/// has nowhere to keep them. An album's folder stays where it is, though, with
+/// its photos in it, so the album can be made again from them. That is a real
+/// limit of the design and this command says so out loud rather than implying
+/// a clean recovery.
 struct RebuildCommand: AsyncCommand {
     struct Signature: CommandSignature {
         @Option(name: "homes", help: "DSM home directories (default $FRAMESTATION_HOMES_ROOT or /volume1/homes)")
@@ -140,7 +147,17 @@ struct RebuildCommand: AsyncCommand {
 
         // ---------------------------------------------------------------- scan
         console.info("Scanning \(homesRoot) and \(sharedRoot)…")
-        var found = try Self.scanHomes(homesRoot, logger: app.logger)
+        let record: AlbumFolderRecord
+        do {
+            record = try AlbumFolderRecord.read(from: app.blobStore.root)
+        } catch {
+            throw Abort(.internalServerError, reason:
+                "Can't read \(AlbumFolderRecord.url(in: app.blobStore.root).path), which says which "
+                + "shared folders are albums: \(error). Move it away to bring every one back as a library.")
+        }
+        var (found, albums) = try Self.scanHomes(
+            homesRoot, albums: Set(record.folders.keys), logger: app.logger
+        )
         found += try Self.scanShared(sharedRoot, logger: app.logger)
 
         guard !found.isEmpty else {
@@ -195,6 +212,9 @@ struct RebuildCommand: AsyncCommand {
         }
         console.info("  People:        \(people.isEmpty ? "—" : people.joined(separator: ", "))")
         console.info("  Shared:        \(sharedLibraries.isEmpty ? "—" : sharedLibraries.joined(separator: ", "))")
+        if !albums.isEmpty {
+            console.info("  Albums:        \(albums.sorted().joined(separator: ", ")) (left where they are, not indexed)")
+        }
         console.info("")
 
         if signature.dryRun {
@@ -365,6 +385,11 @@ struct RebuildCommand: AsyncCommand {
         console.warning("Rebuilt from files alone. These were never on disk and are gone:")
         console.warning("  favorites, ratings, tags, captions, albums, and per-photo attribution")
         console.warning("  in shared libraries. Photo ids changed, so every app will refetch.")
+        if !albums.isEmpty {
+            console.warning("The folders of albums shared with people are still in Photos/Shared:")
+            console.warning("  \(albums.sorted().joined(separator: ", "))")
+            console.warning("  A photo that was only in one of these isn't in the app until it's added again.")
+        }
         if !sharedLibraries.isEmpty {
             struct MemberRow: Decodable { let library: String; let name: String; let role: String }
             let members = try await app.sql.raw("""
@@ -406,14 +431,21 @@ struct RebuildCommand: AsyncCommand {
     /// Except `Photos/Shared/<Space>`, where the tree files a shared library's
     /// photos in each member's home: those are that library's, not the
     /// person's own, and the person whose home holds them is one of its members.
-    private static func scanHomes(_ root: String, logger: Logger) throws -> [Found] {
+    ///
+    /// And except the folders in `albums`, given below `root`: those are albums
+    /// shared with people, whose files are left out. Returns the names of the
+    /// ones it came across.
+    private static func scanHomes(
+        _ root: String, albums: Set<String>, logger: Logger
+    ) throws -> (found: [Found], albums: Set<String>) {
         let manager = FileManager.default
         guard let people = try? manager.contentsOfDirectory(atPath: root) else {
             logger.notice("rebuild: no homes at \(root)")
-            return []
+            return ([], [])
         }
 
         var found: [Found] = []
+        var skipped: Set<String> = []
         for person in people.sorted() {
             guard !person.hasPrefix("@"), !person.hasPrefix(".") else { continue }
             let photos = "\(root)/\(person)/Photos"
@@ -427,10 +459,14 @@ struct RebuildCommand: AsyncCommand {
             // As given and as the walk spells it, links resolved: macOS's
             // /tmp is a link to /private/tmp.
             let roots = Set([photos, ImportGrouping.realPath(photos)])
-            found += candidates.map { candidate in
+            found += candidates.compactMap { candidate in
                 let parts = roots.lazy.map { relative(candidate.url.path, to: $0) }
                     .first { !$0.isEmpty } ?? []
                 if parts.count >= 3, parts[0] == "Shared" {
+                    if albums.contains("\(person)/Photos/Shared/\(parts[1])") {
+                        skipped.insert(parts[1])
+                        return nil
+                    }
                     return Found(
                         candidate: candidate, home: .shared(space: parts[1], holder: person),
                         within: parts.dropFirst(2).joined(separator: "/")
@@ -445,7 +481,7 @@ struct RebuildCommand: AsyncCommand {
                 )
             }
         }
-        return found
+        return (found, skipped)
     }
 
     /// The device a legacy `MobileBackup/<device>/…` path names, if any.

@@ -256,9 +256,9 @@ final class AlbumStore {
         }
     }
 
-    /// Whether it took. An album has no folder in File Station (only a shared
-    /// library does), so a new name is the album's alone and nothing on the
-    /// NAS moves.
+    /// Whether it took. The folder of an album shared with people follows its
+    /// name in File Station, in everyone's home; the server sees to that. One
+    /// of yours alone has no folder, so nothing on the NAS moves.
     @discardableResult
     func rename(_ album: AlbumDTO, to name: String) async -> Bool {
         guard let client = session?.client else { return false }
