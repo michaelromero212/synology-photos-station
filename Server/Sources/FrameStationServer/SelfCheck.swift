@@ -28,9 +28,15 @@ struct SelfCheck: Codable, Sendable, Equatable {
     var checked: Int
     var wrong: Int
     var at: Date = Date()
+    /// What it was worked out from, for one that's looked at again as soon as
+    /// that changes. See `OwnWords.isDue`.
+    var of: String?
 
     /// Matching faces by age. See `PeopleClusterer.checkAges`.
     static let ages = "ages"
+
+    /// Naming days by the names typed on days like them. See `OwnWords`.
+    static let words = "words"
 
     /// The NAS finding one kind of event on its own.
     static func event(_ tag: String) -> String { "event:\(tag)" }
@@ -69,7 +75,8 @@ struct SelfCheck: Codable, Sendable, Equatable {
     }
 
     /// Forgets what was worked out about who's who: whose event each album
-    /// was, and how matching faces by age did. For when People is turned off
+    /// was, how matching faces by age did, and the names learned for days,
+    /// some by who's in them. For when People is turned off
     /// or what was read is deleted; the birthdays, ages and who's close are
     /// never kept anywhere, so they go with the people.
     ///
@@ -80,9 +87,12 @@ struct SelfCheck: Codable, Sendable, Equatable {
             WHERE user_id = \(bind: userID) AND whose <> '{}'
             """).run()
         try await sql.raw("""
-            UPDATE users SET self_checks = CASE WHEN \(bind: everything) THEN '{}'::jsonb ELSE self_checks - \(bind: ages)::text END
+            UPDATE users SET self_checks = CASE WHEN \(bind: everything) THEN '{}'::jsonb
+                                    ELSE self_checks - \(bind: ages)::text - \(bind: words)::text END
             WHERE id = \(bind: userID)
             """).run()
+        // Learned again within the hour from whatever there still is.
+        try await sql.raw("DELETE FROM learned_names WHERE user_id = \(bind: userID)").run()
     }
 
     // MARK: The events the NAS finds
@@ -173,13 +183,14 @@ actor SelfChecker {
     }
 
     /// Looks each hour for anyone whose last check is a day old, so a NAS
-    /// that was off at night still gets to them.
+    /// that was off at night still gets to them, and for names typed since.
     private func run() async {
         try? await Task.sleep(for: startDelay)
         while !Task.isCancelled {
             do {
                 for person in try await Self.enrolled(on: app.sql) where !Task.isCancelled {
                     let before = try await SelfCheck.load(person.id, on: app.sql)
+                    await learn(person, last: before[SelfCheck.words])
                     let last = before.filter { $0.key.hasPrefix("event:") }.values.map(\.at).min()
                     if let last, Date().timeIntervalSince(last) < 20 * 3600 { continue }
                     let checks = try await Self.check(person, on: app.sql)
@@ -196,6 +207,22 @@ actor SelfChecker {
                 app.logger.error("albums: the nightly check stopped: \(String(reflecting: error))")
             }
             try? await Task.sleep(for: interval)
+        }
+    }
+
+    /// The names somebody typed, on the days like them. On its own, so that
+    /// one library it can't read doesn't stop the checks of the rest.
+    private func learn(_ person: Person, last: SelfCheck?) async {
+        do {
+            guard try await OwnWords.isDue(person, last: last, on: app.sql) else { return }
+            let learned = try await OwnWords.learn(person, on: app.sql)
+            try await OwnWords.save(learned, for: person, on: app.sql)
+            if !learned.names.isEmpty {
+                app.logger.info("albums: \(learned.names.count) days named by days like them")
+            }
+        } catch is CancellationError {
+        } catch {
+            app.logger.error("albums: learning from names stopped: \(String(reflecting: error))")
         }
     }
 
@@ -262,6 +289,11 @@ struct SelfCheckCommand: AsyncCommand {
             console.info("  Of \(check.refused) said to be someone else: \(check.agedRefused) wrong with it, \(check.plainRefused) without.")
             console.info("  Of \(check.placed) the NAS placed: \(check.moved) would go to someone else.")
         }
+
+        let learned = try await OwnWords.learn(person, on: sql)
+        console.info("Days like the ones they named:")
+        console.info("  Of \(learned.checked) named days asked again: \(learned.wrong) would be called something else.")
+        for (day, name) in learned.names.sorted(by: { $0.key > $1.key }) { console.info("  \(day): \(name)") }
 
         let checks = try await SelfChecker.check(person, on: sql)
         console.info("Events the NAS finds by itself (days found, wrong):")

@@ -183,6 +183,8 @@ checked by hash.
 - **`users.self_checks`:** how each rule that works by itself does in this
   person's library, by rule: on, held to more, or off, with how many days or
   faces were asked about and how many were wrong. Never which.
+- **`learned_names`** (0051): days, and the owner's own words for days like
+  them (`CURATED-ALBUMS.md` §15).
 - **`users.nas_analysis`:** `off`, `shadow` or `on`, off by default.
   - `shadow` analyzes and stores, and changes nothing anyone sees.
   - `on` is for when results start feeding the Albums page.
@@ -244,7 +246,8 @@ The rules:
      turn it off.
    - **People off** forgets who anyone is: the person's people, names and
      relationships are deleted, and so is every face template, whose event
-     each album was, and how matching by age did. Each face
+     each album was, how matching by age did, and the names learned for days
+     (which are worked out again without who's in them). Each face
      keeps only its box, which is how many people a photo has, not who.
      Nothing analyzed while it's off keeps a template.
    - **People on** again has the NAS read the library for faces once more,

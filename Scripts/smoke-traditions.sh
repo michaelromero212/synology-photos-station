@@ -244,7 +244,8 @@ check "a date photographed every year, with nothing in its photos to say why, is
   "$(T field date:08-14 subtitle)"
 lacks "a date busy three times among busy Junes isn't" "June" "$(T titles)"
 check "concerts around a date don't make it one" "None" "$(T field date:03-10 title)"
-check "they're their own tradition" "Every March · 4 years · 2021–2024" "$(T field event:concert:03 subtitle)"
+# Not "Every March": there were none in 2025 or 2026.
+check "they're their own tradition" "4 years · 2021–2024" "$(T field event:concert:03 subtitle)"
 check "nor do a week-earlier birthday's parties" "None" "$(T field date:09-20 title)"
 check "which are that birthday's own" "Every September · 4 years · 2021–2024" \
   "$(T field event:birthday:09 subtitle)"
@@ -462,7 +463,7 @@ check "still one card" "2025-12-24..2025-12-25" "$(T holidaykeys 2025-12-24 2025
 echo "Today, recent holidays and the next yearly trip"
 page 2027-01-03
 check "the same order before trips join" "New Year's|Christmas|Ski day" "$(T titles | cut -d'|' -f1-3)"
-for y in 2022 2023 2024; do for d in 12 13 14 15; do photos "$y-01-$d" 5 "$ASHEVILLE"; done; done
+for y in 2023 2024 2025; do for d in 12 13 14 15; do photos "$y-01-$d" 5 "$ASHEVILLE"; done; done
 first_three(){ page "$1"; T titles | cut -d'|' -f1-3; }
 check "Christmas Day" "Christmas|New Year's|Asheville Trip" "$(first_three 2026-12-25)"
 check "the day after Christmas" "Christmas|New Year's|Asheville Trip" "$(first_three 2026-12-26)"

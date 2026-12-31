@@ -199,7 +199,8 @@ func configure(_ app: Application) async throws {
                 // Whether what the NAS finds by itself is right in each
                 // library. See SelfCheck.swift.
                 app.storage[SelfCheckerKey.self] = SelfChecker(
-                    app: app, startDelay: seconds("FRAMESTATION_SELF_CHECK_DELAY", 900)
+                    app: app, startDelay: seconds("FRAMESTATION_SELF_CHECK_DELAY", 900),
+                    interval: seconds("FRAMESTATION_SELF_CHECK_INTERVAL", 3600)
                 )
                 app.lifecycle.use(AnalysisWorkerLifecycle())
                 app.logger.info("analysis: expecting the analyzer at \(socket)")

@@ -165,7 +165,7 @@ struct AlbumTitlesCommand: AsyncCommand {
         func when(_ key: String) -> String {
             // A year of a yearly card is said by its days; the card itself by
             // where it is.
-            let days = key.split(separator: " ").last.map(String.init) ?? key
+            let days = key.split(separator: " ").last?.split(separator: "~").first.map(String.init) ?? key
             let ends = days.components(separatedBy: "..").compactMap(CollectionsController.longDay)
             return ends.isEmpty ? "Over the Years" : ends.joined(separator: " – ")
         }

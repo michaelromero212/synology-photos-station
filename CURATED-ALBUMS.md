@@ -706,9 +706,9 @@ from the rules already here, and each library is checked against itself.
 
 ### 13.1 His decisions
 
-- **Stages 1 and 2 first:** see everything, and know who's who. Later stages
-  (trends, learning from names people type, a stronger scene model) aren't
-  built. In particular, a name typed on one album isn't spread to others.
+- **Stages 1 and 2 first:** see everything, and know who's who. Stages 3 and 4
+  followed the same afternoon ("Lets start on this"): trends (§14) and the
+  owner's own words (§15). A stronger scene model isn't built.
 - **An age no longer needs a relationship** where the cakes of several years
   agree on it.
 - **What's learned may be saved,** as ids and counts. Names stay in People.
@@ -794,3 +794,91 @@ better names. Migration 0050. Tests: `Scripts/smoke-hands-off.sh` and
 occasions are read was measured on 8,190 public photos labeled by people. None
 of it has been measured on children's real faces: that's what the check on each
 library is for.
+
+---
+
+## 14. Trends (December 31, 2026)
+
+What only shows across weeks and years. Worked out as the page is drawn, never
+saved, and never a question.
+
+- **A season is one album** (`Seasons.swift`). Games of one sport, plainly the
+  same person's, no more than four weeks apart, are "Jack's Soccer Season
+  2025". It takes three games over at least two weeks, two of them plainly
+  theirs. A game where nobody could be made out joins only if no one else the
+  owner named plays that sport around then. Three years of a sport are a card
+  in Over the Years.
+  - It opens on the games and nothing between them. Its key says which days
+    (`2025-09-06..2025-11-01~0,7,14,56`), which every app hands back as it is.
+  - A name typed on it is the season's. The apps save a name on an album's
+    first day, so one typed before there were seasons is still that game's:
+    `schema_migrations` says when migration 0051 arrived.
+  - A game the owner named keeps its own album.
+- **Whose house it was** (`WhosePlace.swift`): "Thanksgiving at Grandma's
+  2023", "Cookout at Grandma's". A house is somebody's when it's visited over
+  and over, they're there at least half the time, they're seldom photographed
+  anywhere else but at the owner's, and people stay for hours. A park, a
+  restaurant or a beach house rented every July isn't anybody's. The words come
+  from the name in People. No address or point on a map is saved or sent.
+- **The first time** (`Firsts.swift`): "Emma's First Christmas", "Emma's First
+  Beach Day". Only for a child whose birth the photos show or whose cakes say
+  when. Never by turning up alone: a child who joined the family at six had a
+  first Christmas somewhere else.
+- **The same people every year** (`GetTogethers.swift`): "With the Cousins ·
+  Every August", whether it was a week at the lake or an afternoon in the yard.
+  Three years at least, by who was there. A yearly trip says who it's with.
+- **What stopped, stops.** Once two of its dates have passed without it, a
+  yearly event no longer says "Every March" or waits at the front of the row.
+  It keeps its card and its years.
+- **What the owner loves** (`Fondness.swift`). Albums with their favorites, and
+  with the people closest to them, come up more often at the top of the page.
+  Up to twice as often, never always.
+
+## 15. Your own words (December 31, 2026)
+
+`OwnWords.swift`. A name somebody types says what no photo can, so nobody
+should have to type it again.
+
+- **On days like the ones they named.** "Swim Meet" on two days at the pool is
+  what the other days like them there are called. The days have to look alike,
+  and have more than looks to go by:
+  - they're at one place that isn't an everyday one, more than a quarter of
+    the library's days being everyday; or
+  - the name has somebody from People in it, it's typed on three days, and
+    they're in the photos. Then it can be anywhere.
+
+  Three typed weekend days are a weekend thing, and three Tuesdays a Tuesday
+  thing. The year goes on the end if theirs has it.
+- **Never from looks alone.** "Taco Night" at home looks like every other
+  supper. Measured on made-up libraries of real photos, half of what looks
+  alone named at home was only something like it.
+- **Trips.** "Beach Week" on two trips to one place is the others there, for
+  about as long and at about that time of year, and the card of them all.
+- **Every year.** The same words in three years are a card in Over the Years.
+- **Albums they make.** One made of a day's photos (five at least, four in five
+  of them that day's, and two in five of what the day has) names that day's
+  card. Not one called "For Grandma", or of one person, or on a holiday.
+- **What it leaves alone.** Birthdays, weddings and other names of one time.
+  Holidays. A season. Anything the owner typed, always. A name it gives isn't
+  marked as theirs, so the card still offers to be named.
+- **Putting it right.** A name typed over one wins at once, and days more like
+  that one are left alone. Taking names back off takes what came from them off
+  the page at once.
+- **It asks itself first.** Each named day is hidden in turn: would the others
+  have called it the same? Unless half would, the name isn't used.
+
+How days look needs every photo's scene, so it's worked out in the background
+by the nightly check (§13.5): within the hour after a name or an album changes,
+and once a day. It's kept in `learned_names` (migration 0051) as a day and the
+owner's words. "Delete AI data" and turning People off both clear it.
+`analysis self-check "<name>"` lists what it would name.
+
+**How well it does.** On six made-up libraries of 1,400 days, their photos
+8,190 real ones labeled by people: of 211 days it named, 202 were what the name
+said, 7 were something like it and 2 were nothing like it. It found four in ten
+of the days there were to find, and left the rest alone. It hasn't been
+measured on a family's real library.
+
+**Where it stands.** §14 and §15 are a NAS update and nothing else, with one
+migration, 0051. Tests: `Scripts/smoke-trends.sh` and
+`Scripts/smoke-own-words.sh`, both also with every photo in a shared library.

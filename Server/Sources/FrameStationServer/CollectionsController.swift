@@ -233,14 +233,22 @@ struct CollectionsController: RouteCollection {
         let names = try await occasionNames(
             spaceID: spaceID, userID: userID, years: years, on: sql
         )
-        let named = names.days
+        // A name typed on a season is kept on its first day, which is a game
+        // like the others. See `Seasons.openers`.
+        let openers = Seasons.openers(names, events: events, leaving: claimed)
+        var named = names.days.filter { openers[$0.key] == nil }
+        // What the owner calls days and trips like the ones they've named, and
+        // the days they made an album of. See OwnWords.swift.
+        let learned = curation.enabled && curation.isPersonal
+            ? try await OwnWords.load(spaceID: spaceID, userID: userID, learned: curation.nas != "off", on: sql)
+            : OwnWords()
+        let tripNames = curation.enabled && curation.isPersonal ? OwnWords.trips(everyTrip, names: names) : [:]
         // A name typed on a trip's card is the trip's from then on. Its own
         // title stays underneath, for what reads the place or the year out of
         // it: an anniversary, or the trip a family takes every July.
         func byName(_ trip: CollectionSummary) -> CollectionSummary {
-            guard trip.kind == .trip, trip.spaceID == nil,
-                  let name = names.ofTrip(trip.key) else { return trip }
-            return trip.named(name)
+            guard trip.kind == .trip, trip.spaceID == nil else { return trip }
+            return names.ofTrip(trip.key).map(trip.named) ?? tripNames[trip.key].map(trip.withTitle) ?? trip
         }
         // What of each event day was the event, so its album is the party and
         // not the morning at the pool before it. See `EventScope`.
@@ -256,6 +264,8 @@ struct CollectionsController: RouteCollection {
         async let whoFound: NamedPeople = curation.showsPeople
             ? Self.namedPeople(spaceID: spaceID, userID: userID, scope: scope, shown: whoseShown, on: sql)
             : NamedPeople()
+        async let squaresFound: [PeoplesPlaces.Square] = curation.showsPeople
+            ? Self.squares(spaceID: spaceID, userID: userID, on: sql) : []
 
         // Events and trips keep the primary reading. For holidays alone, the
         // NAS can independently confirm a date the devices ruled out.
@@ -279,19 +289,57 @@ struct CollectionsController: RouteCollection {
         // each. See `YearlyPatterns`.
         let library = try await libraryDays(spaceID: spaceID, on: sql)
         let annual = try await annualNames(spaceID: spaceID, userID: userID, on: sql)
+        // What the owner has their own words for comes round like any event.
+        let ownYearly = learned.yearly(names, leaving: claimed.union(holidays.keys).union(openers.keys))
+        let comesRound = events.merging(ownYearly, uniquingKeysWith: { _, own in own })
         let yearly = YearlyPatterns.plan(
             days: library, years: years, today: today,
             holidays: holidays, rescued: rescued, calendar: calendar, named: named, annual: annual,
-            events: events, evidence: evidence, claimed: claimed, personal: curation.isPersonal
+            events: comesRound, evidence: evidence, claimed: claimed, personal: curation.isPersonal
         )
         var cardHolidays = holidays
         for day in yearly.companions.values { cardHolidays[day] = calendar[day] }
-        let found = try await occasions(
+        // Room for the games a season takes in, so the list is as long as
+        // ever once they're one card.
+        let games = curation.showsPeople && !asked.report
+            ? events.values.count { SportSeason.sports[$0.tag] != nil || $0.tag == CurationVocabulary.anyGame } : 0
+        var found = try await occasions(
             spaceID: spaceID, userID: userID, named: named,
             holidays: cardHolidays, events: events, excluding: claimed,
-            recurring: library.recurring, yearly: yearly, scope: scope, limit: occasionsLimit, on: sql
+            recurring: library.recurring, yearly: yearly, scope: scope, limit: occasionsLimit + games, on: sql
         )
-        let occasions = await keeper.keep(
+
+        // Everyone, and what follows from knowing them: whose house each day
+        // was at, and what a child did for the first time.
+        var whoIsWho = try await whoFound
+        let squares = try await squaresFound
+        if !whoIsWho.isEmpty {
+            whoIsWho.places = PeoplesPlaces(
+                squares, people: whoIsWho.everyone, events: events, holidays: calendar
+            )
+            whoIsWho.firsts = Firsts(people: whoIsWho, events: events, evidence: evidence)
+        }
+
+        // Each season in place of its games. See Seasons.swift.
+        func seasons(leaving named: some Collection<String>) -> [SportSeason] {
+            SportSeason.find(
+                events: events, people: whoIsWho, photographed: Set(found.rows.map(\.day)),
+                leaving: claimed.union(named)
+            )
+        }
+        var played = seasons(leaving: Set(named.keys))
+        let strays = openers.filter { day, _ in !played.contains { $0.days.first == day } }
+        if !strays.isEmpty {
+            // Typed on a game after all.
+            named.merge(strays, uniquingKeysWith: { _, name in name })
+            played = seasons(leaving: Set(named.keys))
+            found.occasions = Self.naming(strays, in: found.occasions, rows: found.rows)
+        }
+        let seasons = Seasons(
+            played, rows: found.rows, named: openers,
+            south: Set(evidence.filter(\.value.isSouth).keys)
+        )
+        let each = await keeper.keep(
             occasions: found.occasions,
             saved: saved, claimed: claimed, outside: scope.filter,
             standing: CuratedAlbums.Standing(
@@ -304,13 +352,47 @@ struct CollectionsController: RouteCollection {
                 noEvent: reading.noEvent.subtracting(cardHolidays.keys),
                 byNAS: reading.filled
             ),
-            limit: occasionsLimit
+            limit: occasionsLimit + games
         )
+        // Days like the ones the owner has named, where nothing else on the
+        // page is about them. Not kept with the rest: they're kept as what
+        // was learned, and go with it. A season's name is the season's, and
+        // says nothing of one game.
+        var ofDays = names
+        for day in openers.keys { ofDays.once[day] = nil }
+        let words = learned.standing(on: ofDays, people: whoIsWho.everyone.values.map { Self.firstName($0.name) })
+        let ownRows = try await dayRows(
+            of: Array(Set(words.days.keys).union(ownYearly.keys)), spaceID: spaceID, userID: userID, on: sql
+        )
+        let wordCards = words.occasions(
+            rows: ownRows,
+            leaving: claimed.union(named.keys).union(calendar.keys)
+                .union(each.flatMap { Self.days(inKey: $0.summary.key) })
+        )
+        let occasions = seasons.folding(each + wordCards, limit: occasionsLimit)
         let order = YearlyPatterns.Order(today: today)
-        let traditions = yearly.traditions(
-            rows: found.rows, order: order,
-            holidays: cardHolidays, named: named, annual: annual, events: events
+        let until = library.counts.keys.max().flatMap(CivilDay.number) ?? order.today
+        func ended(_ last: Int) -> Bool {
+            YearlyPatterns.hasEnded(last, today: order.today, photographedUntil: until)
+        }
+        var comingRound = yearly
+        comingRound.leave(seasons)
+        let traditions = comingRound.traditions(
+            rows: found.rows + ownRows, order: order,
+            holidays: cardHolidays, named: named, annual: annual, events: comesRound, ended: ended
         )
+        // The same people at the same time every year. See GetTogethers.swift.
+        let away = Set(everyTrip.flatMap { Self.days(inKey: $0.key) })
+        let gathered = GetTogether.find(
+            people: whoIsWho, counts: library.counts, trips: everyTrip, events: events,
+            holidays: Self.aroundGatherings(years: years), claimed: away
+        )
+        let together = gathered.filter { !$0.isATrip }
+        let more = try await dayRows(
+            of: together.flatMap(\.openDays), spaceID: spaceID, userID: userID, on: sql
+        )
+        let dayRows = Dictionary((found.rows + ownRows).map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
+            .merging(more.map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
         // Which tradition each day is a year of, so Holidays & Occasions can
         // leave Christmas 2023 to the Christmas card above it, in an app that
         // shows one. See `CollectionSummary.tradition`.
@@ -335,9 +417,14 @@ struct CollectionsController: RouteCollection {
                 userID: userID, nas: curation.nas != "off", scope: scope, on: sql
             ) : [:]
         let overTheYears = try await Self.coverFirst(
-            Self.withTrips(traditions, trips: everyTrip, today: today, order: order),
+            order.sorted((
+                traditions
+                    + Self.tripTraditions(everyTrip, today: today, with: gathered, ended: ended)
+                    + seasons.traditions(today: order.today, ended: ended)
+                    + together.compactMap { $0.tradition(rows: dayRows, today: order.today, ended: ended) }
+            ).map { ($0, $0.years.count) }),
             signs: signs,
-            dayCovers: Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first }),
+            dayCovers: dayRows.mapValues(\.coverAssetIDs),
             userID: userID, faces: curation.enabled && curation.showsPeople, on: sql
         )
 
@@ -365,7 +452,7 @@ struct CollectionsController: RouteCollection {
         let marked = try await favorites(
             spaceID: spaceID, userID: userID, on: sql
         )
-        let away = try await revisits(
+        let revisited = try await revisits(
             spaceID: spaceID, userID: userID, on: sql
         )
         let season = try await lastSeason(
@@ -395,12 +482,16 @@ struct CollectionsController: RouteCollection {
         // (see `family` above): the trip is listed just below, and the same
         // photographs twice on one screen is one idea said twice.
         var deal = DailyDeal(day: todayStamp, spaceID: spaceID)
+        let fondness = Fondness(
+            favorites: try await Fondness.favorites(spaceID: spaceID, userID: userID, on: sql),
+            close: whoIsWho.daysOfClose
+        )
         let pool = Self.highlights(
-            trips: trips, revisits: away, season: season,
+            trips: trips, revisits: revisited, season: season,
             occasions: occasions.filter {
                 $0.occasion != nil && family?.inTrips.contains($0.summary.key) != true
             }.map(\.summary),
-            deal: &deal
+            fondness: fondness, deal: &deal
         )
 
         // The row the page opens on, the way Photos opens on its featured
@@ -414,14 +505,15 @@ struct CollectionsController: RouteCollection {
         // Christmas 2012 is from a trip far older than those. And every day
         // named or seen to be an event, for the same reason.
         let featuredDays = FeaturedDays(
-            trips: (trips + everyTrip).map(byName), occasions: occasions, holidays: holidays,
+            // A game by itself, since the photo opens its own day.
+            trips: (trips + everyTrip).map(byName), occasions: each + wordCards, holidays: holidays,
             awayHolidays: tripHolidays, home: tripsFound.away.values.lazy.compactMap(\.home).first,
             named: named, events: events
         )
         let photos = curation.enabled && curation.isPersonal
             ? try await featuredPhotos(
                 spaceID: spaceID, userID: userID, today: today, seed: todayStamp,
-                naming: featuredDays, on: sql
+                close: whoIsWho.close, naming: featuredDays, on: sql
             )
             : []
         let photoDays = Set(photos.map(\.key))
@@ -461,8 +553,10 @@ struct CollectionsController: RouteCollection {
         // Game". Added as the page is drawn and never kept, so each name the
         // owner gives shows up at once, and goes again with it or with People.
         // A name the owner gave an album is never touched. See `naming`.
-        let whoIsWho = try await whoFound
-        let occasionByKey = Dictionary(occasions.map { ($0.summary.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let folded = each.filter(seasons.holds)
+        let occasionByKey = Dictionary(
+            (occasions + folded).map { ($0.summary.key, $0) }, uniquingKeysWith: { first, _ in first }
+        )
         func mark(_ card: CollectionSummary) -> Named {
             // Named for the people in your own photos, so not a shared
             // library's album: who's in it isn't yours to name (yet).
@@ -471,6 +565,14 @@ struct CollectionsController: RouteCollection {
             // it, however old it is. See `FeaturedDays`.
             let occasion = occasionByKey[card.key]
                 ?? (photoDays.contains(card.key) ? featuredDays.occasion(of: card) : nil)
+            // The owner's word for a day like it, ahead of what the photos
+            // showed. A holiday is the calendar's, and a season says whose.
+            if card.kind == .day, !card.isNamed, occasion?.isHoliday != true, occasion?.season == nil,
+               let own = words.name(on: Self.days(inKey: card.key)),
+               !Self.days(inKey: card.key).contains(where: { claimed.contains($0) || cardHolidays[$0] != nil }) {
+                let titled = card.withTitle(own)
+                return Self.naming(titled, people: whoIsWho, occasion: Occasion(summary: titled, occasion: own))
+            }
             return Self.naming(byName(card), people: whoIsWho, occasion: occasion)
         }
 
@@ -485,10 +587,10 @@ struct CollectionsController: RouteCollection {
 
         let heroCard = hero.map(mark)
         let tripCards = Self.featuredTrips(
-            listedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:))
+            listedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:)), fondness: fondness
         ).map(mark)
         let dayCards = Self.featuredOccasions(
-            listedOccasions, today: today, comingUp: comingUp, heroOccasion: heroOccasion
+            listedOccasions, today: today, comingUp: comingUp, heroOccasion: heroOccasion, fondness: fondness
         ).map(yearMarked).map(mark)
         let allTripCards = family.map { family in
             Array((trips + family.trips).sorted { $0.key > $1.key }.prefix(tripsLimit))
@@ -500,22 +602,27 @@ struct CollectionsController: RouteCollection {
         // Whose each was, for the next page to hold to.
         await keeper.remember(
             Dictionary(
-                allOccasionCards.filter { $0.card.spaceID == nil }.map { ($0.card.key, $0.whose) },
+                (allOccasionCards + folded.map { mark($0.summary) })
+                    .filter { $0.card.spaceID == nil }.map { ($0.card.key, $0.whose) },
                 uniquingKeysWith: { first, _ in first }
             ),
             saved: saved
         )
         let featuredCards = featured.map(mark)
-        let traditionCards = overTheYears.map { Self.naming($0, people: whoIsWho) }
+        let traditionCards = overTheYears.map { found -> (tradition: Tradition, people: [String: [UUID]]) in
+            let tradition = OwnWords.naming(found, by: { words.named(byName($0)) })
+            let players = seasons.whose(tradition)
+            return players.isEmpty ? Self.naming(tradition, people: whoIsWho) : (tradition, players)
+        }
         let wideTripCards = Self.featuredTrips(
             listedTrips, today: today, heroPlace: hero.flatMap(Self.place(of:)),
-            limit: Self.wideLimit
+            limit: Self.wideLimit, fondness: fondness
         ).map(mark)
         // What happened once: the years of a tradition are its card's.
         let wideDayCards = Self.featuredOccasions(
             listedOccasions.filter { yearMarked($0.summary).tradition == nil },
             today: today, comingUp: comingUp, heroOccasion: heroOccasion,
-            limit: Self.wideLimit
+            limit: Self.wideLimit, fondness: fondness
         ).map(mark)
 
         // Whoever a card names, its cover shows. One look at the photos of
@@ -731,7 +838,25 @@ struct CollectionsController: RouteCollection {
         var births = Births()
         /// The owner's own people. See `closest`.
         var close: Set<UUID> = []
+        /// Whose home each day was spent at, where it's plain, and what
+        /// children did for the first time. See WhosePlace.swift and
+        /// Firsts.swift.
+        var places = PeoplesPlaces()
+        var firsts = Firsts()
         var isEmpty: Bool { byDay.isEmpty }
+
+        /// One of each, whichever day they were seen on.
+        var everyone: [UUID: Presence] {
+            var all: [UUID: Presence] = [:]
+            for seen in byDay.values { for person in seen { all[person.personID] = person } }
+            return all
+        }
+
+        /// The days somebody close to the owner is in the photos of. Not the
+        /// owner: that's most selfies.
+        var daysOfClose: Set<String> {
+            Set(byDay.filter { $0.value.contains { !$0.isMe && close.contains($0.personID) } }.keys)
+        }
 
         func isSettled(on days: [String]) -> Bool { days.contains(where: settled.contains) }
 
@@ -1021,17 +1146,25 @@ struct CollectionsController: RouteCollection {
     ) -> Named {
         guard !people.isEmpty, [.trip, .day, .anniversary].contains(card.kind) else { return Named(card: card) }
         let days = days(inKey: card.key)
+        // A season says whose it is already.
+        if let season = occasion?.season { return Named(card: card, people: [season.player.personID]) }
         let there = Presences(people, days: days)
-        guard !there.ranked.isEmpty else { return Named(card: card) }
+        let home = people.places.home(on: days, trip: card.kind != .day)
 
         if !card.isNamed, card.kind == .day, let occasion, let name = occasion.occasion,
            let renamed = retitled(card, occasion: name, isEvent: occasion.isEvent,
                                   isHoliday: occasion.isHoliday, there: there, people: people, days: days) {
-            return renamed
+            return at(home, renamed, from: card, occasion: occasion)
         }
+        let card = at(home, Named(card: card), from: card, occasion: occasion).card
+        guard !there.ranked.isEmpty else { return Named(card: card) }
 
-        // One or two people the photos are of, each in a third of them.
-        let focus = there.ranked.filter { !$0.isMe && $0.photos >= 2 && $0.photos * 3 >= card.count }
+        // One or two people the photos are of, each in a third of them. Whose
+        // house it was says who it was with.
+        let hosts = Set(home?.people ?? [])
+        let focus = there.ranked.filter {
+            !$0.isMe && $0.photos >= 2 && $0.photos * 3 >= card.count && !hosts.contains($0.personID)
+        }
         var names: [String] = []
         var named: [UUID] = []
         for person in focus where !names.contains(firstName(person.name)) {
@@ -1039,7 +1172,7 @@ struct CollectionsController: RouteCollection {
             named.append(person.personID)
         }
         // Three or more, as the family would say it. See `company`.
-        if let with = company(there, of: card.count) {
+        if let with = company(there, of: card.count), !hosts.isSuperset(of: with.people.map(\.personID)) {
             return Named(
                 card: card.withSubtitle([card.subtitle, "with \(with.phrase)"].compactMap { $0 }.joined(separator: " · ")),
                 people: with.people.map(\.personID)
@@ -1062,6 +1195,9 @@ struct CollectionsController: RouteCollection {
             // Whoever the photos that show it are of, and otherwise whoever
             // the day's are.
             let whose = days.lazy.compactMap { people.whose[$0] }.first ?? []
+            if let first = people.firsts.outing(event.tag, on: days, there: there, of: card.count) {
+                return Named(card: moved(card, to: first.title, from: event.title), people: first.whose)
+            }
             let theirs: [Presence]
             switch event.tag {
             case "birthday": theirs = [people.birthday(on: days, there: there, of: card.count)].compactMap { $0 }
@@ -1098,6 +1234,13 @@ struct CollectionsController: RouteCollection {
             return Named(card: moved(card, to: title, from: event.title), people: ids, whose: ids)
         }
         if isHoliday, card.title.hasPrefix(occasion) {
+            if let first = people.firsts.holiday(occasion, on: days, there: there, of: card.count, people: people) {
+                return Named(card: moved(card, to: first.title, from: occasion), people: first.whose)
+            }
+            if let home = people.places.home(on: days, trip: false) {
+                // Whose house, ahead of whose family: it says both.
+                return Named(card: card.withTitle(placed(card.title, after: occasion, at: home)), people: home.people)
+            }
             if gatheringHolidays.contains(occasion), let family = there.familyWord {
                 return Named(card: card.withTitle("\(family) \(card.title)"))
             }
@@ -1106,6 +1249,50 @@ struct CollectionsController: RouteCollection {
             }
         }
         return nil
+    }
+
+    /// "Thanksgiving at Grandma's 2023" from "Thanksgiving 2023".
+    static func placed(_ title: String, after occasion: String, at home: PeoplesPlaces.Home) -> String {
+        "\(occasion) at \(home.phrase)\(title.dropFirst(occasion.count))"
+    }
+
+    /// A card that was at somebody's house, saying so in place of the town:
+    /// "Cookout at Grandma's", and "Christmas at Grandma's 2023" for a trip
+    /// there over Christmas. A title that names someone keeps to that, and the
+    /// line under it says whose house. A title the owner typed is theirs, and
+    /// so is one that says whose house already.
+    static func at(
+        _ home: PeoplesPlaces.Home?, _ named: Named, from card: CollectionSummary, occasion: Occasion?
+    ) -> Named {
+        guard let home, !card.isNamed, !named.card.title.contains(" at \(home.phrase)") else { return named }
+        var named = named
+        var parts = (named.card.subtitle ?? "").components(separatedBy: " · ").filter { !$0.isEmpty }
+        let said = "at \(home.phrase)"
+        if card.kind == .day {
+            // The town, where the title or the line under it said one.
+            let phrase = occasion?.occasion ?? ""
+            let town = card.title.hasPrefix(phrase)
+                ? whereabouts(inTitle: String(card.title.dropFirst(phrase.count)))?.place : nil
+            if named.card.title == card.title, let town, !phrase.isEmpty, occasion?.isEvent == true {
+                named.card = card.withTitle("\(phrase) \(said)")
+                parts.insert(town, at: min(1, parts.count))
+            } else if let index = parts.firstIndex(where: { $0 == town }) {
+                parts[index] = said
+            } else {
+                parts.insert(said, at: min(1, parts.count))
+            }
+        } else if card.kind == .trip, isHolidayTrip(card.title),
+                  let (preposition, place) = whereabouts(inTitle: card.title),
+                  let range = card.title.range(of: " \(preposition) \(place)") {
+            // "Christmas in Columbus 2023": the place runs to the year.
+            let year = place.split(separator: " ").last.map(String.init) ?? ""
+            named.card = card.withTitle(card.title.replacingCharacters(in: range, with: " \(said) \(year)"))
+            parts.insert(String(place.dropLast(year.count + 1)), at: min(1, parts.count))
+        } else {
+            parts.insert(said, at: min(1, parts.count))
+        }
+        named.card = named.card.withSubtitle(parts.joined(separator: " · "))
+        return named
     }
 
     /// "Celebrating James's 2nd Birthday", or "James's Birthday".
@@ -1258,18 +1445,29 @@ struct CollectionsController: RouteCollection {
         }
         if tradition.id.hasPrefix("holiday:") {
             let holiday = String(tradition.id.dropFirst("holiday:".count))
-            guard gatheringHolidays.contains(holiday) else { return (tradition, [:]) }
+            // Each year as Holidays & Occasions calls it.
+            var named: [String: [UUID]] = [:]
+            var homes: [String] = []
             let years = tradition.years.map { year -> CollectionSummary in
-                guard year.title.hasPrefix(holiday),
-                      let family = Presences(people, days: days(inKey: year.key)).familyWord
-                else { return year }
-                return year.withTitle("\(family) \(year.title)")
+                guard !year.isNamed, year.title.hasPrefix(holiday) else { return year }
+                let days = days(inKey: year.key)
+                if let home = people.places.home(on: days, trip: false) { homes.append(home.phrase) }
+                guard let renamed = retitled(
+                    year, occasion: holiday, isEvent: false, isHoliday: true,
+                    there: Presences(people, days: days), people: people, days: days
+                ) else { return year }
+                if !renamed.people.isEmpty { named[year.key] = renamed.people }
+                return renamed.card
             }
+            // Where it always is: "Thanksgiving at Grandma's".
+            let usual = Dictionary(grouping: homes, by: { $0 }).max { ($0.value.count, $1.key) < ($1.value.count, $0.key) }
+            let title = tradition.title == holiday && usual.map({ $0.value.count >= 2 && $0.value.count * 4 >= years.count * 3 }) == true
+                ? "\(holiday) at \(usual?.key ?? "")" : tradition.title
             return (Tradition(
-                id: tradition.id, title: tradition.title, subtitle: tradition.subtitle,
+                id: tradition.id, title: title, subtitle: tradition.subtitle,
                 count: tradition.count, coverAssetIDs: tradition.coverAssetIDs, years: years,
                 next: tradition.next, naming: tradition.naming
-            ), [:])
+            ), named)
         }
         return (tradition, [:])
     }
@@ -1343,11 +1541,13 @@ struct CollectionsController: RouteCollection {
     /// They're the kept trips and occasions themselves.
     static func highlights(
         trips: [CollectionSummary], revisits: [CollectionSummary], season: CollectionSummary?,
-        occasions: [CollectionSummary], deal: inout DailyDeal
+        occasions: [CollectionSummary], fondness: Fondness = Fondness(), deal: inout DailyDeal
     ) -> [CollectionSummary] {
         let away = revisits.prefix(3).randomElement(using: &deal)
-        let olderTrip = trips.dropFirst().randomElement(using: &deal)
-        let olderOccasion = occasions.dropFirst().randomElement(using: &deal)
+        // Leaning toward the ones with the owner's favorites and the people
+        // closest to them. See `Fondness`.
+        let olderTrip = fondness.pick(trips.dropFirst(), using: &deal)
+        let olderOccasion = fondness.pick(occasions.dropFirst(), using: &deal)
         return [trips.first, season, occasions.first, away, olderTrip, olderOccasion]
             .compactMap { $0 }
             .shuffled(using: &deal)
@@ -1405,8 +1605,8 @@ struct CollectionsController: RouteCollection {
     /// Only where the person's devices have analyzed the library; without
     /// their ratings, "featured" would only mean "random".
     private func featuredPhotos(
-        spaceID: UUID, userID: UUID, today: Date, seed: String, naming: FeaturedDays = FeaturedDays(),
-        on sql: any SQLDatabase
+        spaceID: UUID, userID: UUID, today: Date, seed: String, close: Set<UUID> = [],
+        naming: FeaturedDays = FeaturedDays(), on sql: any SQLDatabase
     ) async throws -> [CollectionSummary] {
         struct PhotoRow: Decodable {
             let id: UUID
@@ -1415,6 +1615,14 @@ struct CollectionsController: RouteCollection {
         }
         guard let cutoff = Self.utc.date(byAdding: .day, value: -30, to: today) else { return [] }
         let local = TimelineController.localTime
+        let favorite: SQLQueryString = """
+            EXISTS (SELECT 1 FROM space_asset_favorites f WHERE f.space_asset_id = sa.id AND f.user_id = \(bind: userID))
+            """
+        let ofClose: SQLQueryString = close.isEmpty ? "false" : """
+            EXISTS (SELECT 1 FROM person_faces pf
+                    WHERE pf.user_id = \(bind: userID) AND pf.sha256 = a.sha256
+                      AND pf.person_id = ANY(\(bind: Array(close))::uuid[]) AND pf.state IN ('auto', 'confirmed'))
+            """
         let candidates = try await sql.raw("""
             SELECT a.id, to_char(\(unsafeRaw: local), 'YYYY-MM-DD') AS day,
                    \(unsafeRaw: TimelineController.placeName) AS place
@@ -1425,9 +1633,15 @@ struct CollectionsController: RouteCollection {
               AND a.media_type = 'photo' AND a.derived_at IS NOT NULL
               AND \(unsafeRaw: TimelineController.visible)
               AND NOT COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false)
-              AND COALESCE(o.aesthetic, 0) > \(bind: Self.goodLooking)
+              AND (COALESCE(o.aesthetic, 0) > \(bind: Self.goodLooking) OR \(favorite))
               AND to_char(\(unsafeRaw: local), 'YYYY-MM-DD') < \(bind: Self.dayStamp(cutoff))
-            ORDER BY md5(a.id::text || \(bind: seed))
+            -- The day's shuffle, in which one of the owner's favorites counts
+            -- as four photos and one of somebody close to them as two. With
+            -- neither it's the order of the shuffle alone.
+            ORDER BY -ln(1 - ('x' || substr(md5(a.id::text || \(bind: seed)), 1, 8))::bit(32)::int8 / 4294967296.0)
+                     / (CASE WHEN \(favorite) THEN 4 ELSE 1 END
+                        * CASE WHEN \(ofClose) THEN 2 ELSE 1 END),
+                     md5(a.id::text || \(bind: seed))
             LIMIT 24
             """).all(decoding: PhotoRow.self)
 
@@ -1575,10 +1789,12 @@ struct CollectionsController: RouteCollection {
     /// weekend in Bay Lake" are one fact said three times. Listed newest first
     /// once chosen.
     static func featuredTrips(
-        _ trips: [CollectionSummary], today: Date, heroPlace: String?, limit: Int = pageTrips
+        _ trips: [CollectionSummary], today: Date, heroPlace: String?, limit: Int = pageTrips,
+        fondness: Fondness = Fondness()
     ) -> [CollectionSummary] {
+        func score(_ trip: CollectionSummary) -> Double { weight(trip, today: today) * fondness.lean(trip) }
         let ranked = trips.sorted { a, b in
-            let (wa, wb) = (weight(a, today: today), weight(b, today: today))
+            let (wa, wb) = (score(a), score(b))
             return wa != wb ? wa > wb : a.key > b.key
         }
         var places = Set(heroPlace.map { [$0] } ?? [])
@@ -1602,11 +1818,12 @@ struct CollectionsController: RouteCollection {
     /// most. Listed newest first once chosen.
     static func featuredOccasions(
         _ occasions: [Occasion], today: Date,
-        comingUp: CollectionSummary?, heroOccasion: String?, limit: Int = pageOccasions
+        comingUp: CollectionSummary?, heroOccasion: String?, limit: Int = pageOccasions,
+        fondness: Fondness = Fondness()
     ) -> [CollectionSummary] {
         // What somebody named counts double: they said it mattered.
         func score(_ candidate: Occasion) -> Double {
-            let base = weight(candidate.summary, today: today)
+            let base = weight(candidate.summary, today: today) * fondness.lean(candidate.summary)
             return candidate.summary.isNamed ? base * 2 : base
         }
         let ranked = occasions.filter { $0.occasion != nil }.sorted { a, b in
@@ -2422,6 +2639,8 @@ struct CollectionsController: RouteCollection {
         /// Named for a holiday, which the person can turn off. See
         /// `CuratedAlbums`.
         var isHoliday = false
+        /// The season it is, for a card that's a whole one. See Seasons.swift.
+        var season: SportSeason?
     }
 
     /// Everything a day can say about itself, gathered in one pass.
@@ -2623,6 +2842,21 @@ struct CollectionsController: RouteCollection {
         return Occasion(
             summary: summary, occasion: name, isEvent: found != nil, isHoliday: holidayName != nil
         )
+    }
+
+    /// The occasions with some days' names on them, for names found to be
+    /// theirs after the list was made. See `Seasons.openers`.
+    static func naming(_ names: [String: String], in occasions: [Occasion], rows: [DayRow]) -> [Occasion] {
+        var occasions = occasions
+        for (day, name) in names {
+            if let index = occasions.firstIndex(where: { days(inKey: $0.summary.key).contains(day) }) {
+                occasions[index] = Occasion(summary: occasions[index].summary.named(name), occasion: name)
+            } else if let row = rows.first(where: { $0.day == day }),
+                      let made = occasion(Run(days: [row]), holidays: [:], named: [day: name], recurring: []) {
+                occasions.append(made)
+            }
+        }
+        return occasions.sorted { $0.summary.key > $1.summary.key }
     }
 
     /// The holiday a run is, if it holds one. Where it holds two — Christmas
@@ -2948,7 +3182,7 @@ struct CollectionsController: RouteCollection {
     /// With `family`, also for a shared library's album found from the
     /// family's photos (`FamilyAlbums`), as the person's own page found it.
     func eventScope(
-        forDays days: [String], spaceID: UUID, userID: UUID, family: Bool = false,
+        forDays days: [String], isSeason: Bool = false, spaceID: UUID, userID: UUID, family: Bool = false,
         logger: Logger, on sql: any SQLDatabase
     ) async throws -> EventScope {
         guard !days.isEmpty else { return EventScope() }
@@ -2971,7 +3205,10 @@ struct CollectionsController: RouteCollection {
         )
         let events = reading.events
         guard !events.isEmpty else { return EventScope() }
-        let named = try await occasionNames(spaceID: spaceID, userID: userID, years: years, on: sql).days
+        // A season's name is kept on its first day, and that day is still a
+        // game like the others.
+        let named = isSeason ? [:]
+            : try await occasionNames(spaceID: spaceID, userID: userID, years: years, on: sql).days
         return try await Self.eventScope(
             spaceID: spaceID, userID: userID, source: curation.source, both: curation.readsBoth,
             events: events, filled: reading.filled, named: named, on: sql
@@ -3258,6 +3495,8 @@ struct CollectionsController: RouteCollection {
     /// `DateFormatter` made for every day cost the Albums page more than half
     /// a millisecond a trip.
     static func days(inKey key: String) -> [String] {
+        // A season is its games, not every day between the first and the last.
+        if let games = SportSeason.days(inKey: key) { return games }
         let ends = key.components(separatedBy: "..")
         guard let first = ends.first.flatMap(KeyDay.init),
               let last = ends.last.flatMap(KeyDay.init) else { return ends }
@@ -3415,14 +3654,19 @@ struct CollectionsController: RouteCollection {
             let day: Int
             let year: Int?
             let name: String
+            let typed: Date
+            let since: Date?
         }
         let rows = try await sql.raw("""
-            SELECT month, day, year, name FROM occasion_names
+            SELECT month, day, year, name, updated_at AS typed,
+                   (SELECT applied_at FROM schema_migrations WHERE name = \(bind: Self.seasonsMigration)) AS since
+            FROM occasion_names
             WHERE user_id = \(bind: userID) AND space_id = \(bind: spaceID)
             """).all(decoding: NameRow.self)
         guard !rows.isEmpty else { return DayNames() }
 
         var names = DayNames()
+        names.seasonsSince = rows.first?.since
         // Annual first so a year-specific name written afterward overwrites it.
         for row in rows where row.year == nil {
             for year in years {
@@ -3434,9 +3678,12 @@ struct CollectionsController: RouteCollection {
             let day = Self.key(year: year, month: row.month, day: row.day)
             names.days[day] = row.name
             names.once[day] = row.name
+            names.typed[day] = row.typed
         }
         return names
     }
+
+    static let seasonsMigration = "0051_learned_names"
 
     /// The names a person gave days.
     struct DayNames {
@@ -3444,6 +3691,11 @@ struct CollectionsController: RouteCollection {
         var days: [String: String] = [:]
         /// Of those, the days named for one year only.
         var once: [String: String] = [:]
+        /// And when each of those was typed.
+        var typed: [String: Date] = [:]
+        /// When this server first had seasons. A name typed before then can't
+        /// be a season's. See `Seasons.openers`.
+        var seasonsSince: Date?
 
         /// What the person called a trip. The apps save it on the day the
         /// trip began, for that year. A name for every year is of the date
@@ -3538,36 +3790,39 @@ struct CollectionsController: RouteCollection {
     /// year's trip, which opens as it does under Trips. A trip over a holiday
     /// is a year of that holiday instead, and has no year at the end of its
     /// name.
-    static func tripTraditions(_ trips: [CollectionSummary], today: Date) -> [Tradition] {
+    ///
+    /// `gathered` are the owner's yearly get-togethers: one that is always
+    /// this trip says who it's with.
+    static func tripTraditions(
+        _ trips: [CollectionSummary], today: Date, with gathered: [GetTogether] = [], ended: (Int) -> Bool = { _ in false }
+    ) -> [Tradition] {
         var byName: [String: [(trip: CollectionSummary, year: Int)]] = [:]
         for trip in trips where trip.kind == .trip && !isHolidayTrip(trip.title) {
             guard let (name, year) = yearless(trip.title), tripPlace(inTitle: trip.title) != nil else { continue }
             byName[name, default: []].append((trip, year))
         }
         let todayNumber = CivilDay.number(of: today)
-        let thisYear = CivilDay.civil(todayNumber).year
         return byName.compactMap { name, found -> Tradition? in
             let years = Set(found.map(\.year))
             guard years.count >= 3, let first = years.min(), let last = years.max() else { return nil }
             let newest = found.map(\.trip).sorted { $0.key > $1.key }
-            let starts = newest.compactMap { CivilDay.number(String($0.key.prefix(10))) }.map(CivilDay.civil)
-            // "Every July", where two in three of them start in it.
-            let months = Dictionary(grouping: starts.map(\.month), by: { $0 })
-            let every = months.max { ($0.value.count, $1.key) < ($1.value.count, $0.key) }
-                .flatMap { $0.value.count * 3 >= starts.count * 2 ? "Every \(CivilDay.months[$0.key - 1])" : nil }
+            let starts = newest.compactMap { CivilDay.number(String($0.key.prefix(10))) }
+            // One that has stopped keeps its card without saying "Every July".
+            let isOver = starts.first.map(ended) ?? false
+            let every = isOver ? nil : YearlyPatterns.every(starts)
             // Next time round: the latest one's start date, in the year ahead.
-            let next = starts.first.flatMap { start in
-                (thisYear...thisYear + 1).lazy
-                    .filter { CivilDay.isValid(year: $0, month: start.month, day: start.day) }
-                    .map { CivilDay.number(year: $0, month: start.month, day: start.day) }
-                    .first { $0 > todayNumber }
-            }
+            let next = isOver ? nil : starts.first.flatMap { Seasons.next($0, after: todayNumber) }
+            let keys = Set(newest.map(\.key))
+            let with = gathered.first { one in
+                let same = one.members.count { $0.trip.map { keys.contains($0.key) } ?? false }
+                return one.isATrip && same * 3 >= newest.count * 2
+            }.map { "with \($0.phrase)" }
             // Which year leads the card, held as Over the Years holds it, and
             // every year's, for `coverFirst` to choose from.
             let turned = rotated(newest, by: coverTurn)
             return Tradition(
                 id: "trip:\(name.lowercased())", title: name,
-                subtitle: [every, "\(years.count) years · \(first)–\(last)"].compactMap { $0 }.joined(separator: " · "),
+                subtitle: [every, "\(years.count) years · \(first)–\(last)", with].compactMap { $0 }.joined(separator: " · "),
                 count: newest.reduce(0) { $0 + $1.count },
                 coverAssetIDs: turned.compactMap(\.coverAssetIDs.first),
                 years: Array(newest.prefix(YearlyPatterns.yearLimit).reversed()),
@@ -3576,12 +3831,12 @@ struct CollectionsController: RouteCollection {
         }
     }
 
-    static func withTrips(
-        _ traditions: [Tradition], trips: [CollectionSummary], today: Date, order: YearlyPatterns.Order
-    ) -> [Tradition] {
-        let found = tripTraditions(trips, today: today)
-        guard !found.isEmpty else { return traditions }
-        return order.sorted((traditions + found).map { ($0, $0.years.count) })
+    /// The holidays a family gathers for, and the days either side: whoever is
+    /// there then is there for the holiday.
+    static func aroundGatherings(years: [Int]) -> Set<String> {
+        Set(Holidays.table(forYears: years).filter {
+            YearlyPatterns.gatherings.contains(YearlyPatterns.family(of: $0.value))
+        }.keys.compactMap(CivilDay.number).flatMap { [$0 - 1, $0, $0 + 1] }.map(CivilDay.stamp))
     }
 
     // MARK: - Anniversaries
@@ -4366,8 +4621,8 @@ struct CollectionsController: RouteCollection {
         // `EventScope`.
         let scope = kind == .day
             ? try await eventScope(
-                forDays: Self.days(inKey: key), spaceID: spaceID, userID: device.userID, family: family,
-                logger: req.logger, on: req.sql
+                forDays: Self.days(inKey: key), isSeason: SportSeason.isSeason(key), spaceID: spaceID,
+                userID: device.userID, family: family, logger: req.logger, on: req.sql
             )
             : EventScope()
         let filter: SQLQueryString
@@ -4384,6 +4639,13 @@ struct CollectionsController: RouteCollection {
                 AND EXTRACT(YEAR  FROM \(unsafeRaw: TimelineController.localTime)) = \(bind: year)
                 AND EXTRACT(MONTH FROM \(unsafeRaw: TimelineController.localTime)) = \(bind: parts.month ?? 1)
                 AND EXTRACT(DAY   FROM \(unsafeRaw: TimelineController.localTime)) = \(bind: parts.day ?? 1)
+                """
+        case .day where SportSeason.isSeason(key):
+            // A season's games, and none of the weeks between them.
+            filter = """
+                AND to_char(\(unsafeRaw: TimelineController.localTime), 'YYYY-MM-DD')
+                    = ANY(\(bind: Self.days(inKey: key))::text[])
+                \(scope.filter)
                 """
         case .day, .trip:
             // Both carry a run key: a single date, or "first..last". Matching on
@@ -4533,7 +4795,7 @@ struct CollectionsController: RouteCollection {
               AND sa.deleted_at IS NULL
               \(opened)
             ORDER BY \(unsafeRaw: TimelineController.localTime) \(unsafeRaw: byPage ? "DESC" : "ASC"), sa.id
-            LIMIT \(bind: byPage ? Self.personPage + 1 : 500) OFFSET \(bind: offset)
+            LIMIT \(bind: byPage ? Self.personPage + 1 : SportSeason.isSeason(key) ? 2000 : 500) OFFSET \(bind: offset)
             """).all(decoding: TimelineController.ItemRow.self)
 
         if byPage {

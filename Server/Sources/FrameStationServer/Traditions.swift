@@ -413,7 +413,10 @@ struct YearlyPatterns {
                 ))
             }
         }
-        var clusters = Self.clusters(of: occurrences)
+        var clusters = Self.clusters(
+            of: occurrences,
+            own: Dictionary(events.values.map { ($0.tag, $0) }, uniquingKeysWith: { first, _ in first })
+        )
 
         // 4. Dates photographed most years, for what happens on them.
         for monthDay in days.recurring.sorted() where annual[monthDay] == nil {
@@ -600,11 +603,15 @@ struct YearlyPatterns {
     /// The events of each kind that come round at about the same time every
     /// year, at least three years of them, and about once a year: a pool day
     /// every summer weekend is a season, which is another thing.
-    static func clusters(of occurrences: [Occurrence]) -> [Cluster] {
+    ///
+    /// `own` are the ones the owner has their own words for. See `OwnWords`.
+    static func clusters(
+        of occurrences: [Occurrence], own: [String: CurationVocabulary.Event] = [:]
+    ) -> [Cluster] {
         var found: [Cluster] = []
         let byTag = Dictionary(grouping: occurrences, by: \.tag)
         for (tag, list) in byTag.sorted(by: { $0.key < $1.key }) {
-            guard let event = CurationVocabulary.events.first(where: { $0.tag == tag }) else { continue }
+            guard let event = CurationVocabulary.events.first(where: { $0.tag == tag }) ?? own[tag] else { continue }
             var remaining = list
             while remaining.count >= 3 {
                 var best: (members: [Occurrence], center: Int, years: Int, spread: Int)?
@@ -636,7 +643,7 @@ struct YearlyPatterns {
     func traditions(
         rows: [CollectionsController.DayRow], order: Order,
         holidays: [String: String], named: [String: String], annual: [String: String],
-        events: [String: CurationVocabulary.Event]
+        events: [String: CurationVocabulary.Event], ended: (Int) -> Bool = { _ in false }
     ) -> [Tradition] {
         let byDay = Dictionary(rows.map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
         let dependent = Set(companions.values)
@@ -670,9 +677,10 @@ struct YearlyPatterns {
             }
 
             var title = pattern.title
-            if case .event = pattern.source {
+            if case .event(let tag) = pattern.source, !tag.hasPrefix("own:") {
                 // Where it happens, when it's mostly in one place:
-                // "Birthday party in Linton Hall".
+                // "Birthday party in Linton Hall". The owner's own words for
+                // it say as much as they meant to.
                 let places = cards.compactMap(\.place)
                 let common = Dictionary(grouping: places, by: { $0 }).max {
                     $0.value.count != $1.value.count ? $0.value.count < $1.value.count : $0.key > $1.key
@@ -684,6 +692,13 @@ struct YearlyPatterns {
 
             guard let first = years.min(), let last = years.max() else { continue }
             let span = "\(years.count) years · \(first)–\(last)"
+            // An event that has stopped coming round no longer says when it
+            // will. A holiday still comes, and a date the owner named is
+            // theirs to say.
+            var isOver = false
+            if case .event = pattern.source {
+                isOver = cards.compactMap { CivilDay.number(String($0.summary.key.prefix(10))) }.max().map(ended) ?? false
+            }
             let subtitle: String
             switch pattern.source {
             case .holiday, .date:
@@ -692,7 +707,7 @@ struct YearlyPatterns {
                 let spoken = pattern.monthDay.flatMap { CivilDay.monthDay($0) }.map { CivilDay.spoken(month: $0.0, day: $0.1) }
                 subtitle = [spoken, span].compactMap { $0 }.joined(separator: " · ")
             case .event:
-                let month = pattern.monthDay.flatMap { CivilDay.monthDay($0) }.map { CivilDay.months[$0.0 - 1] }
+                let month = isOver ? nil : pattern.monthDay.flatMap { CivilDay.monthDay($0) }.map { CivilDay.months[$0.0 - 1] }
                 subtitle = [month.map { "Every \($0)" }, span].compactMap { $0 }.joined(separator: " · ")
             }
 
@@ -712,7 +727,7 @@ struct YearlyPatterns {
             let leading = turned.filter { !videoOnly.contains($0.key) } + turned.filter { videoOnly.contains($0.key) }
             let covers = leading.compactMap(\.coverAssetIDs.first)
 
-            let next = Self.next(pattern, after: order.today, holidays: order.calendar)
+            let next = isOver ? nil : Self.next(pattern, after: order.today, holidays: order.calendar)
             let tradition = Tradition(
                 id: pattern.id, title: title, subtitle: subtitle,
                 count: summaries.reduce(0) { $0 + $1.count },
