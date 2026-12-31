@@ -12,6 +12,8 @@ import Vapor
 /// phone yields a revocable app token, not a NAS account. See ARCHITECTURE.md §2.
 struct DSMAuth {
     struct Identity {
+        /// As DSM spells it, which its home folder shows, not as it was typed:
+        /// DSM accepts any capitalization, and the disk doesn't (`HomeFolder`).
         let username: String
         /// DSM's numeric uid, used to chown files placed in the user's home.
         let uid: Int?
@@ -145,10 +147,11 @@ struct DSMAuth {
             await endSession(sid)
         }
 
+        let account = Self.accountName(for: username, logger: logger)
         return Identity(
-            username: username,
-            uid: Self.lookupUID(username),
-            homeDirectory: Self.homeDirectory(for: username)
+            username: account,
+            uid: Self.lookupUID(account),
+            homeDirectory: Self.homeDirectory(for: account)
         )
     }
 
@@ -159,6 +162,22 @@ struct DSMAuth {
     }
 
     // MARK: - Local account lookup
+
+    /// The name as its home folder spells it, or as typed when no home folder
+    /// says, or two do and neither is clearly the person's.
+    private static func accountName(for typed: String, logger: Logger) -> String {
+        switch HomeFolder.find(typed, in: homesRoot) {
+        case .one(let name): return name
+        case .none: return typed
+        case .unclear(let folders):
+            logger.warning("DSM sign-in: \(folders.joined(separator: ", ")) are all homes for \(typed)")
+            return typed
+        }
+    }
+
+    private static var homesRoot: String {
+        Environment.get("FRAMESTATION_HOMES_ROOT") ?? "/homes"
+    }
 
     /// Reads the uid from the container's view of the host's passwd database.
     ///
@@ -180,8 +199,7 @@ struct DSMAuth {
     /// DSM homes are `/volume1/homes/<username>`, exposed to the container at
     /// whatever `FRAMESTATION_HOMES_ROOT` points to.
     static func homeDirectory(for username: String) -> String? {
-        let root = Environment.get("FRAMESTATION_HOMES_ROOT") ?? "/homes"
-        let candidate = "\(root)/\(username)"
+        let candidate = "\(homesRoot)/\(username)"
         return FileManager.default.fileExists(atPath: candidate) ? candidate : nil
     }
 }

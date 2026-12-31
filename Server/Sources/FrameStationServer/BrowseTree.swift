@@ -372,6 +372,13 @@ actor BrowseTreeWorker {
     /// Copies `refile` couldn't move to their new month, left where they are
     /// until the server restarts, as `unmovable` is.
     private var unrefileable: Set<UUID> = []
+    /// People with nothing filed under another spelling of their name, so
+    /// `rehome` asks once a start rather than every sweep.
+    private var settledHomes: Set<UUID> = []
+    /// Copies `rehome` couldn't move, left as `unmovable` is.
+    private var unrehomeable: Set<UUID> = []
+    /// Home folders already logged as left alone.
+    private var notedHomes: Set<String> = []
 
     init(app: Application, configuration: BrowseTree.Configuration) {
         self.app = app
@@ -427,10 +434,13 @@ actor BrowseTreeWorker {
     /// couldn't do for the next sweep.
     private func sweep() async {
         let sql = app.sql
+        let homes = await adoptRealHomes(on: sql)
+        let linking = await linkingWorks()
+        if linking { await rehome(homes, on: sql) }
         await relocatePersonal(on: sql)
         await relocateRenamed(on: sql)
         await refileMisfiled(on: sql)
-        if await linkingWorks() {
+        if linking {
             await refillHollow(on: sql)
             await placeMissing(on: sql)
         }
@@ -545,6 +555,259 @@ actor BrowseTreeWorker {
 
     /// Sorts before every real id, to start a walk of `browse_entries`.
     private static let beforeEveryID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+    // MARK: - Homes filed under another spelling
+
+    /// Somebody whose saved name is certainly their home folder's.
+    private struct Home {
+        let userID: UUID
+        let name: String
+        let uid: Int?
+        /// Other folders with the same name in another capitalization.
+        let others: [String]
+    }
+
+    /// Saves each person's name as their home folder spells it.
+    ///
+    /// Signing in does this now, but an account made before it kept whatever
+    /// was typed (`HomeFolder`). Where two folders could be theirs and neither
+    /// is clearly DSM's, nothing changes, and it's logged once. The name shown
+    /// in the app follows only while it is still the one that was typed.
+    private func adoptRealHomes(on sql: any SQLDatabase) async -> [Home] {
+        struct Row: Decodable {
+            let id: UUID
+            let dsmUsername: String
+            let dsmUID: Int?
+        }
+        let root = configuration.homesRoot
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root) else { return [] }
+        var homes: [Home] = []
+        do {
+            let users = try await sql.raw("""
+                SELECT id, dsm_username AS "dsmUsername", dsm_uid AS "dsmUID" FROM users
+                WHERE dsm_username IS NOT NULL AND deleted_at IS NULL
+                """).all(decoding: Row.self)
+            for user in users {
+                switch HomeFolder.find(user.dsmUsername, among: names, in: root) {
+                case .none:
+                    continue
+                case .unclear(let folders):
+                    if notedHomes.insert(user.dsmUsername).inserted {
+                        app.logger.warning("""
+                            browse tree: \(folders.joined(separator: ", ")) are all homes for \
+                            \(user.dsmUsername), and which is theirs isn't clear. Nothing was moved.
+                            """)
+                    }
+                case .one(let name):
+                    if name != user.dsmUsername {
+                        try await sql.raw("""
+                            UPDATE users
+                            SET dsm_username = \(bind: name), dsm_home = \(bind: "\(root)/\(name)"),
+                                display_name = CASE WHEN display_name = dsm_username
+                                                    THEN \(bind: name) ELSE display_name END
+                            WHERE id = \(bind: user.id) AND dsm_username = \(bind: user.dsmUsername)
+                            """).run()
+                        settledHomes.remove(user.id)
+                        app.logger.notice("browse tree: \(user.dsmUsername) is \(name) on this NAS")
+                    }
+                    let others = HomeFolder.spellings(of: name, among: names, in: root).filter { $0 != name }
+                    homes.append(Home(userID: user.id, name: name, uid: user.dsmUID, others: others))
+                }
+            }
+        } catch {
+            app.logger.error("browse tree home check failed: \(String(reflecting: error))")
+        }
+        return homes
+    }
+
+    /// Moves copies filed in a home the tree made under another spelling of
+    /// its person's name into their real one.
+    ///
+    /// Each is cloned across rather than renamed, because a file keeps the
+    /// permissions of the folder it was made in, and the wrong home had only
+    /// the homes root's, with none of its person's own. The clone is of the
+    /// copy, not the original, so an edit comes along.
+    ///
+    /// The new copy is in place before the old one goes, and the row is
+    /// written last. Stopped between any two of those, the next sweep finds
+    /// the new copy by its bytes and carries on. 100 a sweep, as for new ones.
+    private func rehome(_ homes: [Home], on sql: any SQLDatabase) async {
+        struct Row: Decodable {
+            let id: UUID
+            let path: String
+            let sha256: String
+            let blobExt: String
+        }
+        let root = configuration.homesRoot
+        var moved = 0
+        for home in homes where !settledHomes.contains(home.userID) {
+            let folder = "\(root)/\(home.name)"
+            do {
+                // Not a photo's only file, which after a rebuild can be a copy
+                // in somebody's home (`RebuildCommand`): that's where its row
+                // says it is, so it stays.
+                let rows = try await sql.raw("""
+                    SELECT be.id, be.path, a.sha256, a.blob_ext AS "blobExt"
+                    FROM browse_entries be
+                    JOIN space_assets sa ON sa.id = be.space_asset_id
+                    JOIN assets a ON a.id = sa.asset_id
+                    WHERE be.user_id = \(bind: home.userID) AND sa.deleted_at IS NULL
+                      AND starts_with(lower(be.path), lower(\(bind: folder + "/")))
+                      AND NOT starts_with(be.path, \(bind: folder + "/"))
+                      AND NOT (be.id = ANY(\(bind: Array(unrehomeable))::uuid[]))
+                      AND NOT EXISTS (SELECT 1 FROM assets c WHERE c.storage_path = be.path)
+                    ORDER BY be.id
+                    LIMIT 100
+                    """).all(decoding: Row.self)
+                guard !rows.isEmpty else {
+                    tidyHomes(home)
+                    settledHomes.insert(home.userID)
+                    continue
+                }
+
+                // Each folder a copy left, with the `Photos` folder it is under.
+                var emptied: [String: String] = [:]
+                for row in rows {
+                    let rest = row.path.dropFirst(root.count + 1).drop { $0 != "/" }
+                    let old = String(row.path.dropLast(rest.count))
+                    let target = folder + rest
+                    do {
+                        let landed: String
+                        if HomeFolder.isSameFolder(old, folder) {
+                            landed = target
+                        } else {
+                            guard let made = try await remake(
+                                row.path, at: target, id: row.id, sha256: row.sha256,
+                                blob: app.blobStore.blobPath(
+                                    sha256: row.sha256, fileExtension: row.blobExt
+                                ).path,
+                                uid: home.uid, on: sql
+                            ) else { continue }
+                            landed = made
+                            emptied[(row.path as NSString).deletingLastPathComponent] = "\(old)/Photos"
+                        }
+                        try await sql.raw("""
+                            UPDATE browse_entries SET path = \(bind: landed) WHERE id = \(bind: row.id)
+                            """).run()
+                        // `relocateRenamed` sets aside what isn't in the home
+                        // it expects. It is now.
+                        unmovable.remove(row.id)
+                        moved += 1
+                    } catch {
+                        unrehomeable.insert(row.id)
+                        app.logger.warning("browse tree: could not move \(row.path) to \(home.name)'s home: \(error)")
+                    }
+                }
+                // Deepest first, so a month goes before its year.
+                for (left, photos) in emptied.sorted(by: { $0.key.count > $1.key.count }) {
+                    Self.removeEmptied(left, under: photos)
+                }
+            } catch {
+                app.logger.error("browse tree rehome failed: \(String(reflecting: error))")
+            }
+        }
+        if moved > 0 {
+            app.logger.info("browse tree: moved \(moved) copies to their person's own home folder")
+        }
+    }
+
+    private enum RehomeError: Error, CustomStringConvertible {
+        case missing(String)
+        case taken(String)
+        case short(String)
+
+        var description: String {
+            switch self {
+            case .missing(let path): return "there is nothing to copy at \(path)"
+            case .taken(let path): return "other files already have its name at \(path)"
+            case .short(let path): return "the copy at \(path) came out the wrong size"
+            }
+        }
+    }
+
+    /// Puts one copy at `target`, or beside whatever has that name, and takes
+    /// the old one away. Returns where it is now, or nil if an edit moved the
+    /// old one in the meantime, for the next sweep to look at again.
+    private func remake(
+        _ old: String, at target: String, id: UUID, sha256: String, blob: String,
+        uid: Int?, on sql: any SQLDatabase
+    ) async throws -> String? {
+        struct Taken: Decodable { let taken: Bool }
+        let manager = FileManager.default
+        func size(_ path: String) -> Int64? {
+            ((try? manager.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value
+        }
+
+        let before = try? manager.attributesOfItem(atPath: old)
+        // The original, where the copy is gone or was only ever an empty file.
+        let source = before == nil || BrowseTree.isHollow(old, source: blob) ? blob : old
+        guard let wanted = size(source) else { throw RehomeError.missing(source) }
+
+        // The first name that's free, or that an earlier sweep already gave
+        // this very photo before it was stopped.
+        var landed: String?
+        var there = false
+        for candidate in [target, Self.suffixed(target, sha256: sha256)] {
+            if !manager.fileExists(atPath: candidate) {
+                landed = candidate
+                break
+            }
+            guard size(candidate) == wanted,
+                  manager.contentsEqual(atPath: source, andPath: candidate) else { continue }
+            let other = try await sql.raw("""
+                SELECT EXISTS (SELECT 1 FROM browse_entries
+                               WHERE path = \(bind: candidate) AND id <> \(bind: id)) AS taken
+                """).first(decoding: Taken.self)
+            if other?.taken == false {
+                landed = candidate
+                there = true
+                break
+            }
+        }
+        guard let landed else { throw RehomeError.taken(target) }
+
+        // Deleted by its person. The row follows, and it stays deleted, as
+        // `refillHollow` leaves it.
+        guard let before else { return landed }
+
+        if !there {
+            try await BrowseTree.link(from: source, to: landed, route: route, logger: app.logger)
+            if let uid { await BrowseTree.chown(landed, uid: uid, logger: app.logger) }
+            // The date File Station shows for it.
+            if let changed = before[.modificationDate] {
+                try? manager.setAttributes([.modificationDate: changed], ofItemAtPath: landed)
+            }
+        }
+        // Nothing waits between these, so an edit's `refile` can't slip in.
+        guard size(landed) == wanted else { throw RehomeError.short(landed) }
+        guard manager.fileExists(atPath: old) else {
+            if !there { try? manager.removeItem(atPath: landed) }
+            return nil
+        }
+        try manager.removeItem(atPath: old)
+        return landed
+    }
+
+    /// Takes away the homes the tree made under another spelling, once they
+    /// hold nothing. One that still holds anything stays, and is logged once.
+    private func tidyHomes(_ home: Home) {
+        for name in home.others {
+            let path = "\(configuration.homesRoot)/\(name)"
+            if HomeFolder.madeHere(path) {
+                Self.removeEmptied("\(path)/Photos", under: configuration.homesRoot)
+            }
+            guard FileManager.default.fileExists(atPath: path) else {
+                app.logger.notice("browse tree: removed the empty home folder \(name)")
+                continue
+            }
+            if notedHomes.insert(name).inserted {
+                app.logger.warning("""
+                    browse tree: \(name) is another folder for \(home.name), and it still holds \
+                    something, so it was left.
+                    """)
+            }
+        }
+    }
 
     /// Moves personal copies placed loose in `Photos/YYYY/MM` into
     /// `Photos/Personal/YYYY/MM`, where `destinations` now puts them.
@@ -934,11 +1197,7 @@ actor BrowseTreeWorker {
     /// file of the photo's size counts, so a different photo with the same
     /// name is never taken for this one.
     private static func movedEarlier(_ copy: FiledCopy, to path: String) -> String? {
-        let base = (path as NSString).deletingPathExtension
-        let ext = (path as NSString).pathExtension
-        let suffix = copy.sha256.prefix(6)
-        let suffixed = ext.isEmpty ? "\(base)-\(suffix)" : "\(base)-\(suffix).\(ext)"
-        return [path, suffixed].first { candidate in
+        [path, suffixed(path, sha256: copy.sha256)].first { candidate in
             let size = (try? FileManager.default.attributesOfItem(atPath: candidate))?[.size] as? NSNumber
             return size?.int64Value == copy.byteSize
         }
@@ -963,11 +1222,10 @@ actor BrowseTreeWorker {
     /// and `rmdir` refuses a folder that still holds anything.
     static func removeEmptied(_ folder: String, under photos: String) {
         let manager = FileManager.default
-        let leftovers: Set<String> = ["@eaDir", ".DS_Store"]
         var current = folder
         while current.hasPrefix(photos + "/") {
             guard let contents = try? manager.contentsOfDirectory(atPath: current),
-                  contents.allSatisfy(leftovers.contains)
+                  contents.allSatisfy(HomeFolder.leftovers.contains)
             else { return }
             for item in contents {
                 try? manager.removeItem(atPath: "\(current)/\(item)")
@@ -1145,7 +1403,10 @@ actor BrowseTreeWorker {
     /// `IMG_0001.jpg` → `IMG_0001-3f2a1c.jpg` when the name is already taken by
     /// different bytes.
     static func deduplicated(_ path: String, sha256: String) -> String {
-        guard FileManager.default.fileExists(atPath: path) else { return path }
+        FileManager.default.fileExists(atPath: path) ? suffixed(path, sha256: sha256) : path
+    }
+
+    private static func suffixed(_ path: String, sha256: String) -> String {
         let base = (path as NSString).deletingPathExtension
         let ext = (path as NSString).pathExtension
         let suffix = sha256.prefix(6)

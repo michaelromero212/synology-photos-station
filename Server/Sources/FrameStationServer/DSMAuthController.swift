@@ -86,7 +86,7 @@ struct DSMAuthController: RouteCollection {
                 } else {
                     guard let created = try await sql.raw("""
                         INSERT INTO users (display_name, dsm_username, dsm_uid, dsm_home)
-                        VALUES (\(bind: username), \(bind: username),
+                        VALUES (\(bind: identity.username), \(bind: identity.username),
                                 \(bind: identity.uid), \(bind: identity.homeDirectory))
                         RETURNING id, display_name AS "displayName"
                         """).first(decoding: UserRow.self) else {

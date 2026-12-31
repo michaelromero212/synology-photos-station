@@ -771,6 +771,20 @@ An account created by invite rather than DSM login has no home directory to
 write into. That is recorded as `browse_error` on the placement rather than
 retried forever.
 
+**A person's home is found in any capitalization.** DSM signs `gavin rivera` in
+as `Gavin Rivera`, but the NAS's disk keeps the two apart. The name used to be
+saved as it was typed, so the tree made a second home beside the real one and
+filed that person's copies there, with the homes root's permissions rather than
+their own (found 2026-12-30). Sign-in now saves the name as the home folder
+spells it (`HomeFolder`), and each sweep checks the names saved before that
+(`BrowseTreeWorker.adoptRealHomes`, `rehome`). Misfiled copies are cloned into
+the real home rather than moved, so they get its permissions and keep any edit.
+The other folder goes once it's empty. When two folders match, the real one is
+whichever the server didn't make. The server's belongs to the account it runs
+as and holds only `Photos/Personal` and `Photos/Shared`. If that doesn't settle
+it, nothing moves and the log says so.
+`Scripts/smoke-browse-homes.sh` covers it.
+
 **A shared library's folder follows its name.** Renaming one renames
 `Photos/Shared/<name>` in every member's home. It used to change only the
 database, so the old folder stayed and later photos went into a second one. A
