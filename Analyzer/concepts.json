@@ -23,8 +23,16 @@
    "phrase": "an aurora"
   },
   {
+   "id": "baby_shower_party",
+   "phrase": "a baby shower"
+  },
+  {
    "id": "backpack",
    "phrase": "a backpack"
+  },
+  {
+   "id": "backyard_barbecue",
+   "phrase": "a backyard barbecue"
   },
   {
    "id": "ball",
@@ -71,6 +79,10 @@
    "phrase": "a bicycle"
   },
   {
+   "id": "billiards",
+   "phrase": "billiards"
+  },
+  {
    "id": "bird",
    "phrase": "a bird"
   },
@@ -91,8 +103,16 @@
    "phrase": "a boat"
   },
   {
+   "id": "boathouse",
+   "phrase": "a boathouse"
+  },
+  {
    "id": "bouquet",
    "phrase": "a bouquet of flowers"
+  },
+  {
+   "id": "bowling",
+   "phrase": "bowling"
   },
   {
    "id": "bread",
@@ -175,12 +195,20 @@
    "phrase": "a ceremony"
   },
   {
+   "id": "child_first_day_of_school",
+   "phrase": "a child on the first day of school"
+  },
+  {
    "id": "christmas_decoration",
    "phrase": "Christmas decorations"
   },
   {
    "id": "christmas_tree",
    "phrase": "a Christmas tree"
+  },
+  {
+   "id": "church_baptism",
+   "phrase": "a baptism in a church"
   },
   {
    "id": "circus",
@@ -215,6 +243,10 @@
    "phrase": "people in costumes"
   },
   {
+   "id": "county_fairgrounds",
+   "phrase": "a county fair"
+  },
+  {
    "id": "cow",
    "phrase": "a cow"
   },
@@ -235,6 +267,10 @@
    "phrase": "people cycling"
   },
   {
+   "id": "dance_recital",
+   "phrase": "a dance recital"
+  },
+  {
    "id": "dancing",
    "phrase": "people dancing"
   },
@@ -253,6 +289,10 @@
   {
    "id": "dining_room",
    "phrase": "a dining room"
+  },
+  {
+   "id": "dock",
+   "phrase": "a boat dock"
   },
   {
    "id": "document",
@@ -283,6 +323,10 @@
    "phrase": "Easter eggs"
   },
   {
+   "id": "easter_egg_hunt",
+   "phrase": "an Easter egg hunt"
+  },
+  {
    "id": "egg",
    "phrase": "eggs"
   },
@@ -293,6 +337,10 @@
   {
    "id": "fairground",
    "phrase": "a fairground"
+  },
+  {
+   "id": "family_picnic",
+   "phrase": "people having a picnic"
   },
   {
    "id": "farm",
@@ -321,6 +369,10 @@
   {
    "id": "fireworks",
    "phrase": "fireworks"
+  },
+  {
+   "id": "first_communion",
+   "phrase": "a first communion"
   },
   {
    "id": "fish",
@@ -387,6 +439,10 @@
    "phrase": "a glacier"
   },
   {
+   "id": "go_kart",
+   "phrase": "people driving go-karts"
+  },
+  {
    "id": "goat",
    "phrase": "a goat"
   },
@@ -427,6 +483,10 @@
    "phrase": "handwriting on paper"
   },
   {
+   "id": "harbour",
+   "phrase": "a harbor"
+  },
+  {
    "id": "helicopter",
    "phrase": "a helicopter"
   },
@@ -443,8 +503,16 @@
    "phrase": "a horse"
   },
   {
+   "id": "houseboat",
+   "phrase": "a houseboat"
+  },
+  {
    "id": "ice_cream",
    "phrase": "ice cream"
+  },
+  {
+   "id": "ice_skates",
+   "phrase": "ice skates"
   },
   {
    "id": "ice_skating",
@@ -459,6 +527,10 @@
    "phrase": "a jack-o'-lantern"
   },
   {
+   "id": "jetski",
+   "phrase": "a jet ski"
+  },
+  {
    "id": "kayak",
    "phrase": "a kayak"
   },
@@ -469,6 +541,10 @@
   {
    "id": "lantern",
    "phrase": "a lantern"
+  },
+  {
+   "id": "lifejacket",
+   "phrase": "people wearing life jackets"
   },
   {
    "id": "lighthouse",
@@ -523,8 +599,16 @@
    "phrase": "people playing music"
   },
   {
+   "id": "music_recital",
+   "phrase": "a music recital"
+  },
+  {
    "id": "musical_instrument",
    "phrase": "a musical instrument"
+  },
+  {
+   "id": "newborn_in_hospital",
+   "phrase": "a newborn baby in the hospital"
   },
   {
    "id": "newspaper",
@@ -615,8 +699,20 @@
    "phrase": "pumpkins"
   },
   {
+   "id": "pumpkin_patch_visit",
+   "phrase": "a pumpkin patch"
+  },
+  {
+   "id": "quinceanera_party",
+   "phrase": "a quinceañera"
+  },
+  {
    "id": "rabbit",
    "phrase": "a rabbit"
+  },
+  {
+   "id": "rafting",
+   "phrase": "white water rafting"
   },
   {
    "id": "rainbow",
@@ -635,8 +731,20 @@
    "phrase": "a river"
   },
   {
+   "id": "rock_climbing",
+   "phrase": "people rock climbing"
+  },
+  {
    "id": "rollercoaster",
    "phrase": "a roller coaster"
+  },
+  {
+   "id": "rollerskates",
+   "phrase": "roller skates"
+  },
+  {
+   "id": "rollerskating",
+   "phrase": "people roller skating"
   },
   {
    "id": "rose",
@@ -669,6 +777,14 @@
   {
    "id": "santa_claus",
    "phrase": "Santa Claus"
+  },
+  {
+   "id": "school_prom",
+   "phrase": "a high school prom"
+  },
+  {
+   "id": "school_science_fair",
+   "phrase": "a science fair"
   },
   {
    "id": "scoreboard",
@@ -871,8 +987,24 @@
    "phrase": "people playing volleyball"
   },
   {
+   "id": "wakeboarding",
+   "phrase": "wakeboarding"
+  },
+  {
+   "id": "water_body",
+   "phrase": "a body of water"
+  },
+  {
+   "id": "watercraft",
+   "phrase": "watercraft"
+  },
+  {
    "id": "waterfall",
    "phrase": "a waterfall"
+  },
+  {
+   "id": "watersport",
+   "phrase": "a water sport"
   },
   {
    "id": "wedding",
@@ -909,6 +1041,10 @@
   {
    "id": "wreath",
    "phrase": "a wreath"
+  },
+  {
+   "id": "yacht",
+   "phrase": "a yacht"
   },
   {
    "id": "zebra",

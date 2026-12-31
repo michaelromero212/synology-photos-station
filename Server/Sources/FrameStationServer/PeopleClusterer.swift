@@ -39,6 +39,10 @@ import Vapor
 /// unnamed group never seen with them may be one more look of theirs. Looks
 /// are worked out afresh each pass and never stored.
 ///
+/// **Ages** (also only with `looks` on). A face is compared too with the same
+/// person's faces from around the same time, where that's been shown to help
+/// in this library. See PeopleAges.swift.
+///
 /// **Folding** (also only with `looks` on). An unnamed group as like a named
 /// person as two unnamed groups must be to merge (`fold`), and clearly more
 /// like them than anyone else named (`foldMargin`), is that person, and
@@ -94,6 +98,10 @@ actor PeopleClusterer {
     /// named, so two brothers who look alike are left for the person to
     /// tell apart.
     static let foldMargin: Float = 0.08
+    /// A group this like someone is them whatever the date on its photos says.
+    /// A judgement rather than a measurement: well over `fold`, which already
+    /// says two groups are one person.
+    static let clear: Float = 0.80
     /// With looks on, an unnamed group that doesn't fold but is this like a
     /// named person it could be is a question for the owner: one tap for the
     /// whole group. Under it, the likeness says too little to ask. On his
@@ -218,6 +226,9 @@ actor PeopleClusterer {
         /// shared library or shared album they're in. Joins only someone they
         /// named; see `plan`.
         var shared = false
+        /// The day the photo was taken, counted from 1970. Nil where it
+        /// doesn't say.
+        var day: Int?
         var key: String { "\(sha256)#\(ordinal)" }
     }
 
@@ -236,6 +247,8 @@ actor PeopleClusterer {
         /// Faces that are someone's already, as indexes into `faces` and
         /// `people`.
         var members: [(face: Int, person: Int)] = []
+        /// Of those, the ones the person said are who they are.
+        var confirmed: Set<Int> = []
         /// Faces the person said aren't someone.
         var rejected: [Int: Set<UUID>] = [:]
         /// People the person took off the page. Never folded into anyone,
@@ -246,6 +259,8 @@ actor PeopleClusterer {
     /// What one pass decided, before any of it is written.
     struct Plan: Sendable {
         var newAuto: [(face: Int, person: UUID, similarity: Float)] = []
+        /// How many of those only their age gave away.
+        var byAge = 0
         var created: [(id: UUID, faces: [Int])] = []
         /// Unnamed people merged into one another and, with looks on,
         /// unnamed people folded into named ones, in the order they happened:
@@ -290,14 +305,31 @@ actor PeopleClusterer {
         let input = library
         let looks = self.looks
         let before = strangers[userID] ?? Strangers()
-        let (plan, after) = await withCheckedContinuation { continuation in
+        // Matching by age, where the last check of this library says it helps,
+        // checked again once a day before the first pass that needs it.
+        let last = looks ? try await SelfCheck.load(userID, on: app.sql)[SelfCheck.ages] : nil
+        let isDue = looks && last?.isFresh != true
+        let (plan, after, check) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 var strangers = before
-                let plan = Self.plan(input, looks: looks, strangers: &strangers)
-                continuation.resume(returning: (plan, strangers))
+                let check = isDue ? Self.checkAges(input, looks: looks) : nil
+                let plan = Self.plan(
+                    input, looks: looks, ages: check?.helps ?? (last?.state == .on), strangers: &strangers
+                )
+                continuation.resume(returning: (plan, strangers, check))
             }
         }
         strangers[userID] = after
+        // Nothing to ask about yet says nothing: it stays off, and is asked
+        // again at the next pass.
+        if let check, check.checked > 0 {
+            try await SelfCheck.save([
+                SelfCheck.ages: SelfCheck(state: check.helps ? .on : .off, checked: check.checked, wrong: check.wrong),
+            ], for: userID, on: app.sql)
+            if last?.state != (check.helps ? .on : .off) {
+                app.logger.info("people: matching by age is \(check.helps ? "on" : "off") after asking again about \(check.checked) faces: \(check.agedRight) of \(check.confirmed) right with it and \(check.plainRight) without, \(check.wrong) wrong")
+            }
+        }
 
         try await write(userID: userID, library: library, plan: plan, orphans: orphans)
         // Looks are fixed for a pass, so one fold can make the next possible
@@ -306,7 +338,9 @@ actor PeopleClusterer {
         // Each merge takes an unnamed person away for good, so this ends; the
         // cap is there in case it somehow doesn't, and then the ordinary
         // schedule carries on.
-        if looks, !plan.merges.isEmpty, followUps[userID, default: 0] < Self.maxFollowUps {
+        // Someone placed by their age is a photo of them from then, which can
+        // give away the ones from just before it.
+        if looks, !plan.merges.isEmpty || plan.byAge > 0, followUps[userID, default: 0] < Self.maxFollowUps {
             followUps[userID, default: 0] += 1
             dirty.insert(userID)
         } else {
@@ -349,7 +383,10 @@ actor PeopleClusterer {
             }
             switch m.state {
             case "auto", "confirmed":
-                if let person = personIndex[m.personID] { library.members.append((face, person)) }
+                if let person = personIndex[m.personID] {
+                    library.members.append((face, person))
+                    if m.state == "confirmed" { library.confirmed.insert(face) }
+                }
             case "rejected":
                 library.rejected[face, default: []].insert(m.personID)
             default:
@@ -472,6 +509,18 @@ actor PeopleClusterer {
             return sums.withUnsafeBufferPointer { sum in
                 PeopleClusterer.dot(UnsafeRawPointer(sum.baseAddress!) + g * PeopleClusterer.dimensions * 4, face)
             } * inverseNorms[g]
+        }
+
+        /// The same, as it would be without that face in it.
+        func similarity(_ g: Int, to face: UnsafeRawPointer, leavingOut: Bool) -> Float {
+            guard leavingOut else { return similarity(g, to: face) }
+            guard counts[g] > 1, inverseNorms[g] > 0 else { return -1 }
+            // Every face is of unit length, so the sum without it is known
+            // from the sum with it.
+            let norm = 1 / inverseNorms[g]
+            let dot = similarity(g, to: face) * norm
+            let left = norm * norm - 2 * dot + 1
+            return left > 0 ? (dot - 1) / left.squareRoot() : -1
         }
 
         /// Cosine between two centroids.
@@ -688,14 +737,16 @@ actor PeopleClusterer {
     /// One pass over one library: who each new face is, who's new, who's
     /// the same person, and what to ask. Pure, so it can run anywhere.
     /// With `looks` off it is exactly the grouping from before looks.
-    static func plan(_ library: Library, looks useLooks: Bool = false) -> Plan {
+    static func plan(_ library: Library, looks useLooks: Bool = false, ages useAges: Bool = false) -> Plan {
         var strangers = Strangers()
-        return plan(library, looks: useLooks, strangers: &strangers)
+        return plan(library, looks: useLooks, ages: useAges, strangers: &strangers)
     }
 
     /// The same, with what the last pass learned about who's no one:
     /// quicker, and never a different answer.
-    static func plan(_ library: Library, looks useLooks: Bool, strangers: inout Strangers) -> Plan {
+    static func plan(
+        _ library: Library, looks useLooks: Bool, ages useAges: Bool = false, strangers: inout Strangers
+    ) -> Plan {
         var plan = Plan()
         let faces = library.faces
         guard !faces.isEmpty, library.vectors.count == faces.count * dimensions else { return plan }
@@ -720,12 +771,20 @@ actor PeopleClusterer {
                 looks = Self.looks(of: centroids, people: known, faces: faces, vectors: vectors)
                 plan.looks = looks.counts(ids: centroids.ids)
             }
+            let ages = useAges
+                ? Ages(
+                    of: centroids, looks: looks, people: known, faces: faces, confirmed: library.confirmed,
+                    vectors: vectors
+                )
+                : Ages(people: known)
 
             // Faces no one has yet, each to the closest person it's close
             // enough to: their average or, with looks on, whichever look is
             // closer. The first of equals wins. A face from a shared file
             // only to someone the person named or said is them: everyone
             // else in the family's photos is a stranger to them.
+            //
+            // With ages, also to how they looked around then (`Ages.judge`).
             let takesShared = (0..<known).map { g in
                 centroids.named[g] || (library.me != nil && centroids.ids[g] == library.me)
             }
@@ -733,19 +792,22 @@ actor PeopleClusterer {
             for f in faces.indices where !placed[f] {
                 let needed = faces[f].pixels >= seedPixels ? join : joinSmall
                 let excluded = library.rejected[f] ?? []
-                var best: (g: Int, similarity: Float)?
+                var best: (g: Int, similarity: Float, rank: Float, byAge: Bool)?
                 for g in 0..<known where !faces[f].shared || takesShared[g] {
                     var s = centroids.similarity(g, to: vector(f))
                     if useLooks {
                         for l in looks.usable[g] { s = max(s, looks.centroids.similarity(l, to: vector(f))) }
                     }
-                    guard s >= needed, s > (best?.similarity ?? -1) else { continue }
+                    let then = ages.at(faces[f].day, of: g).map { ages.centroids.similarity($0, to: vector(f)) }
+                    guard let judged = Ages.judge(s, then: then, needed: needed), judged.similarity >= needed,
+                          judged.rank > (best?.rank ?? -1) else { continue }
                     guard !centroids.frames[g].contains(faces[f].frame),
                           let id = centroids.ids[g], !excluded.contains(id)
                     else { continue }
-                    best = (g, s)
+                    best = (g, judged.similarity, judged.rank, s < needed)
                 }
                 if let best, let id = centroids.ids[best.g] {
+                    if best.byAge { plan.byAge += 1 }
                     centroids.add(f, to: best.g, faces: faces, vectors: vectors)
                     placed[f] = true
                     plan.newAuto.append((f, id, best.similarity))
@@ -837,6 +899,7 @@ actor PeopleClusterer {
                 let named = (0..<known).filter { centroids.named[$0] && centroids.counts[$0] > 0 }
                 for u in people where !centroids.named[u] && !gone.contains(u) && centroids.counts[u] > 0 {
                     guard !named.isEmpty, let idU = centroids.ids[u], !library.hidden.contains(idU) else { continue }
+                    let when = middleDay(of: centroids.members[u], faces: faces)
                     var best: (g: Int, similarity: Float)?
                     var second: Float = -1
                     // Who they're most like by average alone. A look is a
@@ -845,10 +908,20 @@ actor PeopleClusterer {
                     // averages don't point to. Then the two disagree, and
                     // it's left for the person to say.
                     var byAverage: (g: Int, similarity: Float)?
+                    // How like each of them at the time, where that's known.
+                    // Someone the group is nothing like as they were then
+                    // isn't who it is, unless it's them beyond doubt at some
+                    // other age: a box of old prints scanned in one evening.
+                    var then: [Int: Float] = [:]
+                    func wasElse(_ n: Int, _ s: Float) -> Bool { s < clear && then[n].map { $0 < ask } ?? false }
                     for n in named {
                         var s = centroids.similarity(u, n)
                         if s > (byAverage?.similarity ?? -1) { byAverage = (n, s) }
                         for l in looks.usable[n] { s = max(s, looks.centroids.similarity(l, to: centroids, u)) }
+                        if let a = ages.at(when, of: n) {
+                            then[n] = ages.centroids.similarity(a, to: centroids, u)
+                            s = max(s, then[n] ?? s)
+                        }
                         if let b = best, s <= b.similarity {
                             second = max(second, s)
                         } else {
@@ -857,7 +930,9 @@ actor PeopleClusterer {
                         }
                     }
                     guard let best, best.similarity >= fold, best.similarity - second >= foldMargin,
-                          byAverage?.g == best.g,
+                          !wasElse(best.g, best.similarity),
+                          byAverage.map({ $0.g == best.g || (then[best.g] ?? -1) >= fold && wasElse($0.g, $0.similarity) })
+                              == true,
                           let idN = centroids.ids[best.g], !library.hidden.contains(idN),
                           centroids.frames[u].isDisjoint(with: centroids.frames[best.g]),
                           !centroids.members[u].contains(where: { library.rejected[$0]?.contains(idN) == true })
@@ -875,10 +950,13 @@ actor PeopleClusterer {
                 // their faces isn't, or anyone hidden). No margin and no
                 // agreement between average and looks is needed, since the
                 // owner decides; a no rules that person out, and the next pass
-                // asks about the next closest if they clear `ask`.
+                // asks about the next closest if they clear `ask`. Someone it
+                // could be going by how they looked then comes before someone
+                // it's only like at another age.
                 for u in people where !centroids.named[u] && !gone.contains(u) && centroids.counts[u] > 0 {
                     guard let idU = centroids.ids[u], !library.hidden.contains(idU) else { continue }
-                    var best: (id: UUID, similarity: Float)?
+                    let when = middleDay(of: centroids.members[u], faces: faces)
+                    var best: (id: UUID, similarity: Float, fits: Bool)?
                     for n in named {
                         guard let idN = centroids.ids[n], !library.hidden.contains(idN),
                               centroids.frames[u].isDisjoint(with: centroids.frames[n]),
@@ -886,9 +964,16 @@ actor PeopleClusterer {
                         else { continue }
                         var s = centroids.similarity(u, n)
                         for l in looks.usable[n] { s = max(s, looks.centroids.similarity(l, to: centroids, u)) }
-                        if s > (best?.similarity ?? -1) { best = (idN, s) }
+                        var fits = true
+                        if let a = ages.at(when, of: n) {
+                            let then = ages.centroids.similarity(a, to: centroids, u)
+                            s = max(s, then)
+                            fits = then >= ask || s >= clear
+                        }
+                        guard s >= ask else { continue }
+                        if best.map({ fits == $0.fits ? s > $0.similarity : fits }) ?? true { best = (idN, s, fits) }
                     }
-                    if let best, best.similarity >= ask {
+                    if let best {
                         plan.asks.append((person: idU, maybe: best.id, similarity: best.similarity))
                     }
                 }
@@ -924,10 +1009,19 @@ actor PeopleClusterer {
         return plan
     }
 
+    /// When a group of faces was photographed, by the middle one. Nil where
+    /// they're years apart: that's no one age.
+    private static func middleDay(of members: [Int], faces: [Face]) -> Int? {
+        let days = members.compactMap { faces[$0].day }.sorted()
+        guard let first = days.first, let last = days.last, last - first <= 2 * Ages.reach else { return nil }
+        return days[days.count / 2]
+    }
+
     /// Made-up faces for `analysis time-grouping`: people whose faces sit at
     /// cosine 0.65–0.85 to them, as one person's do, and four in ten faces
-    /// strangers seen once, one to four faces a file. The same every time.
-    static func standIn(faces count: Int) -> Library {
+    /// strangers seen once, one to four faces a file, ten files a day. The
+    /// same every time.
+    static func standIn(faces count: Int, people: Int? = nil) -> Library {
         var state: UInt64 = 0x9E37_79B9_7F4A_7C15
         func next() -> UInt64 {
             state ^= state << 13; state ^= state >> 7; state ^= state << 17
@@ -941,7 +1035,7 @@ actor PeopleClusterer {
             let norm = v.reduce(0) { $0 + $1 * $1 }.squareRoot()
             return v.map { $0 / norm }
         }
-        let identities = (0..<max(10, count / 100)).map { _ in unitVector() }
+        let identities = (0..<(people ?? max(10, count / 100))).map { _ in unitVector() }
         var library = Library()
         var file = 0
         while library.faces.count < count {
@@ -958,7 +1052,8 @@ actor PeopleClusterer {
                 }
                 library.vectors += vector
                 library.faces.append(Face(sha256: sha, ordinal: ordinal, box: [0, 0, 0.1, 0.1],
-                                          pixels: 40 + Int(next() % 200), file: file, frame: file))
+                                          pixels: 40 + Int(next() % 200), file: file, frame: file,
+                                          day: 15_000 + file / 10))
             }
             file += 1
         }
@@ -979,6 +1074,7 @@ actor PeopleClusterer {
             let pixels: Int
             let embedding: Data
             let shared: Bool
+            let day: Int?
         }
         // Their own library's hashes once, matched by a join, rather than a
         // probe per face: a person can have tens of thousands of faces.
@@ -993,9 +1089,11 @@ actor PeopleClusterer {
                 WHERE m.user_id = \(bind: userID)
             )
             SELECT f.sha256, f.ordinal::int AS ordinal, f.frame::int AS frame, f.box, f.score,
-                   f.size_px::int AS pixels, f.embedding, (o.sha256 IS NULL) AS shared
+                   f.size_px::int AS pixels, f.embedding, (o.sha256 IS NULL) AS shared,
+                   floor(extract(epoch FROM t.local_captured_at) / 86400)::int AS day
             FROM nas_faces f
             JOIN nas_analysis n ON n.user_id = f.user_id AND n.sha256 = f.sha256
+            LEFT JOIN assets t ON t.sha256 = f.sha256
             LEFT JOIN own o ON o.sha256 = f.sha256
             WHERE f.user_id = \(bind: userID) AND n.status = 'done' AND f.embedding IS NOT NULL
               AND f.score >= \(bind: Self.minScore) AND f.size_px >= \(bind: Self.minPixels)
@@ -1020,7 +1118,8 @@ actor PeopleClusterer {
             let frame = frames[frameKey] ?? frames.count
             frames[frameKey] = frame
             library.faces.append(Face(sha256: row.sha256, ordinal: row.ordinal, box: row.box,
-                                      pixels: row.pixels, file: file, frame: frame, shared: row.shared))
+                                      pixels: row.pixels, file: file, frame: frame, shared: row.shared,
+                                      day: row.day))
         }
         return library
     }

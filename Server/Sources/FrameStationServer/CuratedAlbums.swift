@@ -60,12 +60,19 @@ struct CuratedAlbums {
         let recursAnnually: Bool
         let provisional: Bool
         let hidden: Bool
+        /// Found on the NAS's word, on a day no device had looked at. See
+        /// `CollectionsController.held`.
+        var byNAS = false
+        /// Whose event the page said it was, by the names in People, and the
+        /// vocabulary it was worked out under.
+        var whose: [UUID] = []
+        var whoseVersion: Int?
 
         var album: Album {
             Album(
                 kind: kind, key: key, title: title, subtitle: subtitle, occasion: occasion,
                 isEvent: isEvent, isHoliday: isHoliday, isNamed: isNamed,
-                recursAnnually: recursAnnually, provisional: provisional
+                recursAnnually: recursAnnually, provisional: provisional, byNAS: byNAS
             )
         }
 
@@ -74,7 +81,8 @@ struct CuratedAlbums {
             Saved(
                 id: id, kind: kind, key: key, title: title, subtitle: subtitle, occasion: occasion,
                 isEvent: isEvent, isHoliday: isHoliday, isNamed: isNamed, recursAnnually: recursAnnually,
-                provisional: provisional, hidden: hidden
+                provisional: provisional, hidden: hidden, byNAS: byNAS,
+                whose: whose, whoseVersion: whoseVersion
             )
         }
     }
@@ -102,11 +110,12 @@ struct CuratedAlbums {
         let isNamed: Bool
         let recursAnnually: Bool
         let provisional: Bool
+        let byNAS: Bool
 
         init(
             kind: String, key: String, title: String, subtitle: String?, occasion: String? = nil,
             isEvent: Bool = false, isHoliday: Bool = false, isNamed: Bool = false,
-            recursAnnually: Bool = false, provisional: Bool = false
+            recursAnnually: Bool = false, provisional: Bool = false, byNAS: Bool = false
         ) {
             self.kind = kind
             self.key = key
@@ -119,6 +128,7 @@ struct CuratedAlbums {
             self.isNamed = isNamed
             self.recursAnnually = recursAnnually
             self.provisional = provisional
+            self.byNAS = byNAS
         }
     }
 
@@ -136,6 +146,8 @@ struct CuratedAlbums {
         /// Days their devices have looked at and found no event in by
         /// today's rules, holidays aside.
         var noEvent: Set<String> = []
+        /// Days whose event is the NAS's word alone.
+        var byNAS: Set<String> = []
     }
 
     /// Nil when they couldn't be read. The page then shows what the rules
@@ -143,17 +155,61 @@ struct CuratedAlbums {
     /// would be saved a second time.
     func load() async -> [Saved]? {
         do {
+            // The newest columns by way of the row, so `analysis
+            // album-titles` can show what an update would change before the
+            // database has them.
             return try await sql.raw("""
                 SELECT id, kind, key, title, subtitle, occasion, is_event AS "isEvent",
                        is_holiday AS "isHoliday", is_named AS "isNamed",
-                       recurs_annually AS "recursAnnually", provisional, hidden
-                FROM curated_albums
+                       recurs_annually AS "recursAnnually", provisional, hidden,
+                       COALESCE((to_jsonb(c)->>'by_nas')::boolean, false) AS "byNAS",
+                       ARRAY(SELECT jsonb_array_elements_text(
+                                 COALESCE(NULLIF(to_jsonb(c)->'whose', 'null'::jsonb), '[]'::jsonb)))::uuid[] AS whose,
+                       (to_jsonb(c)->>'whose_version')::int AS "whoseVersion"
+                FROM curated_albums c
                 WHERE space_id = \(bind: spaceID) AND user_id = \(bind: userID)
                 """).all(decoding: Saved.self)
         } catch {
             logger.error("curated albums: couldn't read kept albums: \(error)")
             return nil
         }
+    }
+
+    // MARK: - Whose it was
+
+    /// Whose each event was the last time the page said, by day, by the rules
+    /// as they are now: a name worked out under older ones is worked out
+    /// again. See `CollectionsController.findWhoseDays`.
+    static func whose(in saved: [Saved]) -> [String: [UUID]] {
+        var shown: [String: [UUID]] = [:]
+        for album in saved
+        where album.isEvent && !album.whose.isEmpty && album.whoseVersion == CurationVocabulary.version {
+            for day in CollectionsController.days(inKey: album.key) { shown[day] = album.whose }
+        }
+        return shown
+    }
+
+    /// Saves whose each event was, by key, where the page's answer isn't the
+    /// one saved.
+    func remember(_ whose: [String: [UUID]], saved: [Saved]?) async {
+        guard persists, let saved else { return }
+        let before = Dictionary(
+            saved.filter { $0.kind == CollectionKind.day.rawValue }.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let changed = whose.filter { key, ids in
+            guard let row = before[key] else { return !ids.isEmpty }
+            return row.whose != ids || (!ids.isEmpty && row.whoseVersion != CurationVocabulary.version)
+        }.sorted { $0.key < $1.key }
+        guard !changed.isEmpty else { return }
+        await run("remember whose day it was", """
+            UPDATE curated_albums AS c
+            SET whose = string_to_array(v.whose, ',')::uuid[], whose_version = \(bind: CurationVocabulary.version)
+            FROM unnest(\(bind: changed.map(\.key))::text[],
+                        \(bind: changed.map { $0.value.map(\.uuidString).joined(separator: ",") })::text[]) AS v(key, whose)
+            WHERE c.key = v.key AND c.kind = \(bind: CollectionKind.day.rawValue)
+              AND c.space_id = \(bind: spaceID) AND c.user_id = \(bind: userID)
+            """)
     }
 
     // MARK: - Trips
@@ -255,7 +311,9 @@ struct CuratedAlbums {
                 recursAnnually: summary.recursAnnually,
                 // Once their analysis has confirmed it, it stays confirmed.
                 provisional: candidate.isHoliday && (match?.provisional ?? true)
-                    && CollectionsController.days(inKey: summary.key).contains(where: standing.unseen.contains)
+                    && CollectionsController.days(inKey: summary.key).contains(where: standing.unseen.contains),
+                byNAS: candidate.isEvent && ((match?.isEvent == true && match?.byNAS == true)
+                    || CollectionsController.days(inKey: summary.key).contains(where: standing.byNAS.contains))
             )
             guard let match else {
                 if candidate.occasion != nil { changes.inserts.append(album) }
@@ -535,14 +593,16 @@ struct CuratedAlbums {
                 SET key = v.key, title = v.title, subtitle = NULLIF(v.subtitle, ''),
                     occasion = NULLIF(v.occasion, ''), is_event = v.is_event,
                     is_holiday = v.is_holiday, is_named = v.is_named,
-                    recurs_annually = v.recurs_annually, provisional = v.provisional, updated_at = now()
+                    recurs_annually = v.recurs_annually, provisional = v.provisional, by_nas = v.by_nas,
+                    updated_at = now()
                 FROM unnest(\(bind: changes.updates.map(\.id))::uuid[], \(bind: albums.map(\.key))::text[],
                             \(bind: albums.map(\.title))::text[], \(bind: albums.map { $0.subtitle ?? "" })::text[],
                             \(bind: albums.map { $0.occasion ?? "" })::text[], \(bind: albums.map(\.isEvent))::bool[],
                             \(bind: albums.map(\.isHoliday))::bool[], \(bind: albums.map(\.isNamed))::bool[],
-                            \(bind: albums.map(\.recursAnnually))::bool[], \(bind: albums.map(\.provisional))::bool[])
+                            \(bind: albums.map(\.recursAnnually))::bool[], \(bind: albums.map(\.provisional))::bool[],
+                            \(bind: albums.map(\.byNAS))::bool[])
                      AS v(id, key, title, subtitle, occasion, is_event, is_holiday, is_named, recurs_annually,
-                          provisional)
+                          provisional, by_nas)
                 WHERE c.id = v.id AND c.space_id = \(bind: spaceID) AND c.user_id = \(bind: userID)
                 """)
         }
@@ -551,17 +611,18 @@ struct CuratedAlbums {
             await run("save albums", """
                 INSERT INTO curated_albums
                     (space_id, user_id, kind, key, title, subtitle, occasion, is_event, is_holiday,
-                     is_named, recurs_annually, provisional)
+                     is_named, recurs_annually, provisional, by_nas)
                 SELECT \(bind: spaceID), \(bind: userID), v.kind, v.key, v.title, NULLIF(v.subtitle, ''),
                        NULLIF(v.occasion, ''), v.is_event, v.is_holiday, v.is_named, v.recurs_annually,
-                       v.provisional
+                       v.provisional, v.by_nas
                 FROM unnest(\(bind: albums.map(\.kind))::text[], \(bind: albums.map(\.key))::text[],
                             \(bind: albums.map(\.title))::text[], \(bind: albums.map { $0.subtitle ?? "" })::text[],
                             \(bind: albums.map { $0.occasion ?? "" })::text[], \(bind: albums.map(\.isEvent))::bool[],
                             \(bind: albums.map(\.isHoliday))::bool[], \(bind: albums.map(\.isNamed))::bool[],
-                            \(bind: albums.map(\.recursAnnually))::bool[], \(bind: albums.map(\.provisional))::bool[])
+                            \(bind: albums.map(\.recursAnnually))::bool[], \(bind: albums.map(\.provisional))::bool[],
+                            \(bind: albums.map(\.byNAS))::bool[])
                      AS v(kind, key, title, subtitle, occasion, is_event, is_holiday, is_named, recurs_annually,
-                          provisional)
+                          provisional, by_nas)
                 ON CONFLICT (space_id, user_id, kind, key) DO NOTHING
                 """)
         }

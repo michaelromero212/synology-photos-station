@@ -208,6 +208,8 @@ actor NASScorer {
     private let concepts: SceneConcepts
     private var calibration = SceneCalibration.uncalibrated
     private var calibratedOverlap = 0
+    /// The concept set the calibration was measured with.
+    private var calibratedConcepts: String?
     private var lastCalibration: ContinuousClock.Instant?
     private var task: Task<Void, Never>?
 
@@ -337,8 +339,14 @@ actor NASScorer {
     /// One person's files as this version scores them, in the
     /// `nas_observations` that `sql` sees: `analysis album-titles` gives it a
     /// temporary one of its own.
+    ///
+    /// Calibrated as the server will calibrate itself once it runs, when this
+    /// version brings new concepts, but only in memory.
     func rescore(userID: UUID, on sql: any SQLDatabase) async throws {
         await loadCalibration(on: sql)
+        if calibratedConcepts != concepts.version, try await overlap(on: sql) >= SceneCalibration.minimumOverlap {
+            calibration = SceneCalibration(thresholds: try await measure(on: sql).thresholds)
+        }
         try await rescoreStale(of: userID, on: sql)
     }
 
@@ -375,18 +383,21 @@ actor NASScorer {
         let label: String
         let threshold: Float
         let overlap: Int
+        let concepts: String?
     }
 
     private func loadCalibration(on sql: any SQLDatabase) async {
         do {
             let rows = try await sql.raw("""
-                SELECT label, threshold, overlap FROM nas_calibration
+                SELECT label, threshold, overlap, to_jsonb(c)->>'concepts' AS concepts
+                FROM nas_calibration c
                 """).all(decoding: Threshold.self)
             calibration = SceneCalibration(thresholds: Dictionary(
                 rows.filter { concepts.ids.contains($0.label) }.map { ($0.label, $0.threshold) },
                 uniquingKeysWith: { first, _ in first }
             ))
             calibratedOverlap = rows.first?.overlap ?? 0
+            calibratedConcepts = rows.first?.concepts
         } catch {
             app.logger.error("analysis: couldn't read the calibration: \(error)")
         }
@@ -399,22 +410,64 @@ actor NASScorer {
     static let calibrationSample = 20_000
 
     /// Recalibrates when the overlap has grown by a quarter since the last
-    /// time, at most every six hours.
+    /// time, or an update brought new concepts, at most every six hours. A
+    /// library both have finished with stopped growing long ago, and the words
+    /// an update adds would otherwise never be measured on it.
     private func recalibrateIfDue() async throws {
         if let last = lastCalibration, ContinuousClock.now - last < .seconds(6 * 3600) { return }
+        let overlap = try await overlap(on: app.sql)
+        guard overlap >= SceneCalibration.minimumOverlap,
+              calibratedConcepts != concepts.version
+                || Double(overlap) >= Double(calibratedOverlap) * 1.25
+        else { return }
+        lastCalibration = ContinuousClock.now
+
+        let measured = try await measure(on: app.sql)
+        let thresholds = measured.thresholds
+        let version = concepts.version
+        let rows = thresholds.keys.sorted().map {
+            (label: $0, threshold: thresholds[$0]!, positives: measured.positives[$0, default: 0])
+        }
+        try await app.withPinnedConnection { sql in
+            try await sql.raw("BEGIN").run()
+            do {
+                try await sql.raw("DELETE FROM nas_calibration").run()
+                for row in rows {
+                    try await sql.raw("""
+                        INSERT INTO nas_calibration (label, threshold, positives, overlap, concepts)
+                        VALUES (\(bind: row.label), \(bind: row.threshold), \(bind: row.positives), \(bind: overlap),
+                                \(bind: version))
+                        """).run()
+                }
+                try await sql.raw("COMMIT").run()
+            } catch {
+                try? await sql.raw("ROLLBACK").run()
+                throw error
+            }
+        }
+        calibration = SceneCalibration(thresholds: thresholds)
+        calibratedOverlap = overlap
+        calibratedConcepts = version
+        app.logger.info("analysis: calibrated \(thresholds.count) of \(concepts.ids.count) labels against \(measured.sampled) photos a phone also analyzed")
+    }
+
+    /// Photos both a phone and the NAS have analyzed.
+    private func overlap(on sql: any SQLDatabase) async throws -> Int {
         struct Count: Decodable { let count: Int }
-        let overlap = try await app.sql.raw("""
+        return try await sql.raw("""
             SELECT count(*)::int AS count
             FROM nas_analysis n
             JOIN media_observations m ON m.user_id = n.user_id AND m.sha256 = n.sha256
             WHERE n.status = 'done' AND n.frames = 1
               AND n.models LIKE \(bind: "%scene=\(concepts.visionModel)%")
             """).first(decoding: Count.self)?.count ?? 0
-        guard overlap >= SceneCalibration.minimumOverlap,
-              Double(overlap) >= Double(calibratedOverlap) * 1.25
-        else { return }
-        lastCalibration = ContinuousClock.now
+    }
 
+    /// Each label's threshold, for the ones with enough photos to measure it
+    /// by, and how many photos Vision put it on.
+    private func measure(
+        on sql: any SQLDatabase
+    ) async throws -> (thresholds: [String: Float], positives: [String: Int], sampled: Int) {
         struct Row: Decodable {
             let scene: Data
             let labels: String
@@ -423,11 +476,10 @@ actor NASScorer {
         var positives = [Int](repeating: 0, count: concepts.ids.count)
         let index = Dictionary(uniqueKeysWithValues: concepts.ids.enumerated().map { ($1, $0) })
         var seen = 0
-        var offset = 0
         // Files analyzed while this runs would shift the pages under it.
         let cutoff = Date()
         while seen < Self.calibrationSample {
-            let rows = try await app.sql.raw("""
+            let rows = try await sql.raw("""
                 SELECT n.scene, m.labels::text AS labels
                 FROM nas_analysis n
                 JOIN media_observations m ON m.user_id = n.user_id AND m.sha256 = n.sha256
@@ -435,7 +487,7 @@ actor NASScorer {
                   AND n.models LIKE \(bind: "%scene=\(concepts.visionModel)%")
                   AND n.analyzed_at <= \(bind: cutoff)
                 ORDER BY n.analyzed_at DESC, n.sha256
-                LIMIT 500 OFFSET \(bind: offset)
+                LIMIT 500 OFFSET \(bind: seen)
                 """).all(decoding: Row.self)
             if rows.isEmpty { break }
             for row in rows {
@@ -447,38 +499,18 @@ actor NASScorer {
                 }
             }
             seen += rows.count
-            offset += rows.count
             try await Task.sleep(for: .milliseconds(20))
         }
 
         var thresholds: [String: Float] = [:]
+        var counts: [String: Int] = [:]
         for (c, id) in concepts.ids.enumerated() {
             if let threshold = SceneCalibration.threshold(logits: perLabel[c], positives: positives[c]) {
                 thresholds[id] = threshold
+                counts[id] = positives[c]
             }
         }
-        let sampled = seen
-        let counted = overlap
-        let rows = thresholds.keys.sorted().map { (label: $0, threshold: thresholds[$0]!, positives: positives[index[$0]!]) }
-        try await app.withPinnedConnection { sql in
-            try await sql.raw("BEGIN").run()
-            do {
-                try await sql.raw("DELETE FROM nas_calibration").run()
-                for row in rows {
-                    try await sql.raw("""
-                        INSERT INTO nas_calibration (label, threshold, positives, overlap)
-                        VALUES (\(bind: row.label), \(bind: row.threshold), \(bind: row.positives), \(bind: counted))
-                        """).run()
-                }
-                try await sql.raw("COMMIT").run()
-            } catch {
-                try? await sql.raw("ROLLBACK").run()
-                throw error
-            }
-        }
-        calibration = SceneCalibration(thresholds: thresholds)
-        calibratedOverlap = counted
-        app.logger.info("analysis: calibrated \(thresholds.count) of \(concepts.ids.count) labels against \(sampled) photos a phone also analyzed")
+        return (thresholds, counts, seen)
     }
 }
 

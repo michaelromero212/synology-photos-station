@@ -78,13 +78,14 @@ struct AlbumTitlesCommand: AsyncCommand {
         for line in Self.differences(from: before, to: lines) + ["", moments] { context.console.print(line) }
     }
 
-    /// How many photos the NAS read each moment in, for judging the bars in
-    /// `CurationVocabulary.moments` on a real library: nothing to set them by
+    /// How many photos the NAS read each moment and each occasion in, for
+    /// judging the bars in `CurationVocabulary.moments` and `occasions` on a
+    /// real library: nothing to set them by
     /// comes from the devices, which have no word for these. From the tables
     /// `titles` made.
     static func moments(on sql: any SQLDatabase) async throws -> String {
         struct Row: Decodable { let id: String; let sure: Int; let maybe: Int }
-        let words = CurationVocabulary.momentLabels.sorted()
+        let words = CurationVocabulary.momentLabels.union(CurationVocabulary.occasionLabels).sorted()
         let rows = try await sql.raw("""
             SELECT l->>'id' AS id,
                    (count(*) FILTER (WHERE (l->>'confidence')::real >= 0.8))::int AS sure,

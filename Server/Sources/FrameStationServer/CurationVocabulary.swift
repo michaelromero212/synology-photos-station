@@ -39,7 +39,10 @@ enum CurationVocabulary {
     ///    the cake or opening their presents, a graduate in the cap and gown,
     ///    a bride and groom: what says whose day it was (his ask,
     ///    2026-12-30). See `moments`.
-    static let version = 7
+    /// 8: occasions Vision has no word for, which only the NAS reads: a
+    ///    recital, a baby shower, the first day of school, a pumpkin patch.
+    ///    See `occasions`.
+    static let version = 8
 
     // MARK: - Labels to tags
 
@@ -217,6 +220,38 @@ enum CurationVocabulary {
         "blowing_candles", "birthday_person", "opening_presents", "graduate", "bride_and_groom",
     ]
 
+    /// Whole occasions, each read as one. Vision has no word for any of them,
+    /// so they come from the NAS's labels alone (`occasionLabels`), and the
+    /// phone's reading of a day neither finds one nor rules it out. See
+    /// `CollectionsController.DayEvidence.count`.
+    ///
+    /// The bars were set on 8,190 public photographs (Open Images), labeled by
+    /// people: each is where the occasion was found and what looks most like
+    /// it wasn't, a wedding for a baptism or a concert for a recital.
+    static let occasions: [Rule] = [
+        Rule("baptism", strong: ["church_baptism": 0.9]),
+        Rule("communion", strong: ["first_communion": 0.9]),
+        Rule("quinceanera", strong: ["quinceanera_party": 0.9]),
+        Rule("prom", strong: ["school_prom": 0.9]),
+        Rule("baby_shower", strong: ["baby_shower_party": 0.7]),
+        Rule("new_baby", strong: ["newborn_in_hospital": 0.8]),
+        Rule("recital", strong: ["music_recital": 0.9, "dance_recital": 0.8]),
+        Rule("first_day_of_school", strong: ["child_first_day_of_school": 0.9]),
+        Rule("science_fair", strong: ["school_science_fair": 0.7]),
+        Rule("pumpkin_patch", strong: ["pumpkin_patch_visit": 0.6]),
+        Rule("egg_hunt", strong: ["easter_egg_hunt": 0.9]),
+        Rule("county_fair", strong: ["county_fairgrounds": 0.8]),
+        Rule("cookout", strong: ["backyard_barbecue": 0.8]),
+        Rule("picnic", strong: ["family_picnic": 0.7]),
+    ]
+
+    /// The tags only the NAS's reading can give.
+    static let occasionTags: Set<String> = Set(occasions.map(\.tag))
+
+    /// The labels they come from. A photo is found in search by the occasion
+    /// it earned, never by a label that fell short of one.
+    static let occasionLabels: Set<String> = Set(occasions.flatMap(\.strong.keys))
+
     /// Labels that mark a photo as a record rather than a picture, tagged
     /// `utility`.
     ///
@@ -240,7 +275,7 @@ enum CurationVocabulary {
             thresholds.filter { confidence[$0.key, default: 0] >= $0.value }.map(\.key)
         }
         var tags: [String] = []
-        for rule in rules + moments where !meets(rule.strong).isEmpty
+        for rule in rules + moments + occasions where !meets(rule.strong).isEmpty
             || (meets(rule.supporting).count >= 2 && meets(rule.unless).isEmpty) {
             tags.append(rule.tag)
         }
@@ -263,7 +298,8 @@ enum CurationVocabulary {
     /// sure of. Stored as `media_observations.terms`, indexed.
     static func terms(labels: [ObservedLabel], tags: [String]) -> [String] {
         var terms = Set(tags.filter { !unsearchable.contains($0) })
-        for label in labels where label.confidence >= searchConfidence && !momentLabels.contains(label.id) {
+        for label in labels where label.confidence >= searchConfidence
+            && !momentLabels.contains(label.id) && !occasionLabels.contains(label.id) {
             terms.insert(label.id)
         }
         return terms.sorted()
@@ -302,11 +338,12 @@ enum CurationVocabulary {
     static let suggestionGroups: [[String]] = [
         // Occasions.
         ["birthday", "christmas", "halloween", "easter", "wedding", "graduation",
-         "fireworks", "concert", "parade"],
+         "fireworks", "concert", "parade", "recital", "baby_shower", "first_day_of_school",
+         "egg_hunt"],
         // Days out.
         ["beach", "pool", "snow", "hiking", "camping", "boating", "amusement_park",
          "zoo", "aquarium", "museum", "playground", "park", "farm", "fishing",
-         "skiing", "sledding"],
+         "skiing", "sledding", "pumpkin_patch", "county_fair", "picnic", "cookout"],
         // Sports and the like.
         ["sports", "soccer", "baseball", "softball", "basketball", "football",
          "volleyball", "hockey", "tennis", "golf", "gymnastics", "dancing", "ballet",
@@ -360,7 +397,7 @@ enum CurationVocabulary {
 
     /// Names that Vision's own spelling of a term doesn't give.
     static let displayNames: [String: String] = [
-        "sunset_sunrise": "Sunset",
+        "sunset_sunrise": "Sunset", "quinceanera": "Quinceañera",
     ]
 
     /// `birthday_cake` → "Birthday cake".
@@ -387,16 +424,47 @@ enum CurationVocabulary {
         /// in an afternoon of photographs; a beach day is the beach all day.
         let minShare: Double
         let minPhotos: Int
+        /// The part of the year it happens in, or nil for any day: a field of
+        /// pumpkins in April is a field.
+        let season: Season?
 
         init(
             _ tag: String, _ title: String, trip: String? = nil,
-            share: Double, photos: Int = 3
+            share: Double, photos: Int = 3, in season: Season? = nil
         ) {
             self.tag = tag
             self.title = title
             self.tripTitle = trip
             self.minShare = share
             self.minPhotos = photos
+            self.season = season
+        }
+    }
+
+    /// A part of the year, as the month and day (`MM-dd`) it runs from and to,
+    /// on each side of the equator: school starts in August in Ohio and in
+    /// January in Sydney. Wide enough for the countries on each side, since
+    /// it's there to rule out a mistake and not to find anything.
+    struct Season: Sendable {
+        let north: ClosedRange<String>
+        let south: ClosedRange<String>
+
+        init(_ north: ClosedRange<String>, south: ClosedRange<String>? = nil) {
+            self.north = north
+            self.south = south ?? north
+        }
+
+        /// How much of the year it is.
+        var share: Double {
+            let day = { (stamp: String) -> Double in
+                (Double(stamp.prefix(2)) ?? 1) * 30.44 + (Double(stamp.suffix(2)) ?? 1)
+            }
+            return min(1, (day(north.upperBound) - day(north.lowerBound) + 1) / 365.25)
+        }
+
+        /// Whether a day (`yyyy-MM-dd`) falls in it.
+        func contains(_ day: String, isSouth: Bool) -> Bool {
+            (isSouth ? south : north).contains(String(day.dropFirst(5)))
         }
     }
 
@@ -406,6 +474,16 @@ enum CurationVocabulary {
         Event("wedding", "Wedding", trip: "Wedding", share: 0.15),
         Event("graduation", "Graduation", trip: "Graduation", share: 0.1, photos: 2),
         Event("birthday", "Birthday party", share: 0.1, photos: 2),
+        // See `milestones`.
+        Event("baptism", "Baptism", share: 0.2),
+        Event("communion", "First Communion", share: 0.2),
+        Event("quinceanera", "Quinceañera", share: 0.2),
+        Event("prom", "Prom", share: 0.25, in: Season("03-15"..."06-30", south: "09-01"..."12-20")),
+        Event("baby_shower", "Baby shower", share: 0.15),
+        Event("new_baby", "New baby", share: 0.2),
+        Event("recital", "Recital", share: 0.2),
+        Event("first_day_of_school", "First day of school", share: 0.2,
+              in: Season("07-15"..."09-30", south: "01-10"..."03-10")),
         Event("concert", "Concert", share: 0.25),
         Event("soccer", "Soccer game", share: 0.25),
         Event("baseball", "Baseball game", share: 0.25),
@@ -424,6 +502,14 @@ enum CurationVocabulary {
         Event("climbing", "Climbing", share: 0.25),
         Event("fishing", "Fishing", trip: "Fishing trip", share: 0.25),
         Event("sports", "Game day", share: 0.3, photos: 4),
+        Event("science_fair", "Science fair", share: 0.25),
+        Event("pumpkin_patch", "Pumpkin patch", share: 0.2,
+              in: Season("09-01"..."11-15", south: "03-01"..."11-15")),
+        Event("egg_hunt", "Egg hunt", share: 0.2, in: Season("03-01"..."05-15")),
+        // The days before the night itself, and the party the weekend after.
+        // Halloween is a holiday.
+        Event("halloween", "Halloween fun", share: 0.3, photos: 4, in: Season("10-10"..."11-05")),
+        Event("county_fair", "County fair", share: 0.2),
         Event("amusement_park", "Amusement park", trip: "Theme park trip", share: 0.2),
         Event("zoo", "A day at the zoo", share: 0.2),
         Event("aquarium", "The aquarium", share: 0.2),
@@ -436,15 +522,37 @@ enum CurationVocabulary {
         Event("lake", "Lake day", trip: "Lake trip", share: 0.3),
         Event("pool", "Pool day", share: 0.3),
         Event("boating", "Boating", trip: "Boating trip", share: 0.3),
+        Event("cookout", "Cookout", share: 0.25),
+        Event("picnic", "Picnic", share: 0.25),
     ]
 
     /// What makes a day what it was however little of it it took: a
     /// birthday is a few minutes of candles in an afternoon.
     static let lifeEvents: Set<String> = ["wedding", "graduation", "birthday"]
 
+    /// What a day is remembered for next after those, so ahead of anything it
+    /// was besides: the recital rather than the concert the phone's one word
+    /// for a stage made of it, and the first day of school rather than the
+    /// game that evening.
+    static let milestones: Set<String> = [
+        "baptism", "communion", "quinceanera", "prom", "baby_shower", "new_baby", "recital",
+        "first_day_of_school",
+    ]
+
+    /// What a wedding's own signs are also true of: a gown, a church, a cake
+    /// and everyone in their best clothes. Where a day clears both, the one
+    /// more of its photos show is the one it was.
+    static let likeAWedding: Set<String> = [
+        "graduation", "baptism", "communion", "quinceanera", "prom",
+    ]
+
     /// Says only that a game was played, so it names a day only when
     /// nothing else can.
     static let anyGame = "sports"
+
+    /// What goes on beside most days out, so it names a day only when
+    /// nothing else can: lunch on the beach is a beach day.
+    static let besides: Set<String> = ["cookout", "picnic", anyGame]
 
     /// The events the family's photos in a shared library can make an album
     /// of on your page, about someone else's day: what people come together
@@ -455,6 +563,8 @@ enum CurationVocabulary {
         "wedding", "graduation", "birthday", "concert", "parade",
         "soccer", "baseball", "softball", "basketball", "football", "volleyball",
         "hockey", "gymnastics", anyGame,
+        "baptism", "communion", "quinceanera", "prom", "baby_shower", "new_baby", "recital",
+        "egg_hunt",
     ]
 
     /// Everyday outings. A day at the pool is worth an album of your own, and
@@ -466,6 +576,8 @@ enum CurationVocabulary {
         "beach", "lake", "pool", "bowling", "hiking", "museum", "aquarium", "zoo",
         "fishing", "golf", "tennis", "camping", "snow", "boating",
         "ice_skating", "roller_skating", "go_karts", "climbing", "amusement_park",
+        "first_day_of_school", "science_fair", "pumpkin_patch", "halloween", "county_fair",
+        "cookout", "picnic",
     ]
 
     /// What a day, or a trip, was.
@@ -473,26 +585,31 @@ enum CurationVocabulary {
     /// A wedding, a graduation or a birthday first, in that order, however
     /// little of the day it took, with one exception: a graduation and a
     /// wedding both run to gowns, ceremonies and people in their best
-    /// clothes, so where both clear, the one more of the photos show is the
-    /// one it was.
+    /// clothes, as a baptism or a prom does, so where both clear, the one more
+    /// of the photos show is the one it was. Then `milestones`.
     ///
     /// Otherwise what most of the photos show, of everything that cleared its
     /// bar: the theme is what the day was about, not whichever rule came
     /// first. A lake day whose life jackets looked sporty was "Game day" when
     /// the first rule won (his library, 2026-11-11). Ties go to the earlier
-    /// in `events`, and "Game day" only names a day nothing else does.
+    /// in `events`, and what goes on beside anything (`besides`) only names a
+    /// day nothing else does, "Game day" last of all.
     static func event(clearing: (Event) -> Bool, count: (String) -> Int) -> Event? {
         let cleared = events.filter(clearing)
+        // `max` keeps the first of equals, so a tie goes to the earlier.
+        func most(_ isOne: (String) -> Bool) -> Event? {
+            cleared.filter { isOne($0.tag) }.max { count($0.tag) < count($1.tag) }
+        }
         if let first = cleared.first(where: { lifeEvents.contains($0.tag) }) {
-            if first.tag == "wedding",
-               let graduation = cleared.first(where: { $0.tag == "graduation" }),
-               count("graduation") >= count("wedding") {
-                return graduation
+            if first.tag == "wedding", let other = most(likeAWedding.contains),
+               count(other.tag) >= count("wedding") {
+                return other
             }
             return first
         }
-        // `max` keeps the first of equals, so a tie goes to the earlier.
-        return cleared.filter { $0.tag != anyGame }.max { count($0.tag) < count($1.tag) }
+        return most(milestones.contains)
+            ?? most { !besides.contains($0) }
+            ?? most { besides.contains($0) && $0 != anyGame }
             ?? cleared.first { $0.tag == anyGame }
     }
 
@@ -550,20 +667,24 @@ enum CurationVocabulary {
         case .date, .named:
             let birthdayTitle = pattern.title.lowercased().split { !$0.isLetter }.contains("birthday")
             return birthdayEvent || birthdayTitle ? ["birthday"] : []
-        case .holiday(let family):
-            switch family {
-            case "Christmas", "Christmas Eve": return ["christmas"]
-            case "New Year's", "New Year's Eve", "New Year's Day": return ["fireworks", "celebration"]
-            case "Halloween": return ["halloween"]
-            case "Easter": return ["easter"]
-            case "Fourth of July": return ["fireworks", "flag"]
-            case "Thanksgiving": return ["meal", "gathering"]
-            case "Mother's Day": return ["flowers", "gathering"]
-            case "Father's Day": return ["gathering"]
-            case "Valentine's Day": return ["flowers", "celebration"]
-            case "Memorial Day", "Labor Day": return ["flag", "gathering"]
-            default: return []
-            }
+        case .holiday(let family): return coverSigns(ofHoliday: family)
+        }
+    }
+
+    /// The same for a holiday by name, or its family's.
+    static func coverSigns(ofHoliday name: String) -> [String] {
+        switch name {
+        case "Christmas", "Christmas Eve": return ["christmas"]
+        case "New Year's", "New Year's Eve", "New Year's Day": return ["fireworks", "celebration"]
+        case "Halloween": return ["halloween"]
+        case "Easter": return ["easter"]
+        case "Fourth of July": return ["fireworks", "flag"]
+        case "Thanksgiving": return ["meal", "gathering"]
+        case "Mother's Day": return ["flowers", "gathering"]
+        case "Father's Day": return ["gathering"]
+        case "Valentine's Day": return ["flowers", "celebration"]
+        case "Memorial Day", "Labor Day": return ["flag", "gathering"]
+        default: return []
         }
     }
 

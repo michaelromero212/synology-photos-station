@@ -177,7 +177,13 @@ struct YearlyPatterns {
     /// because of them. See `family(of:)`.
     static let gatherings: Set<String> = ["Christmas", "New Year's", "Thanksgiving", "Easter", "Fourth of July"]
     /// Events that don't come round: the next wedding is somebody else's.
-    static let oneOffEvents: Set<String> = ["wedding", "graduation"]
+    static let oneOffEvents: Set<String> = [
+        "wedding", "graduation", "baptism", "communion", "quinceanera", "prom", "baby_shower",
+        "new_baby",
+    ]
+    /// Events that come round as part of a holiday, which
+    /// has a card of its own.
+    static let holidayEvents: Set<String> = ["halloween", "egg_hunt"]
     /// What one tradition sends, and how many the page gets. Bounded, like
     /// the rest of the page, so the response doesn't grow forever.
     static let yearLimit = 25
@@ -390,7 +396,8 @@ struct YearlyPatterns {
         // from trips, which are their own thing, and from the days above.
         var occurrences: [Occurrence] = []
         let eventNumbers = events.compactMap { stamp, event -> (number: Int, tag: String)? in
-            guard !oneOffEvents.contains(event.tag), (days.counts[stamp] ?? 0) >= minimum,
+            guard !oneOffEvents.contains(event.tag), !holidayEvents.contains(event.tag),
+                  (days.counts[stamp] ?? 0) >= minimum,
                   !claimed.contains(stamp), !used.contains(stamp),
                   let number = CivilDay.number(stamp) else { return nil }
             return (number, event.tag)

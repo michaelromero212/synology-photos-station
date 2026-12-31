@@ -64,6 +64,14 @@ struct CurationController: RouteCollection {
         var nasPreview = false
         /// `users.people_enabled`: People, on or off.
         var people = true
+        /// How each rule has done in this person's library. See `SelfCheck`.
+        var checks: [String: SelfCheck] = [:]
+
+        /// The events the NAS isn't to find on its own here, and the ones it
+        /// has to be surer of.
+        func events(_ state: SelfCheck.State) -> Set<String> {
+            Set(checks.filter { $0.key.hasPrefix("event:") && $0.value.state == state }.map { String($0.key.dropFirst(6)) })
+        }
 
         /// Whether this space has People: the caller's own library, analyzed
         /// by the NAS, with People on.
@@ -97,9 +105,11 @@ struct CurationController: RouteCollection {
             let nas: String
             let nasPreview: Bool
             let people: Bool
+            let checks: String
         }
         let row = try await sql.raw("""
             SELECT u.curation_enabled AS enabled, u.curation_holidays AS holidays,
+                   COALESCE(to_jsonb(u)->'self_checks', '{}')::text AS checks,
                    u.nas_analysis AS nas, u.nas_preview AS "nasPreview", u.people_enabled AS people,
                    EXISTS (
                        SELECT 1 FROM spaces s
@@ -115,7 +125,8 @@ struct CurationController: RouteCollection {
             isPersonal: row?.isPersonal ?? false,
             nas: row?.nas ?? "off",
             nasPreview: row?.nasPreview ?? false,
-            people: row?.people ?? true
+            people: row?.people ?? true,
+            checks: SelfCheck.decode(row?.checks)
         )
     }
 
@@ -247,6 +258,7 @@ struct CurationController: RouteCollection {
                     try await sql.raw("""
                         UPDATE nas_faces SET embedding = NULL WHERE user_id = \(bind: userID)
                         """).run()
+                    try await SelfCheck.forget(userID, everything: false, on: sql)
                 }
                 try await sql.raw("COMMIT").run()
             } catch {
@@ -287,6 +299,7 @@ struct CurationController: RouteCollection {
         try await req.sql.raw("""
             DELETE FROM people WHERE user_id = \(bind: device.userID)
             """).run()
+        try await SelfCheck.forget(device.userID, everything: true, on: req.sql)
         req.logger.info("curation: deleted a person's analysis data")
         return .noContent
     }

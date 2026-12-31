@@ -8,6 +8,17 @@ extension NameOccasionRequest: @retroactive Content {}
 extension RestoreAssetsRequest: @retroactive Content {}
 extension PurgeAssetsRequest: @retroactive Content {}
 
+extension CollectionSummary {
+    /// The same card under the name the person gave it.
+    func named(_ name: String) -> CollectionSummary {
+        CollectionSummary(
+            kind: kind, key: key, title: name, subtitle: subtitle, count: count,
+            coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: true,
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition, spaceID: spaceID
+        )
+    }
+}
+
 /// The Albums page, assembled from what the library already knows.
 ///
 /// Every collection here is arithmetic over columns filled in at import — dates,
@@ -159,11 +170,13 @@ struct CollectionsController: RouteCollection {
             )
             : nil
 
-        let evidence = curation.enabled && curation.isPersonal
-            ? try await dayEvidence(
-                spaceID: spaceID, userID: userID, source: curation.source, on: sql
-            )
-            : [:]
+        // Kept as they were shown, so improving the rules below never makes
+        // an album someone knows disappear. See `CuratedAlbums`.
+        let keeper = CuratedAlbums(
+            spaceID: spaceID, userID: userID, sql: sql, logger: logger,
+            persists: curation.persistsAlbums && !asked.report
+        )
+        let saved = await keeper.load()
 
         // The holiday table is built for the years the library actually holds
         // and no others. Trips need it too now: a short trip over a holiday is
@@ -173,31 +186,19 @@ struct CollectionsController: RouteCollection {
         // a holiday the devices have looked at has to look like itself.
         let years = try await libraryYears(spaceID: spaceID, on: sql)
         let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
-        let primaryHolidays = Self.evidenced(calendar, by: evidence)
-        var events = Self.events(in: evidence, excluding: primaryHolidays)
-        // What the devices missed and the NAS plainly saw. See
-        // `missedLifeEvents`.
-        if curation.readsBoth {
-            events.merge(
-                try await missedLifeEvents(
-                    events: events, calendar: calendar, evidence: evidence,
-                    spaceID: spaceID, userID: userID, on: sql
-                ),
-                uniquingKeysWith: { _, missed in missed }
+        let reading = curation.enabled && curation.isPersonal
+            ? try await read(
+                spaceID: spaceID, userID: userID, curation: curation, calendar: calendar,
+                saved: saved ?? [], on: sql
             )
-        }
+            : Reading(holidays: calendar)
+        let evidence = reading.days
+        let primaryHolidays = reading.holidays
+        let events = reading.events
 
         let onThisDay = try await onThisDayCollections(
             spaceID: spaceID, today: today, userID: userID, on: sql
         )
-        // Kept as they were shown, so improving the rules below never makes
-        // an album someone knows disappear. See `CuratedAlbums`.
-        let keeper = CuratedAlbums(
-            spaceID: spaceID, userID: userID, sql: sql, logger: logger,
-            persists: curation.persistsAlbums && !asked.report
-        )
-        let saved = await keeper.load()
-
         // Every trip the library holds, for the ones a family takes every
         // year (see `tripTraditions`); the page and See All show the latest.
         // A trip over a holiday a family travels for is that holiday's,
@@ -229,21 +230,31 @@ struct CollectionsController: RouteCollection {
         // and a Christmas spent away is already in the trip's name.
         let claimed = Set(trips.flatMap { Self.days(inKey: $0.key) })
 
-        let named = try await occasionNames(
+        let names = try await occasionNames(
             spaceID: spaceID, userID: userID, years: years, on: sql
         )
+        let named = names.days
+        // A name typed on a trip's card is the trip's from then on. Its own
+        // title stays underneath, for what reads the place or the year out of
+        // it: an anniversary, or the trip a family takes every July.
+        func byName(_ trip: CollectionSummary) -> CollectionSummary {
+            guard trip.kind == .trip, trip.spaceID == nil,
+                  let name = names.ofTrip(trip.key) else { return trip }
+            return trip.named(name)
+        }
         // What of each event day was the event, so its album is the party and
         // not the morning at the pool before it. See `EventScope`.
         let scope = curation.enabled && curation.isPersonal
             ? try await Self.eventScope(
                 spaceID: spaceID, userID: userID, source: curation.source, both: curation.readsBoth,
-                events: events, named: named, on: sql
+                events: events, filled: reading.filled, named: named, on: sql
             )
             : EventScope()
         // Who is in each day's photos, for the names below. Alongside the
         // rest, as `peopleFound` is.
+        let whoseShown = CuratedAlbums.whose(in: saved ?? [])
         async let whoFound: NamedPeople = curation.showsPeople
-            ? Self.namedPeople(spaceID: spaceID, userID: userID, scope: scope, on: sql)
+            ? Self.namedPeople(spaceID: spaceID, userID: userID, scope: scope, shown: whoseShown, on: sql)
             : NamedPeople()
 
         // Events and trips keep the primary reading. For holidays alone, the
@@ -255,17 +266,11 @@ struct CollectionsController: RouteCollection {
                 primaryHolidays[day] == nil && events[day] == nil &&
                     (evidence[day]?.total ?? 0) > 0 && CurationVocabulary.clearHolidayEvidence[name] != nil
             }
-            if !rejected.isEmpty {
-                let nas = try await dayEvidence(
-                    spaceID: spaceID, userID: userID, source: .nas,
-                    days: Array(rejected.keys), on: sql
-                )
-                for (day, name) in rejected {
-                    guard let rules = CurationVocabulary.clearHolidayEvidence[name],
-                          nas[day]?.meets(rules) == true else { continue }
-                    holidays[day] = name
-                    rescued.insert(day)
-                }
+            for (day, name) in rejected {
+                guard let rules = CurationVocabulary.clearHolidayEvidence[name],
+                      reading.nas[day]?.meets(rules) == true else { continue }
+                holidays[day] = name
+                rescued.insert(day)
             }
         }
 
@@ -293,12 +298,11 @@ struct CollectionsController: RouteCollection {
                 named: named, showEvents: curation.enabled, showHolidays: curation.holidays,
                 // A holiday shown on its date alone is the person's analysis
                 // still to come, which can withdraw it.
-                unseen: Set(calendar.filter { Self.looksLike($1, on: $0, by: evidence) == nil }.keys),
+                unseen: Set(calendar.filter { Self.looksLike($1, on: $0, by: reading.evidence) == nil }.keys),
                 unlike: Set(calendar.keys).subtracting(cardHolidays.keys),
                 // A kept event album on one of these has lost its reason.
-                noEvent: Set(evidence.filter { day, seen in
-                    seen.isAnalyzed && events[day] == nil && cardHolidays[day] == nil
-                }.keys)
+                noEvent: reading.noEvent.subtracting(cardHolidays.keys),
+                byNAS: reading.filled
             ),
             limit: occasionsLimit
         )
@@ -410,7 +414,7 @@ struct CollectionsController: RouteCollection {
         // Christmas 2012 is from a trip far older than those. And every day
         // named or seen to be an event, for the same reason.
         let featuredDays = FeaturedDays(
-            trips: trips + everyTrip, occasions: occasions, holidays: holidays,
+            trips: (trips + everyTrip).map(byName), occasions: occasions, holidays: holidays,
             awayHolidays: tripHolidays, home: tripsFound.away.values.lazy.compactMap(\.home).first,
             named: named, events: events
         )
@@ -467,12 +471,14 @@ struct CollectionsController: RouteCollection {
             // it, however old it is. See `FeaturedDays`.
             let occasion = occasionByKey[card.key]
                 ?? (photoDays.contains(card.key) ? featuredDays.occasion(of: card) : nil)
-            return Self.naming(card, people: whoIsWho, occasion: occasion)
+            return Self.naming(byName(card), people: whoIsWho, occasion: occasion)
         }
 
         // Your own occasions that were part of a trip of theirs you were on
         // are that trip's now, as they are when the trip is yours.
-        let listedTrips = family.map { unfeaturedTrips + $0.trips } ?? unfeaturedTrips
+        // A trip worth naming is worth listing; see `weight`.
+        let ownTrips = unfeaturedTrips.map { names.ofTrip($0.key) == nil ? $0 : $0.named($0.title) }
+        let listedTrips = family.map { ownTrips + $0.trips } ?? ownTrips
         let listedOccasions = family.map { family in
             unfeaturedOccasions.filter { !family.inTrips.contains($0.summary.key) } + family.occasions
         } ?? unfeaturedOccasions
@@ -491,6 +497,14 @@ struct CollectionsController: RouteCollection {
             Array((occasions.filter { !family.inTrips.contains($0.summary.key) } + family.occasions)
                 .sorted { $0.summary.key > $1.summary.key }.prefix(occasionsLimit))
         }.map { $0.map { mark(yearMarked($0.summary)) } } ?? occasions.map { mark(yearMarked($0.summary)) }
+        // Whose each was, for the next page to hold to.
+        await keeper.remember(
+            Dictionary(
+                allOccasionCards.filter { $0.card.spaceID == nil }.map { ($0.card.key, $0.whose) },
+                uniquingKeysWith: { first, _ in first }
+            ),
+            saved: saved
+        )
         let featuredCards = featured.map(mark)
         let traditionCards = overTheYears.map { Self.naming($0, people: whoIsWho) }
         let wideTripCards = Self.featuredTrips(
@@ -522,40 +536,82 @@ struct CollectionsController: RouteCollection {
         let pictured = try await Self.photosOf(
             askedPeople, on: askedDays, spaceID: spaceID, userID: userID, scope: scope, on: sql
         )
-        // A birthday, a graduation or a wedding that names no one still opens
-        // on its moment, where one shows somebody's face.
-        let unnamedMoments = Set(cards.filter { $0.people.isEmpty && $0.card.spaceID == nil }
-            .flatMap { Self.days(inKey: $0.card.key) }
-            .flatMap { scope.momentPhotos[$0] ?? [] })
-        let momentGrades = try await Self.coverGrades(
-            of: unnamedMoments, userID: userID, faces: curation.showsPeople, on: sql
+        // What each card could show besides the few it came with, and what
+        // it's about: an event's own photos, a holiday's tree, every day of a
+        // trip rather than its last. See CardCovers.swift.
+        let signsOfYear = Dictionary(
+            traditions.flatMap { tradition in
+                tradition.years.compactMap { year in
+                    year.coverAssetIDs.first.flatMap { signs[tradition.id]?[$0] }.map { (year.key, $0) }
+                }
+            },
+            uniquingKeysWith: { first, _ in first }
         )
+        let dayCovers = Dictionary(found.rows.map { ($0.day, $0.coverAssetIDs) }, uniquingKeysWith: { first, _ in first })
+        func offered(_ card: CollectionSummary) -> (photos: [UUID], signs: [String], moment: Bool) {
+            let days = Self.days(inKey: card.key)
+            var photos = card.coverAssetIDs
+            switch card.kind {
+            case .trip, .anniversary:
+                let each = days.compactMap { tripsFound.away[$0]?.coverAssetIDs }
+                let turns = (0..<3).flatMap { turn in each.compactMap { $0.dropFirst(turn).first } }
+                photos += Self.spread(turns, to: Self.coverPerTrip)
+                let event = Self.tripEvent(days: days, evidence: evidence)
+                return (photos, event.map { [$0.tag] } ?? [], false)
+            case .day:
+                if let event = days.lazy.compactMap({ events[$0] }).first {
+                    photos += Self.spread(days.flatMap { scope.covers[$0] ?? [] }, to: Self.coverPerDay)
+                    return (photos, [event.tag], CurationVocabulary.lifeEvents.contains(event.tag))
+                }
+                guard let holiday = days.lazy.compactMap({ cardHolidays[$0] }).first else { return (photos, [], false) }
+                let shows = (signsOfYear[card.key] ?? [])
+                    .sorted { ($0.priority, $0.confidence, $1.seed) > ($1.priority, $1.confidence, $0.seed) }
+                photos += days.flatMap { dayCovers[$0] ?? [] } + shows.prefix(Self.coverPerDay).map(\.id)
+                return (photos, CurationVocabulary.coverSigns(ofHoliday: holiday), false)
+            default:
+                return (photos, [], false)
+            }
+        }
+        // A featured photo is the photo it is, and the family's cards show
+        // theirs.
+        func choosesCover(_ card: CollectionSummary) -> Bool {
+            card.spaceID == nil && !card.isFeaturedPhoto && !card.coverAssetIDs.isEmpty
+        }
+        let ownCards = curation.enabled && curation.isPersonal ? cards.map(\.card).filter(choosesCover) : []
+        let offers = Dictionary(ownCards.map { ($0.id, offered($0)) }, uniquingKeysWith: { first, _ in first })
+        let shots = try await Self.coverShots(
+            of: Set(offers.values.flatMap(\.photos)), userID: userID, faces: curation.showsPeople, on: sql
+        )
+        let everyone = Set(whoIsWho.firstDay.keys)
+        var coversOf: [String: [UUID]] = [:]
+        for card in ownCards where coversOf[card.id] == nil {
+            guard let offer = offers[card.id] else { continue }
+            var once = Set<UUID>()
+            let ranked = Self.rankedCovers(
+                offer.photos.filter { once.insert($0).inserted }.compactMap { shots[$0] },
+                signs: offer.signs, moment: offer.moment, people: everyone, close: whoIsWho.close,
+                current: card.coverAssetIDs.first
+            )
+            guard let best = ranked.first, best != card.coverAssetIDs.first else { continue }
+            coversOf[card.id] = Array(([best] + card.coverAssetIDs.filter { $0 != best }).prefix(Self.coverDepth))
+        }
         func shown(_ named: Named) -> CollectionSummary {
             let card = named.card
-            let isPhoto = card.kicker == CollectionSummary.featuredPhotoKicker
-            guard !named.people.isEmpty else {
-                guard card.kind == .day, card.spaceID == nil, !isPhoto else { return card }
-                let covers = Self.leading(
-                    card.coverAssetIDs, with: Self.days(inKey: card.key).flatMap { scope.momentPhotos[$0] ?? [] },
-                    grades: momentGrades
-                )
-                return covers == card.coverAssetIDs ? card : card.withCovers(covers, versions: nil)
-            }
+            // Whoever it names, and otherwise the best there is.
             let covers = Self.showing(
                 named.people, covers: card.coverAssetIDs, days: Self.days(inKey: card.key),
-                photos: pictured, scope: scope, theMoment: !isPhoto
-            )
+                photos: pictured, scope: scope, theMoment: !card.isFeaturedPhoto
+            ) ?? coversOf[card.id] ?? card.coverAssetIDs
             return covers == card.coverAssetIDs ? card : card.withCovers(covers, versions: nil)
         }
         func shown(_ tradition: Tradition, naming named: [String: [UUID]]) -> Tradition {
-            guard !named.isEmpty else { return tradition }
             let years = tradition.years.map { year in shown(Named(card: year, people: named[year.key] ?? [])) }
             let covers = named[tradition.id].map { people in
                 Self.showing(
                     people, covers: tradition.coverAssetIDs,
                     days: tradition.years.flatMap { Self.days(inKey: $0.key) }, photos: pictured, scope: scope,
                     signs: signs[tradition.id] ?? [:]
-                )
+                ) ?? tradition.coverAssetIDs
             } ?? tradition.coverAssetIDs
             return Tradition(
                 id: tradition.id, title: tradition.title, subtitle: tradition.subtitle,
@@ -671,6 +727,10 @@ struct CollectionsController: RouteCollection {
         /// What's written in each party's photos of the cake, by day: the
         /// numbers the owner's devices read in each. See `writtenAge`.
         var writing: [String: [CakeWriting]] = [:]
+        /// When they were born, by the cakes of several years. See `Births`.
+        var births = Births()
+        /// The owner's own people. See `closest`.
+        var close: Set<UUID> = []
         var isEmpty: Bool { byDay.isEmpty }
 
         func isSettled(on days: [String]) -> Bool { days.contains(where: settled.contains) }
@@ -701,8 +761,11 @@ struct CollectionsController: RouteCollection {
         let people: Set<UUID>
     }
 
+    /// `shown` is whose each event was the last time the page said. See
+    /// `CuratedAlbums.whose`.
     static func namedPeople(
-        spaceID: UUID, userID: UUID, scope: EventScope = EventScope(), on sql: any SQLDatabase
+        spaceID: UUID, userID: UUID, scope: EventScope = EventScope(), shown: [String: [UUID]] = [:],
+        on sql: any SQLDatabase
     ) async throws -> NamedPeople {
         struct Row: Decodable {
             let day: String
@@ -742,7 +805,9 @@ struct CollectionsController: RouteCollection {
             ))
             if row.day < people.firstDay[row.personID, default: "9999"] { people.firstDay[row.personID] = row.day }
         }
-        try await findWhoseDays(&people, userID: userID, scope: scope, on: sql)
+        people.close = closest(byDay: people.byDay)
+        try await findWhoseDays(&people, userID: userID, scope: scope, shown: shown, on: sql)
+        people.births = Births(parties: people.birthdays, people: people)
         return people
     }
 
@@ -750,7 +815,8 @@ struct CollectionsController: RouteCollection {
     /// what the photos of a birthday's cake have written in them, for how old
     /// they turned (see `writtenAge`). The rules are in WhoseDay.swift.
     static func findWhoseDays(
-        _ people: inout NamedPeople, userID: UUID, scope: EventScope, on sql: any SQLDatabase
+        _ people: inout NamedPeople, userID: UUID, scope: EventScope, shown: [String: [UUID]] = [:],
+        on sql: any SQLDatabase
     ) async throws {
         let theirs = scope.showing.filter { day, _ in
             scope.tags[day].map { CurationVocabulary.lifeEvents.contains($0) || games[$0] != nil } ?? false
@@ -812,6 +878,25 @@ struct CollectionsController: RouteCollection {
         people.comingRound = Birthdays(parties: birthdays(knowing: Birthdays()).mapValues(\.id))
         for (day, person) in birthdays(knowing: people.comingRound) {
             people.birthdays[day] = presence(person, on: day)
+        }
+
+        // A name the page has shown stays on its album while nothing says
+        // otherwise: a few more faces matched can turn a plain answer into a
+        // close one, and "Emma's Birthday" going back to "Birthday party" is
+        // the page changing its mind over nothing. It goes when the photos say
+        // it was someone else's, when her birthday turns out to be another
+        // time of year, and when the owner says that isn't her.
+        for (day, ids) in shown where theirs[day] != nil {
+            let still = ids.compactMap { id in people.byDay[day]?.first { $0.personID == id } }
+            guard !still.isEmpty, still.count == ids.count else { continue }
+            if scope.tags[day] == "birthday" {
+                guard people.birthdays[day] == nil, still.count == 1,
+                      cakes[day]?.seats.contains(where: { $0.person.id == ids[0] }) == true,
+                      !people.comingRound.isElsewhere(ids[0], on: day) else { continue }
+                people.birthdays[day] = still[0]
+            } else if people.whose[day] == nil {
+                people.whose[day] = still
+            }
         }
 
         // The numbers the owner's phone read in them: whole numbers from 1 to
@@ -891,12 +976,16 @@ struct CollectionsController: RouteCollection {
         "Christmas", "Christmas Eve", "Christmas Day", "Thanksgiving", "Easter", "Fourth of July",
     ]
 
-    /// Games that are somebody's: whoever the photos are of was playing.
+    /// Games that are somebody's: whoever the photos are of was playing. And
+    /// what else is one person's day, by the same rule.
     static let games: [String: String] = [
         "soccer": "Soccer Game", "baseball": "Baseball Game", "softball": "Softball Game",
         "basketball": "Basketball Game", "football": "Football Game", "volleyball": "Volleyball Game",
         "hockey": "Hockey Game", "tennis": "Tennis Match", "gymnastics": "Gymnastics Meet",
         "sports": "Game Day",
+        "recital": "Recital", "first_day_of_school": "First Day of School", "prom": "Prom",
+        "baptism": "Baptism", "communion": "First Communion", "quinceanera": "Quinceañera",
+        "baby_shower": "Baby Shower", "science_fair": "Science Fair",
     ]
 
     /// A card named for the people in it, and who it names.
@@ -908,6 +997,9 @@ struct CollectionsController: RouteCollection {
         /// and for a family's name ("Rivera Thanksgiving 2023"), which is
         /// everyone's.
         var people: [UUID] = []
+        /// Of those, whose event the title says it was, for the page to
+        /// remember. See `CuratedAlbums.remember`.
+        var whose: [UUID] = []
     }
 
     /// A trip or an occasion, named for the people in it where it plainly
@@ -946,6 +1038,13 @@ struct CollectionsController: RouteCollection {
             names.append(firstName(person.name))
             named.append(person.personID)
         }
+        // Three or more, as the family would say it. See `company`.
+        if let with = company(there, of: card.count) {
+            return Named(
+                card: card.withSubtitle([card.subtitle, "with \(with.phrase)"].compactMap { $0 }.joined(separator: " · ")),
+                people: with.people.map(\.personID)
+            )
+        }
         guard (1...2).contains(names.count) else { return Named(card: card) }
         let phrase = names.count == 1 ? "with \(names[0])" : "with \(names[0]) and \(names[1])"
         return Named(
@@ -967,6 +1066,14 @@ struct CollectionsController: RouteCollection {
             switch event.tag {
             case "birthday": theirs = [people.birthday(on: days, there: there, of: card.count)].compactMap { $0 }
             case "wedding": theirs = whose
+            // The baby, where the owner has said who that is: a child of the
+            // family first photographed that day.
+            case "new_baby":
+                theirs = there.ranked.filter { person in
+                    isChildLike(person.relation) && people.firstDay[person.personID].map(days.contains) == true
+                        && arrival(of: person.personID, people: people) != nil
+                }
+                guard theirs.count == 1 else { return nil }
             default:
                 theirs = whose.isEmpty && !people.isSettled(on: days)
                     ? [there.focus(of: card.count)].compactMap { $0 } : whose
@@ -981,11 +1088,14 @@ struct CollectionsController: RouteCollection {
                 title = "\(first)'s Graduation"
             case "wedding":
                 title = "\(theirs.map { firstName($0.name) }.joined(separator: " & "))'s Wedding"
+            case "new_baby":
+                title = "Welcoming \(first)"
             default:
                 guard let game = games[event.tag] else { return nil }
                 title = "\(first)'s \(game)"
             }
-            return Named(card: moved(card, to: title, from: event.title), people: theirs.map(\.personID))
+            let ids = theirs.map(\.personID)
+            return Named(card: moved(card, to: title, from: event.title), people: ids, whose: ids)
         }
         if isHoliday, card.title.hasPrefix(occasion) {
             if gatheringHolidays.contains(occasion), let family = there.familyWord {
@@ -1017,47 +1127,45 @@ struct CollectionsController: RouteCollection {
         return renamed
     }
 
-    /// How old a child of the family turned at their party on `days`: what's
-    /// written on the cake, where two photos of it say so, since that's the
-    /// family's own word and wins over anything worked out (decided
-    /// 2026-11-10); otherwise how long since they first appeared. Never for
-    /// a parent, a friend or the owner.
+    /// How old someone turned at their party on `days`, where the photos say.
+    ///
+    /// What's written on that day's cake, where two photos of it say so,
+    /// since that's the family's own word and wins over anything worked out
+    /// (decided 2026-11-10). Then the cakes of other years (`Births`), which
+    /// are the family's word too: where two other years agree on another age,
+    /// that day's number was a brother's candle or a street number. Then, for
+    /// a child of the family, how long since they first appeared.
+    ///
+    /// Never for the owner or anyone grown. Someone the owner hasn't said is
+    /// a child has an age only from the cakes of several years.
     static func turned(_ person: Presence, on days: [String], people: NamedPeople) -> Int? {
-        guard !person.isMe, isChildLike(person.relation) else { return nil }
-        return writtenAge(of: person, on: days, people: people)
-            ?? days.last.flatMap { age(of: person, on: $0, people: people) }
+        guard mayHaveAge(person), let day = days.last else { return nil }
+        let isChild = isChildLike(person.relation)
+        let byYears = days.lazy.compactMap { people.births.age(of: person.personID, on: $0) }.first
+        if let written = isChild ? writtenAge(of: person, on: days, people: people) : nil {
+            guard let byYears, byYears != written, people.births.isSure(of: person.personID, on: day)
+            else { return written }
+            return byYears
+        }
+        if let byYears { return byYears }
+        guard isChild, people.births.known[person.personID] == nil else { return nil }
+        return age(of: person, on: day, people: people)
     }
 
     /// The age written in the photos of a party's cake: a "2" candle, "Happy
     /// 2nd Birthday", a "TWO" banner (`PhotoAnalyzer.readNumbers`).
     ///
-    /// Counted over the photos of the cake that show them, or show no one the
-    /// owner named, so a sibling's cake at the same party doesn't count. The
-    /// number has to be in two of those at least, and in more of them than
-    /// any other number. One photo alone never decides it.
-    ///
-    /// Never younger than they've been in the library: a cousin in the photos
-    /// since 2019 isn't turning 1 in 2026, whatever a candle looked like. And
-    /// never a 4 on the Fourth of July, the day's own "Happy 4th".
+    /// The number has to be in two of its photos at least (see
+    /// `numbers(writtenFor:on:people:)`), and in more of them than any other
+    /// number. One photo alone never decides it. Never younger than they've
+    /// been in the library.
     static func writtenAge(of person: Presence, on days: [String], people: NamedPeople) -> Int? {
-        var photos: [Int: Int] = [:]
-        for day in days {
-            for photo in people.writing[day] ?? []
-            where photo.people.isEmpty || photo.people.contains(person.personID) {
-                for number in photo.numbers where !(number == 4 && day.hasSuffix("-07-04")) {
-                    photos[number, default: 0] += 1
-                }
-            }
-        }
-        let ranked = photos.sorted { ($0.value, $1.key) > ($1.value, $0.key) }
+        let ranked = numbers(writtenFor: person, on: days, people: people)
+            .sorted { ($0.value, $1.key) > ($1.value, $0.key) }
         guard let top = ranked.first, top.value >= 2,
-              ranked.count == 1 || ranked[1].value < top.value
+              ranked.count == 1 || ranked[1].value < top.value, let day = days.last,
+              !isTooYoung(top.key, for: person, on: day, people: people)
         else { return nil }
-        if let first = people.firstDay[person.personID].flatMap(CivilDay.number),
-           let party = days.last.flatMap(CivilDay.number),
-           Double(top.key) < (Double(party - first) / 365.2425).rounded(.down) {
-            return nil
-        }
         return top.key
     }
 
@@ -1067,9 +1175,7 @@ struct CollectionsController: RouteCollection {
     /// of years from then to within three weeks.
     static func age(of person: Presence, on day: String, people: NamedPeople) -> Int? {
         guard !person.isMe, let relation = person.relation, isChildLike(relation),
-              let first = people.firstDay[person.personID].flatMap(CivilDay.number),
-              let start = people.libraryFirstDay.flatMap(CivilDay.number),
-              let party = CivilDay.number(day), first - start >= 60
+              let first = arrival(of: person.personID, people: people), let party = CivilDay.number(day)
         else { return nil }
         let days = Double(party - first)
         let years = (days / 365.2425).rounded()
@@ -1404,7 +1510,7 @@ struct CollectionsController: RouteCollection {
         func title(of day: String, place: String?) -> String? {
             let year = String(day.prefix(4))
             if let trip = trip(of: day) {
-                guard let holiday = awayHolidays[day] else { return trip.title }
+                guard !trip.isNamed, let holiday = awayHolidays[day] else { return trip.title }
                 guard let word = CollectionsController.tripPlace(inTitle: trip.title) else { return "\(holiday) \(year)" }
                 let there = Destinations.place(titled: word).map(Whereabouts.init) ?? Whereabouts(name: word)
                 return "\(holiday) \(there.locative) \(year)"
@@ -2594,6 +2700,16 @@ struct CollectionsController: RouteCollection {
         var usable = 0
         /// How many usable photos carry each tag.
         var tags: [String: Int] = [:]
+        /// The same for the occasions only the NAS reads, and the pictures
+        /// their shares are of: the NAS's, whoever read the rest. See
+        /// `CurationVocabulary.occasions`.
+        var occasions: [String: Int] = [:]
+        var occasionsOf = 0
+        /// Read by the NAS, where the devices haven't looked at half of the
+        /// day. See `reading(devices:nas:)`.
+        var isFilled = false
+        /// South of the equator, where the year runs the other way around.
+        var isSouth = false
 
         /// Whether enough of the day has been looked at to trust what wasn't
         /// found in it. Until then a day keeps the rules it had before
@@ -2601,10 +2717,29 @@ struct CollectionsController: RouteCollection {
         /// being analyzed.
         var isAnalyzed: Bool { analyzed > 0 && analyzed * 2 >= total }
 
-        func count(_ tag: String) -> Int { tags[tag, default: 0] }
+        func count(_ tag: String) -> Int {
+            CurationVocabulary.occasionTags.contains(tag) ? occasions[tag, default: 0] : tags[tag, default: 0]
+        }
 
         func share(_ tag: String) -> Double {
-            usable > 0 ? Double(count(tag)) / Double(usable) : 0
+            let of = CurationVocabulary.occasionTags.contains(tag) ? occasionsOf : usable
+            return of > 0 ? Double(count(tag)) / Double(of) : 0
+        }
+
+        /// Whether the day shows enough of an event, whatever else it shows;
+        /// `times` as much of it, for one the NAS has to be surer of.
+        func clears(_ event: CurationVocabulary.Event, times: Int = 1) -> Bool {
+            count(event.tag) >= event.minPhotos * times && share(event.tag) >= min(event.minShare * Double(times), 0.6)
+        }
+
+        /// The same day without what `tags` say.
+        func without(_ tags: Set<String>) -> DayEvidence {
+            var rest = self
+            for tag in tags {
+                rest.tags[tag] = nil
+                rest.occasions[tag] = nil
+            }
+            return rest
         }
 
         func meets(_ rules: [CurationVocabulary.Evidence]) -> Bool? {
@@ -2623,7 +2758,13 @@ struct CollectionsController: RouteCollection {
         spaceID: UUID, userID: UUID, source: ObservationSource, days: [String]? = nil,
         on sql: any SQLDatabase
     ) async throws -> [String: DayEvidence] {
-        struct TotalRow: Decodable { let day: String; let total: Int; let analyzed: Int; let usable: Int }
+        struct TotalRow: Decodable {
+            let day: String
+            let total: Int
+            let analyzed: Int
+            let usable: Int
+            let isSouth: Bool
+        }
         struct TagRow: Decodable { let day: String; let tag: String; let n: Int }
         let local = TimelineController.localTime
         let only: SQLQueryString
@@ -2639,7 +2780,8 @@ struct CollectionsController: RouteCollection {
                    count(o.sha256)::int AS analyzed,
                    count(o.sha256) FILTER (
                        WHERE NOT o.is_utility AND NOT ('utility' = ANY(o.tags))
-                   )::int AS usable
+                   )::int AS usable,
+                   COALESCE(bool_and(a.lat < 0), false) AS "isSouth"
             FROM space_assets sa
             JOIN assets a ON a.id = sa.asset_id
             LEFT JOIN \(unsafeRaw: source.table) o
@@ -2668,13 +2810,136 @@ struct CollectionsController: RouteCollection {
         var evidence: [String: DayEvidence] = [:]
         for row in totals {
             evidence[row.day] = DayEvidence(
-                total: row.total, analyzed: row.analyzed, usable: row.usable
+                total: row.total, analyzed: row.analyzed, usable: row.usable,
+                occasionsOf: source == .nas ? row.usable : 0, isSouth: row.isSouth
             )
         }
         for row in tagged {
-            evidence[row.day]?.tags[row.tag] = row.n
+            if !CurationVocabulary.occasionTags.contains(row.tag) {
+                evidence[row.day]?.tags[row.tag] = row.n
+            } else if source == .nas {
+                evidence[row.day]?.occasions[row.tag] = row.n
+            }
         }
         return evidence
+    }
+
+    /// What the page goes by for each day: the devices' reading where they've
+    /// looked at half of it, with the occasions only the NAS reads beside it,
+    /// and the NAS's own where they haven't.
+    ///
+    /// An iPhone looks at a library while it charges, and a grandparent's
+    /// phone, or one that was replaced, may never get to the photos from ten
+    /// years ago. The NAS has read them all, so a day at the zoo is one
+    /// whether or not anybody's phone has looked.
+    ///
+    /// Not for holidays, which the devices' reading alone rules out and which
+    /// keep their date until it has. See `evidenced`.
+    ///
+    /// Without the events in `off`, which the NAS has been found to get wrong
+    /// in this library. See `SelfCheck`.
+    static func reading(
+        devices: [String: DayEvidence], nas: [String: DayEvidence], off: Set<String> = []
+    ) -> [String: DayEvidence] {
+        var days = devices
+        for (day, all) in nas where all.isAnalyzed {
+            let seen = off.isEmpty ? all : all.without(off)
+            if var looked = devices[day], looked.isAnalyzed {
+                looked.occasions = seen.occasions
+                looked.occasionsOf = seen.occasionsOf
+                days[day] = looked
+            } else {
+                var filled = seen
+                filled.isFilled = true
+                days[day] = filled
+            }
+        }
+        return days
+    }
+
+    /// What the photographs of a library showed, and which days were events:
+    /// worked out once here, for the page and for the album one of its cards
+    /// opens.
+    struct Reading {
+        /// The reading the page is built from. Holidays go by this one.
+        var evidence: [String: DayEvidence] = [:]
+        /// The NAS's own, beside the devices'. Empty where the page is built
+        /// from one reading alone.
+        var nas: [String: DayEvidence] = [:]
+        /// Both, for everything else. See `reading(devices:nas:)`.
+        var days: [String: DayEvidence] = [:]
+        /// The holidays that looked like themselves.
+        var holidays: [String: String] = [:]
+        var events: [String: CurationVocabulary.Event] = [:]
+
+        /// The days whose event is the NAS's word, the devices not having
+        /// looked.
+        var filled: Set<String> { Set(events.keys.filter { days[$0]?.isFilled == true }) }
+
+        /// The days that have been looked at and hold no event. A birthday
+        /// the NAS half sees on a day no device has looked at isn't settled:
+        /// see `events(in:excluding:)`.
+        var noEvent: Set<String> {
+            Set(days.filter { day, seen in
+                seen.isAnalyzed && events[day] == nil
+                    && !(seen.isFilled && CurationVocabulary.lifeEvents.contains { seen.count($0) >= 2 })
+            }.keys)
+        }
+    }
+
+    /// `days` for those days only, and `saved` the albums kept so far.
+    func read(
+        spaceID: UUID, userID: UUID, curation: CurationController.Context, calendar: [String: String],
+        days: [String]? = nil, saved: [CuratedAlbums.Saved], on sql: any SQLDatabase
+    ) async throws -> Reading {
+        // Both at once: neither needs the other.
+        async let byNAS: [String: DayEvidence] = curation.readsBoth
+            ? dayEvidence(spaceID: spaceID, userID: userID, source: .nas, days: days, on: sql) : [:]
+        var reading = Reading()
+        reading.evidence = try await dayEvidence(
+            spaceID: spaceID, userID: userID, source: curation.source, days: days, on: sql
+        )
+        reading.nas = try await byNAS
+        reading.days = Self.reading(devices: reading.evidence, nas: reading.nas, off: curation.events(.off))
+        reading.holidays = Self.evidenced(calendar, by: reading.evidence)
+        reading.events = Self.events(in: reading.days, excluding: reading.holidays, strict: curation.events(.strict))
+        guard curation.readsBoth else { return reading }
+        // What the devices missed and the NAS plainly saw.
+        reading.events.merge(
+            try await missedLifeEvents(
+                events: reading.events, calendar: calendar, evidence: reading.days,
+                spaceID: spaceID, userID: userID, on: sql
+            ),
+            uniquingKeysWith: { _, missed in missed }
+        )
+        reading.events.merge(
+            Self.held(
+                saved, events: reading.events, holidays: reading.holidays,
+                nas: reading.nas.mapValues { $0.without(curation.events(.off)) }
+            ),
+            uniquingKeysWith: { found, _ in found }
+        )
+        return reading
+    }
+
+    /// The events already shown as albums on the NAS's word, on days the
+    /// devices have since looked at and found nothing in. The photos haven't
+    /// changed, and neither has what the NAS sees in them, so nor does the
+    /// album: only a reading that finds something else takes its place.
+    static func held(
+        _ saved: [CuratedAlbums.Saved], events: [String: CurationVocabulary.Event],
+        holidays: [String: String], nas: [String: DayEvidence]
+    ) -> [String: CurationVocabulary.Event] {
+        var held: [String: CurationVocabulary.Event] = [:]
+        for album in saved where album.isEvent && album.byNAS && !album.hidden {
+            guard let event = CurationVocabulary.events.first(where: { $0.title == album.occasion })
+            else { continue }
+            for day in days(inKey: album.key) where events[day] == nil && holidays[day] == nil {
+                guard let seen = nas[day], seen.isAnalyzed, seen.clears(event) else { continue }
+                held[day] = event
+            }
+        }
+        return held
     }
 
     /// What of a `.day` album's days was an event, worked out as the page
@@ -2684,7 +2949,7 @@ struct CollectionsController: RouteCollection {
     /// family's photos (`FamilyAlbums`), as the person's own page found it.
     func eventScope(
         forDays days: [String], spaceID: UUID, userID: UUID, family: Bool = false,
-        on sql: any SQLDatabase
+        logger: Logger, on sql: any SQLDatabase
     ) async throws -> EventScope {
         guard !days.isEmpty else { return EventScope() }
         let curation = try await CurationController.context(userID: userID, spaceID: spaceID, on: sql)
@@ -2692,29 +2957,24 @@ struct CollectionsController: RouteCollection {
         guard curation.isPersonal else {
             guard family else { return EventScope() }
             return try await familyScope(
-                forDays: days, spaceID: spaceID, userID: userID, holidays: curation.holidays, on: sql
+                forDays: days, spaceID: spaceID, userID: userID, holidays: curation.holidays,
+                off: curation.events(.off), on: sql
             )
         }
-        let evidence = try await dayEvidence(
-            spaceID: spaceID, userID: userID, source: curation.source, days: days, on: sql
-        )
         let years = Set(days.compactMap { Int($0.prefix(4)) }).sorted()
-        let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
-        var events = Self.events(in: evidence, excluding: Self.evidenced(calendar, by: evidence))
-        if curation.readsBoth {
-            events.merge(
-                try await missedLifeEvents(
-                    events: events, calendar: calendar, evidence: evidence,
-                    spaceID: spaceID, userID: userID, on: sql
-                ),
-                uniquingKeysWith: { _, missed in missed }
-            )
-        }
+        let reading = try await read(
+            spaceID: spaceID, userID: userID, curation: curation,
+            calendar: curation.holidays ? Holidays.table(forYears: years) : [:],
+            days: days, saved: await CuratedAlbums(
+                spaceID: spaceID, userID: userID, sql: sql, logger: logger
+            ).load() ?? [], on: sql
+        )
+        let events = reading.events
         guard !events.isEmpty else { return EventScope() }
-        let named = try await occasionNames(spaceID: spaceID, userID: userID, years: years, on: sql)
+        let named = try await occasionNames(spaceID: spaceID, userID: userID, years: years, on: sql).days
         return try await Self.eventScope(
             spaceID: spaceID, userID: userID, source: curation.source, both: curation.readsBoth,
-            events: events, named: named, on: sql
+            events: events, filled: reading.filled, named: named, on: sql
         )
     }
 
@@ -2744,13 +3004,25 @@ struct CollectionsController: RouteCollection {
     ///
     /// Holidays are left to be holidays. A Fourth of July baseball game is
     /// the Fourth of July.
+    ///
+    /// On a day only the NAS has read, a birthday, a graduation or a wedding
+    /// takes more than its reading of the day: it takes the moment itself.
+    /// See `missedLifeEvents`.
+    ///
+    /// An event in `strict` takes twice as much of the NAS's reading. See
+    /// `SelfCheck`.
     static func events(
-        in evidence: [String: DayEvidence], excluding holidays: [String: String]
+        in evidence: [String: DayEvidence], excluding holidays: [String: String], strict: Set<String> = []
     ) -> [String: CurationVocabulary.Event] {
         var found: [String: CurationVocabulary.Event] = [:]
         for (day, seen) in evidence where seen.isAnalyzed && holidays[day] == nil {
             found[day] = CurationVocabulary.event(
-                clearing: { seen.count($0.tag) >= $0.minPhotos && seen.share($0.tag) >= $0.minShare },
+                clearing: { event in
+                    let byNAS = seen.isFilled || CurationVocabulary.occasionTags.contains(event.tag)
+                    return seen.clears(event, times: byNAS && strict.contains(event.tag) ? 2 : 1)
+                        && event.season?.contains(day, isSouth: seen.isSouth) != false
+                        && !(seen.isFilled && CurationVocabulary.lifeEvents.contains(event.tag))
+                },
                 count: seen.count
             )
         }
@@ -2761,7 +3033,8 @@ struct CollectionsController: RouteCollection {
     static let surelyCake: Float = 0.5
 
     /// The birthdays, graduations and weddings the NAS plainly saw on days
-    /// the devices looked at and called something else, or nothing.
+    /// the devices looked at and called something else, or nothing, or haven't
+    /// looked at.
     ///
     /// Held to the moment itself: photos with a face in them that show the
     /// event and its moment both, as many and as large a share of the day as
@@ -3136,7 +3409,7 @@ struct CollectionsController: RouteCollection {
     /// lake" can apply to 2024 while "Christmas" carries on for every other.
     private func occasionNames(
         spaceID: UUID, userID: UUID, years: [Int], on sql: any SQLDatabase
-    ) async throws -> [String: String] {
+    ) async throws -> DayNames {
         struct NameRow: Decodable {
             let month: Int
             let day: Int
@@ -3147,20 +3420,36 @@ struct CollectionsController: RouteCollection {
             SELECT month, day, year, name FROM occasion_names
             WHERE user_id = \(bind: userID) AND space_id = \(bind: spaceID)
             """).all(decoding: NameRow.self)
-        guard !rows.isEmpty else { return [:] }
+        guard !rows.isEmpty else { return DayNames() }
 
-        var table: [String: String] = [:]
+        var names = DayNames()
         // Annual first so a year-specific name written afterward overwrites it.
         for row in rows where row.year == nil {
             for year in years {
-                table[Self.key(year: year, month: row.month, day: row.day)] = row.name
+                names.days[Self.key(year: year, month: row.month, day: row.day)] = row.name
             }
         }
         for row in rows {
             guard let year = row.year else { continue }
-            table[Self.key(year: year, month: row.month, day: row.day)] = row.name
+            let day = Self.key(year: year, month: row.month, day: row.day)
+            names.days[day] = row.name
+            names.once[day] = row.name
         }
-        return table
+        return names
+    }
+
+    /// The names a person gave days.
+    struct DayNames {
+        /// Every named day, by whichever name is its own.
+        var days: [String: String] = [:]
+        /// Of those, the days named for one year only.
+        var once: [String: String] = [:]
+
+        /// What the person called a trip. The apps save it on the day the
+        /// trip began, for that year. A name for every year is of the date
+        /// itself: a birthday that fell on the first day of a vacation isn't
+        /// what the vacation was.
+        func ofTrip(_ key: String) -> String? { once[String(key.prefix(10))] }
     }
 
     // Dates that come round — photographed in three or more years — are
@@ -4078,7 +4367,7 @@ struct CollectionsController: RouteCollection {
         let scope = kind == .day
             ? try await eventScope(
                 forDays: Self.days(inKey: key), spaceID: spaceID, userID: device.userID, family: family,
-                on: req.sql
+                logger: req.logger, on: req.sql
             )
             : EventScope()
         let filter: SQLQueryString
@@ -4727,6 +5016,7 @@ struct CollectionsController: RouteCollection {
         /// The face's shorter side in the analyzer's 1,280-pixel render; 0
         /// where that isn't known.
         let size: Int
+        let sharpness: Double
         /// x, y, width, height as fractions of the photo.
         let box: [Float]
         let width: Int?
@@ -4767,7 +5057,8 @@ struct CollectionsController: RouteCollection {
         let rows = try await sql.raw("""
             SELECT a.id, a.sha256, pf.person_id AS "personID",
                    to_char(a.local_captured_at, 'YYYY-MM-DD') AS day,
-                   COALESCE(f.size_px, 0)::int AS size, pf.box, a.width, a.height,
+                   COALESCE(f.size_px, 0)::int AS size, COALESCE(f.sharpness, 0)::float8 AS sharpness,
+                   pf.box, a.width, a.height,
                    (a.derived_at IS NOT NULL) AS drawn,
                    COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false) AS utility,
                    COALESCE(o.aesthetic, 0)::float8 AS aesthetic,
@@ -4800,20 +5091,21 @@ struct CollectionsController: RouteCollection {
     /// card that names someone shows them: the first person it names
     /// (`Named.people`), big enough to be them and where the card shows
     /// it, and with the others it names where a photo has them too. At a
-    /// party, at the cake. Then the photos the phone rated good-looking,
-    /// the bigger face, and `coverSeed`, so it holds still. On a main
+    /// party, at the cake. Then the photos where they're sharp, the ones the
+    /// phone rated good-looking, the bigger face, and `coverSeed`, so it holds still. On a main
     /// tradition card, prefer a replacement that also shows the occasion.
     ///
     /// A cover that already shows them stays, a featured photo too: only a
     /// card whose cover doesn't changes. With `theMoment`, it gives way to one
     /// of them at the moment itself, behind the candles or in the cap and
-    /// gown, which is what the card is about. Where no photo shows them
-    /// clearly, the covers are left as they were.
+    /// gown, which is what the card is about, or else to one of them that
+    /// shows the event: on the field, not in the car. Nil where no photo shows
+    /// them clearly, or the card names no one.
     static func showing(
         _ people: [UUID], covers: [UUID], days: [String], photos: [String: [Pictured]], scope: EventScope,
         signs: [UUID: [SignPhoto]] = [:], theMoment: Bool = false
-    ) -> [UUID] {
-        guard let lead = people.first else { return covers }
+    ) -> [UUID]? {
+        guard let lead = people.first else { return nil }
         // Each photo's faces of the people the card names.
         var faces: [UUID: [Pictured]] = [:]
         for day in Set(days) {
@@ -4826,8 +5118,10 @@ struct CollectionsController: RouteCollection {
             let named: Int
             let atTheEvent: Bool
             let atTheMoment: Bool
+            let sharp: Bool
             var good: Bool { face.aesthetic > CollectionsController.goodLooking }
         }
+        let sharpest = faces.values.joined().filter(\.isClear).map(\.sharpness).max() ?? 0
         let choices = faces.values
             .compactMap { shots -> Choice? in
                 guard let face = shots.filter({ $0.personID == lead && $0.isClear }).max(by: { $0.size < $1.size }),
@@ -4836,22 +5130,26 @@ struct CollectionsController: RouteCollection {
                 return Choice(
                     face: face, named: Set(shots.map(\.personID)).count,
                     atTheEvent: scope.showing[face.day]?.contains(face.sha256) == true,
-                    atTheMoment: scope.moments[face.day]?.contains(face.sha256) == true
+                    atTheMoment: scope.moments[face.day]?.contains(face.sha256) == true,
+                    sharp: face.sharpness * blurred >= sharpest
                 )
             }
             .sorted { a, b in
                 if a.named != b.named { return a.named > b.named }
                 if a.atTheMoment != b.atTheMoment { return a.atTheMoment }
                 if a.atTheEvent != b.atTheEvent { return a.atTheEvent }
+                if a.sharp != b.sharp { return a.sharp }
                 if a.good != b.good { return a.good }
                 if a.face.size != b.face.size { return a.face.size > b.face.size }
                 if a.face.pick != b.face.pick { return a.face.pick }
                 return (a.face.seed, a.face.id.uuidString) < (b.face.seed, b.face.id.uuidString)
             }
-        guard let best = choices.first else { return covers }
+        guard let best = choices.first else { return nil }
         let ranked = choices.map(\.face.id)
         if let current = covers.first, let now = choices.first(where: { $0.face.id == current }) {
-            guard theMoment, best.atTheMoment, !now.atTheMoment, best.named >= now.named else { return covers }
+            guard theMoment, best.named >= now.named,
+                  (best.atTheMoment && !now.atTheMoment) || (best.atTheEvent && !now.atTheEvent)
+            else { return covers }
         }
         let depth = max(covers.count, 1)
         // Only the parent tradition gets this preference. Promote one
@@ -4863,16 +5161,6 @@ struct CollectionsController: RouteCollection {
         }
         let picks = Array(ranked.prefix(depth))
         return Array((picks + covers.filter { !picks.contains($0) }).prefix(depth))
-    }
-
-    /// `covers`, led by the best photo of an event's moment that has a face in
-    /// it, unless a photo of the moment leads them already.
-    static func leading(_ covers: [UUID], with moments: [UUID], grades: [UUID: CoverGrade]) -> [UUID] {
-        guard let current = covers.first, !moments.contains(current) else { return covers }
-        let best = moments.filter { (grades[$0] ?? .missing).level >= 3 }
-            .max { (grades[$0]!, $1.uuidString) < (grades[$1]!, $0.uuidString) }
-        guard let best else { return covers }
-        return Array(([best] + covers.filter { $0 != best }).prefix(covers.count))
     }
 
     // MARK: - Formatting

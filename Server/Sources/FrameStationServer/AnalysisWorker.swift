@@ -604,5 +604,6 @@ struct AnalysisWorkerLifecycle: LifecycleHandler {
         await application.storage[AnalysisWorkerKey.self]?.stop()
         await application.storage[NASScorerKey.self]?.stop()
         await application.storage[PeopleClustererKey.self]?.stop()
+        await application.storage[SelfCheckerKey.self]?.stop()
     }
 }

@@ -584,6 +584,11 @@ cake. The covers of those albums show the moment. No new rows. This is for
 your own photos: albums made from Family Shared keep their general names.
 Rules: `NAS-ANALYSIS.md`, "Whose day it was".
 
+**December 31, 2026.** The page looks after itself: see §13. Every album of
+your own, the year cards and yearly trips included, now picks its cover the
+same way. That replaces December 26's "keep their usual covers" for those
+two. The main Over the Years cards are as they were.
+
 ### 12.2 Design
 
 **A. The NAS reads the family's photos.** `AnalysisWorker` takes files from
@@ -683,3 +688,109 @@ row as soon as the list shows you left or the album was deleted or unshared.
 | Speed | Measured December 26, 2026, on a Mac with a release build and a 70,000-photo test library. With 0, 1, 3 or 10 shared albums, an ordinary visit took the same time on the new page as on the old one. When every library had changed since the last visit, the new page took 0.02, 0.01, 0.08 and 0.15 seconds longer, respectively. The NAS may take about six times as long. That's an estimate. We didn't measure it there. |
 | App: the row, mixed-library albums, People wording | Built. iOS, macOS and tvOS build; kit tests pass. Asks for the family's photos (`family=1`) on your own page and on cards found in the family's photos, not on a shared library's own albums. The album sections were tried in the iPhone simulator on December 26, 2026: each kind of card and the full list open, and a section goes when you leave the album, delete it or are removed from it. |
 | Tests: `smoke-family-curation.sh` (port 8114), analysis, people | Built. smoke-family-curation 237 checks (items and highlights in opened albums, fill, occasions, the From row, album sections, away photos only, split by place, you were there, leaving, People, older apps, a shared library's own page); smoke-analysis, smoke-people, smoke-retention, smoke-curation, kept-albums, traditions, items, m1a and m2 all pass. |
+
+---
+
+## 13. Hands off (December 31, 2026)
+
+**The ask, in his words:** "I want this to be mostly hands off, the albums
+page AI adapts on its own as the end user updates the people page and
+understands who's who and make adjustments, learns trends, etc"; "not
+something the end user has to baby consistantly"; and "this feature would be
+for all end users using the app not just me!"
+
+So nothing here adds a question, a form or a setting. The one thing it goes by
+is what people already do: name faces in People, and sometimes say who someone
+is to them. Nothing is tuned to one family. Bars come from public photos or
+from the rules already here, and each library is checked against itself.
+
+### 13.1 His decisions
+
+- **Stages 1 and 2 first:** see everything, and know who's who. Later stages
+  (trends, learning from names people type, a stronger scene model) aren't
+  built. In particular, a name typed on one album isn't spread to others.
+- **An age no longer needs a relationship** where the cakes of several years
+  agree on it.
+- **What's learned may be saved,** as ids and counts. Names stay in People.
+- **Relationships are still never guessed,** and there's still no list of
+  everyone and no new row.
+- **Covers are part of it.**
+
+### 13.2 See everything
+
+- **The NAS fills in.** A day a phone hasn't looked at (less than half of it)
+  takes the NAS's reading, so ten-year-old photos and a grandparent's old
+  phone's get their albums. Where a phone has looked, its word stands.
+  Holidays still go by the date until a phone has looked. A birthday, a
+  graduation or a wedding on a day only the NAS has read takes its moment: the
+  candles, the cap and gown.
+- **An album found that way stays.** If a phone looks later and finds nothing,
+  the album holds (`curated_albums.by_nas`). If it finds something else, that's
+  what it becomes.
+- **New occasions, read by the NAS alone,** since Apple's labels have no word
+  for them: recital, first day of school, baby shower, new baby, baptism, First
+  Communion, quinceañera, prom, science fair, pumpkin patch, egg hunt, county
+  fair, cookout, picnic. And "Halloween fun" for costumes on the days around
+  it. Prom, the first day of school, a pumpkin patch, an egg hunt and
+  Halloween have a season, and the first three's differs south of the equator.
+  A cookout or a picnic names a day only when nothing else does.
+- **A name typed on a trip is the trip's.** It was saved and never shown. A
+  name for a date every year isn't a trip's.
+
+### 13.3 Know who's who
+
+- **Birthdays and ages from several years** (`Births`, in `WhosWho.swift`). A
+  number on the cake that goes up by one each year is an age. For a child of
+  the family it takes two years that agree, or one and the day they first
+  appeared. For anyone else it takes three, or two with the number in two
+  photos each. Then every year's party has its age, with or without a number
+  that year. Never for the owner, or for a partner, parent or anyone else
+  they've said is grown.
+- **Which wins.** A number in two photos of that day's cake still wins (decided
+  2026-11-10), with one exception: when the cakes of two other years agree on
+  another age, that number was somebody else's candle.
+- **Who it was with.** Three people or more, as the family would say it: "with
+  the Cousins", "with the Daltons", "with the Kids". Only from relationships
+  the owner set, or a last name most of them share that isn't the owner's own.
+  One or two people are named as before.
+- **A new baby's album** is "Welcoming Emma" once the owner has named the child
+  first photographed that day.
+- **The same age.** Faces are also matched to how each person looked around
+  that time: `NAS-ANALYSIS.md`, "Ages".
+- **Names hold.** Whose event an album is stays put when a few more matched
+  faces make it a close call (`curated_albums.whose`). It changes when the
+  photos say it was someone else's, or the owner says that isn't them.
+
+### 13.4 Covers
+
+`CardCovers.swift`. A cover shows what the album is about (the cake, the
+field, the tree), then somebody close, then anybody the owner named, sharp and
+inside the card's square, then a photo the phone rated well. A trip picks from
+all its days, not only the last. "Close" is a partner, child, parent, sibling,
+grandparent or grandchild by the owner's word, or whoever is in the photos of
+at least five days and a fifth as many as whoever is in the most. A tie keeps
+the cover there now. A card that names someone still shows them. Featured
+photos and the family's cards keep theirs.
+
+### 13.5 It checks itself
+
+`SelfCheck.swift`. Once a day, for each person the NAS analyzes:
+
+- **Events.** Of the days both have looked at, how often did a phone see
+  nothing of what the NAS calls a soccer game? Half the time, and the NAS needs
+  twice as much to call one there. Three quarters, and it's left out. An
+  occasion no phone can read is judged by how often it turns up: a recital a
+  month isn't one, and pumpkin patches all year are something else.
+- **Faces.** See `NAS-ANALYSIS.md`, "Ages".
+
+It only ever takes away, and a later night can bring it back. It's kept in
+`users.self_checks` as counts. `analysis self-check "<name>"` shows it.
+
+### 13.6 Where it stands
+
+A NAS update and nothing else: older and newer apps show the same cards with
+better names. Migration 0050. Tests: `Scripts/smoke-hands-off.sh` and
+`Scripts/smoke-people-ages.sh`, both on made-up photos and faces. How well the
+occasions are read was measured on 8,190 public photos labeled by people. None
+of it has been measured on children's real faces: that's what the check on each
+library is for.

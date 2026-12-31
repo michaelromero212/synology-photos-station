@@ -1763,9 +1763,10 @@ An album the page makes has to say what it is, and be worth opening.
   owner hasn't named leave the title as it was. The owner's own is named
   since 2026-12-30. The whole of it is in `NAS-ANALYSIS.md`, "Whose day it
   was".
-- **How old they turned is what the cake says.** Only a child of the family
-  gets an age: a son, daughter, grandchild, niece, nephew or cousin, never a
-  parent or the owner. A cupcake brought to a parent at a restaurant says
+- **How old they turned is what the cake says.** A child of the family gets
+  an age: a son, daughter, grandchild, niece, nephew or cousin, never a parent
+  or the owner. Since 2026-12-31 so does anyone else not said to be grown,
+  where the cakes of several years agree (CURATED-ALBUMS.md §13). A cupcake brought to a parent at a restaurant says
   nothing about anyone's age (the user's example, 2026-11-10).
   - *On the phone:* for someone with People on, once the regular pass has
     caught up, the phone reads the writing in the photos the NAS calls a
@@ -2029,7 +2030,9 @@ without a sign follows those with one and keeps its old pick from the
 day's best few, with the largest face breaking ties at the same level.
 The main card gets up to five years. If it names someone missing from the
 lead, `showing` prefers a portrait of them with the sign. Year cards and
-yearly trips keep their previous rules.
+yearly trips kept their previous rules until December 31, 2026, when every
+card of the person's own began to choose its cover by what's in the photo:
+`CardCovers.swift`, and CURATED-ALBUMS.md §13.4.
 
 **The app holds still too.** The page used to draw its saved copy, ask the NAS
 as you arrived, and swap the answer in while you were looking. Now every screen

@@ -22,6 +22,7 @@ struct AnalysisCommand: AsyncCommandGroup {
             "status": Status(), "enroll": Enroll(), "remove": Remove(), "verify": Verify(),
             "time-grouping": TimeGrouping(), "people-matches": PeopleMatches(),
             "album-titles": AlbumTitlesCommand(), "screenshots": ScreenshotsCommand(),
+            "self-check": SelfCheckCommand(),
         ]
     }
 
@@ -74,6 +75,7 @@ struct AnalysisCommand: AsyncCommandGroup {
                 """).first(decoding: Count.self)?.count ?? 0
             try await sql.raw("DELETE FROM people WHERE user_id = \(bind: person.id)").run()
             try await sql.raw("DELETE FROM nas_social WHERE user_id = \(bind: person.id)").run()
+            try await SelfCheck.forget(person.id, everything: true, on: sql)
             context.console.info("\(person.name): no longer analyzed by the NAS; \(removed) analyses deleted, faces and people included.")
         }
     }
@@ -112,7 +114,9 @@ struct AnalysisCommand: AsyncCommandGroup {
 
     /// Times People's grouping on this machine, on made-up faces: a first
     /// pass, when nobody is known yet, and a second, once the first pass's
-    /// people are. Reads nothing and writes nothing.
+    /// people are. Then the daily check of matching by age, and a pass that
+    /// uses it, on as many faces of a family of twenty. Reads nothing and
+    /// writes nothing.
     ///
     ///     sudo docker compose exec server ./FrameStationServer analysis time-grouping 30000
     struct TimeGrouping: AsyncCommand {
@@ -132,9 +136,7 @@ struct AnalysisCommand: AsyncCommandGroup {
             let plan = PeopleClusterer.plan(library, looks: false, strangers: &strangers)
             let firstTook = ContinuousClock.now - first
             // The second pass starts from the people the first one found.
-            library.people = plan.created.map(\.id).sorted { $0.uuidString < $1.uuidString }
-            let index = Dictionary(uniqueKeysWithValues: library.people.enumerated().map { ($1, $0) })
-            library.members = plan.created.flatMap { id, faces in faces.map { ($0, index[id]!) } }
+            Self.know(plan, in: &library)
             let second = ContinuousClock.now
             let again = PeopleClusterer.plan(library, looks: false, strangers: &strangers)
             let secondTook = ContinuousClock.now - second
@@ -142,6 +144,27 @@ struct AnalysisCommand: AsyncCommandGroup {
                 "\(signature.faces) faces: the first pass found \(plan.created.count) people in \(firstTook); "
                 + "the next placed \(again.newAuto.count) more faces in \(secondTook)."
             )
+
+            var family = PeopleClusterer.standIn(faces: signature.faces, people: 20)
+            var others = PeopleClusterer.Strangers()
+            Self.know(PeopleClusterer.plan(family, looks: false, strangers: &others), in: &family)
+            family.named = Set(family.people)
+            let third = ContinuousClock.now
+            let check = PeopleClusterer.checkAges(family, looks: true)
+            let checkTook = ContinuousClock.now - third
+            let fourth = ContinuousClock.now
+            let aged = PeopleClusterer.plan(family, looks: true, ages: true, strangers: &others)
+            let agedTook = ContinuousClock.now - fourth
+            context.console.info(
+                "A family of \(family.people.count): checking \(check.checked) faces by age took \(checkTook), "
+                + "and a pass with ages placed \(aged.newAuto.count) more in \(agedTook)."
+            )
+        }
+
+        private static func know(_ plan: PeopleClusterer.Plan, in library: inout PeopleClusterer.Library) {
+            library.people = plan.created.map(\.id).sorted { $0.uuidString < $1.uuidString }
+            let index = Dictionary(uniqueKeysWithValues: library.people.enumerated().map { ($1, $0) })
+            library.members = plan.created.flatMap { id, faces in faces.map { ($0, index[id]!) } }
         }
     }
 

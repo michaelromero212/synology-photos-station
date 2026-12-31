@@ -901,6 +901,7 @@ extension CollectionsController {
         let years = curation.holidays ? try await libraryYears(spaceID: spaceID, on: sql) : []
         let evidence = curation.enabled && hasObservations
             ? try await dayEvidence(spaceID: spaceID, userID: viewer, source: .nas, on: sql)
+                .mapValues { $0.without(curation.events(.off)) }
             : [:]
         let calendar = curation.holidays ? Holidays.table(forYears: years) : [:]
         let holidays = Self.familyHolidays(calendar, by: evidence)
@@ -996,7 +997,7 @@ extension CollectionsController {
     /// An event album's stretch of the day in a shared library, as the page
     /// found it there. See `eventScope(forDays:spaceID:userID:family:on:)`.
     func familyScope(
-        forDays days: [String], spaceID: UUID, userID: UUID, holidays wanted: Bool,
+        forDays days: [String], spaceID: UUID, userID: UUID, holidays wanted: Bool, off: Set<String> = [],
         on sql: any SQLDatabase
     ) async throws -> EventScope {
         struct Row: Decodable { let kind: String }
@@ -1004,6 +1005,7 @@ extension CollectionsController {
             .first(decoding: Row.self)?.kind
         guard kind == "shared" || kind == "album" else { return EventScope() }
         let evidence = try await dayEvidence(spaceID: spaceID, userID: userID, source: .nas, days: days, on: sql)
+            .mapValues { $0.without(off) }
         guard !evidence.isEmpty else { return EventScope() }
         let years = Set(days.compactMap { Int($0.prefix(4)) }).sorted()
         let calendar = wanted ? Holidays.table(forYears: years) : [:]

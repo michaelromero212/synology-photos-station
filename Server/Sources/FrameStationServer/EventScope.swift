@@ -31,8 +31,10 @@ struct EventScope: Sendable {
     /// Of those, the ones that show its moment: the candles lit, the cap and
     /// gown. See `CurationVocabulary.moments`.
     var moments: [String: Set<String>] = [:]
-    /// The same photos by asset, for a cover.
-    var momentPhotos: [String: [UUID]] = [:]
+    /// Of the photos that show the event, the few worth looking at for its
+    /// cover, by day and best first: its moment, then somebody in it, then a
+    /// good-looking one.
+    var covers: [String: [UUID]] = [:]
 
     var isEmpty: Bool { outside.isEmpty && showing.isEmpty }
 
@@ -74,6 +76,13 @@ struct EventScope: Sendable {
         let utility: Bool
         /// The day's event.
         let tag: String
+        /// A photo that's been drawn, so it can be a cover, and what makes it
+        /// a likelier one.
+        let drawn: Bool
+        let peopled: Bool
+        let good: Bool
+        let pick: Bool
+        let seed: String
     }
 
     /// The event in each day: the stretches that show it, grown to the
@@ -116,13 +125,18 @@ struct EventScope: Sendable {
                         scope.outside.insert(row.id)
                     } else if row.seen, !row.utility {
                         scope.showing[day, default: []].insert(row.sha256)
-                        if row.moment {
-                            scope.moments[day, default: []].insert(row.sha256)
-                            scope.momentPhotos[day, default: []].append(row.assetID)
-                        }
+                        if row.moment { scope.moments[day, default: []].insert(row.sha256) }
                     }
                 }
             }
+            let showing = zip(stretches, kept).filter(\.1).flatMap(\.0)
+                .filter { $0.seen && !$0.utility && $0.drawn }
+            func rank(_ row: Row) -> Int {
+                (row.moment ? 8 : 0) + (row.peopled ? 4 : 0) + (row.good ? 2 : 0) + (row.pick ? 1 : 0)
+            }
+            scope.covers[day] = showing
+                .sorted { rank($0) != rank($1) ? rank($0) > rank($1) : $0.seed < $1.seed }
+                .prefix(CollectionsController.coverPerDay).map(\.assetID)
         }
         return scope
     }
@@ -163,15 +177,18 @@ extension CollectionsController {
     /// Not a day the person named: their name is for the whole day.
     ///
     /// With `both`, a photo inside the event shows it by the devices' reading
-    /// or by the NAS's.
+    /// or by the NAS's. On the days in `filled` the event is the NAS's word,
+    /// so its reading finds the stretch as well: the few photos a phone has
+    /// looked at there aren't all there was.
     static func eventScope(
         spaceID: UUID, userID: UUID, source: ObservationSource, both: Bool = false,
-        events: [String: CurationVocabulary.Event], named: [String: String],
+        events: [String: CurationVocabulary.Event], filled: Set<String> = [], named: [String: String],
         on sql: any SQLDatabase
     ) async throws -> EventScope {
         let days = events.keys.filter { named[$0] == nil }.sorted()
         guard !days.isEmpty else { return EventScope() }
         let tags = days.compactMap { events[$0]?.tag }
+        let byNAS = days.map(filled.contains)
         // Every row of each day, the halves of Live Photos and stacked RAWs
         // too, so what's left out is left out whole. Read a day at a time off
         // the capture-time index, not by formatting every photo's date: a
@@ -182,12 +199,19 @@ extension CollectionsController {
                    extract(epoch FROM a.local_captured_at)::float8 AS at,
                    a.lat, a.lon,
                    COALESCE(o.is_utility OR 'utility' = ANY(o.tags), false) AS utility,
-                   COALESCE(w.tag = ANY(o.tags), false) AS shows,
+                   COALESCE(w.tag = ANY(o.tags), false)
+                       OR (w.filled AND COALESCE(w.tag = ANY(n.tags), false)) AS shows,
                    COALESCE(ARRAY[w.tag, w.tag || '_moment'] && o.tags, false)
                        OR COALESCE(ARRAY[w.tag, w.tag || '_moment'] && n.tags, false) AS seen,
                    COALESCE((w.tag || '_moment') = ANY(o.tags), false)
-                       OR COALESCE((w.tag || '_moment') = ANY(n.tags), false) AS moment
-            FROM unnest(\(bind: days)::text[], \(bind: tags)::text[]) AS w(day, tag)
+                       OR COALESCE((w.tag || '_moment') = ANY(n.tags), false) AS moment,
+                   (a.media_type = 'photo' AND a.derived_at IS NOT NULL) AS drawn,
+                   GREATEST(COALESCE(o.people_count, 0), COALESCE(n.people_count, 0)) > 0 AS peopled,
+                   COALESCE(o.aesthetic, 0) > \(bind: CollectionsController.goodLooking) AS good,
+                   (a.burst_id IS NULL OR a.burst_pick) AS pick,
+                   md5(a.id::text || \(bind: CollectionsController.coverSeed)) AS seed
+            FROM unnest(\(bind: days)::text[], \(bind: tags)::text[], \(bind: byNAS)::boolean[])
+                 AS w(day, tag, filled)
             JOIN assets a ON a.local_captured_at >= w.day::timestamp
                          AND a.local_captured_at < w.day::timestamp + interval '1 day'
             JOIN space_assets sa ON sa.asset_id = a.id AND sa.space_id = \(bind: spaceID)

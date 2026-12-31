@@ -180,6 +180,9 @@ checked by hash.
   overlap it was measured on. See §7, phase 2.
 - **`nas_social`** and **`users.nas_screenshots`** (0049): which of a person's
   screenshots are social posts, and whether the NAS reads them (§10).
+- **`users.self_checks`:** how each rule that works by itself does in this
+  person's library, by rule: on, held to more, or off, with how many days or
+  faces were asked about and how many were wrong. Never which.
 - **`users.nas_analysis`:** `off`, `shadow` or `on`, off by default.
   - `shadow` analyzes and stores, and changes nothing anyone sees.
   - `on` is for when results start feeding the Albums page.
@@ -240,7 +243,8 @@ The rules:
      once theirs has been, so they're told first what it does and where to
      turn it off.
    - **People off** forgets who anyone is: the person's people, names and
-     relationships are deleted, and so is every face template. Each face
+     relationships are deleted, and so is every face template, whose event
+     each album was, and how matching by age did. Each face
      keeps only its box, which is how many people a photo has, not who.
      Nothing analyzed while it's off keeps a template.
    - **People on** again has the NAS read the library for faces once more,
@@ -279,7 +283,7 @@ faces are used for anything.
    `FrameStationServer analysis status` shows progress.
 2. **Scenes into albums (built).** What a scene means is put in the phones'
    own words, so every rule, search word and suggestion works unchanged.
-   - **Concepts.** `Analyzer/concepts.json` holds the 224 Vision labels the
+   - **Concepts.** `Analyzer/concepts.json` holds the 243 Vision labels the
      vocabulary and search use, each as a phrase SigLIP reads after "This is
      a photo of". `Analyzer/tools/make_concepts.py` runs SigLIP 2's text side
      on them once, on a Mac, into
@@ -329,10 +333,22 @@ faces are used for anything.
      already stored are scored again without reading a photo again. No phone
      says how many to expect, so they aren't calibrated;
      `analysis album-titles --compare` counts them on a real library.
+   - **Occasions.** Since 2026-12-31, 15 phrases for whole occasions Vision
+     has no word for: a recital, a baby shower, the first day of school
+     (`CurationVocabulary.occasions`; the list is in `CURATED-ALBUMS.md` §13).
+     Their bars were set on 8,190 public photos labeled by people (Open
+     Images). Trick-or-treating was tried and left out: it was
+     too weak on those photos. The same day added the 19 Vision labels
+     that vocabularies 5 and 6 use and this list had missed (bowling, go-karts,
+     docks, life jackets and others), so until then the NAS couldn't see
+     those events.
+   - **A new list is measured again.** An update that brings new words
+     recalibrates once, on the photos both have read (`nas_calibration
+     .concepts`). Before, a library both had finished never would.
    - **Tests.** `Scripts/smoke-nas-scoring.sh`: 34 checks, with a stand-in
      analyzer whose scene vectors are solved to match one concept each.
      Scaling a concept's own vector instead would match dozens of others,
-     because the 224 share a median cosine of 0.84.
+     because the first 224 share a median cosine of 0.84.
 3. **People (built).** Faces grouped per person, named by the person, and an
    occasional "Is this Emma?" (shipped 2026-11-05, build 21). Then, from
    2026-11-09:
@@ -363,7 +379,9 @@ faces are used for anything.
        moves to the line under it. Whose it was goes by the photos that show
        it (the next point), and only where nobody is in those by who the
        day's photos are of: in at least three and half of them, and twice as
-       many as anyone else.
+       many as anyone else. Since 2026-12-31 so are a recital, a first day of
+       school, a prom, a baptism, a First Communion, a quinceañera, a baby
+       shower and a science fair.
      - **Whose day it was** (`WhoseDay.swift`, the owner's ask, 2026-12-30:
        "blowing out candles or sitting in front of the cake"). Being in a
        photo of the cake says someone was there. Being who the photo is *of*,
@@ -393,7 +411,9 @@ faces are used for anything.
        Birthday". Only for someone the owner called their child, grandchild,
        niece, nephew or cousin, first photographed at least two months into
        the library (which is when they arrived), and a whole number of years
-       from then to within three weeks, 1 to 18.
+       from then to within three weeks, 1 to 18. Since 2026-12-31 the cakes
+       of several years come before that, and don't need a relationship: see
+       `CURATED-ALBUMS.md` §13.3.
      - Over the Years: a birthday that's plainly the same child's every year
        becomes "James's Birthday", and each year takes its age.
      - Christmas (Eve, Day), Thanksgiving, Easter and the Fourth of July take
@@ -402,8 +422,9 @@ faces are used for anything.
        one child's is "James's Halloween 2023".
      - Otherwise, one or two people who are the focus (each in a third of
        the photos) go in the line under the title, by first name: "with
-       James and Grandma". Never three or more. Since 2026-12-28 that shows
-       in the open album, not on its card.
+       James and Grandma". Three or more are never listed; since 2026-12-31
+       they can be "with the Cousins" or "with the Daltons" (`company`).
+       Since 2026-12-28 that line shows in the open album, not on its card.
      - A card shows whoever it names (`showing`, 2026-12-14, after "Gavin's
        Birthday" showed two other people and a dog). Its cover is a photo of
        the first person it names, their face big enough to be them (40
@@ -414,7 +435,9 @@ faces are used for anything.
        them stays, unless there's one of them at the moment; a featured photo
        always does. An event that names nobody leads with somebody at its
        moment too. Every card on the page, Over the Years and its
-       years included, from one look at those people's photos.
+       years included, from one look at those people's photos. Since
+       2026-12-31 a card that names nobody chooses its cover by what's in it
+       too: `CURATED-ALBUMS.md` §13.4.
      - All of it is added as the page is drawn and never saved, so it follows
        names as they change and goes when People does.
    - **Level faces.** A face tilted in its photo (someone lying down, a baby
@@ -559,6 +582,42 @@ faces are used for anything.
        the NAS runs another at the next interval, at most ten in a row.
      - A group between 0.45 and 0.62 gets one question for the whole group;
        see Asking, below.
+   - **Ages (built 2026-12-31, same switch, `PeopleAges.swift`).**
+     - Why: a face changes most in the years a family photographs it most.
+       A second child with few baby photos looks more like their older sister
+       at three than like themselves at nine, so their photos at three went to
+       her or to nobody. The date says who it was: she was eight by then.
+     - What: a face is also compared with how each named person looked around
+       that day, the average of their faces within nine months of it, where
+       there are four or more. The bar is the same 0.50 (0.56 small). Of two
+       people it could be, the one it's like at that time comes first. And a
+       face that only just looks like someone at some age (under 0.62), and
+       not as they were then (under 0.40), isn't given to them.
+     - Mistakes already made mustn't spread. A face counts toward someone's
+       age only where it's also like them in the two years either side, or the
+       owner said it's them. An age as like somebody else at that same time as
+       like its own person is left out.
+     - A group folds by age as it does by a look. One that doesn't look like
+       someone as they were then is a question, not a fold, unless it's them
+       beyond doubt at another age (0.80): old prints scanned in one evening
+       all carry the wrong date.
+     - **It proves itself first, in each library.** Once a day the pass takes
+       up to 800 faces somebody confirmed, 800 it placed and 800 somebody said
+       no to, and asks about each again as if it had never been placed, with
+       ages and without. It's used only where it's no more often wrong, no
+       less often right, and moves at most one placed face in 200. The answer
+       is in the log and in `analysis self-check "<name>"`. With 113,000
+       faces it took 0.7 s, on a cloud machine rather than the NAS.
+     - Measured on made-up faces only, of two children as alike as brothers
+       and sisters get, in eight situations, 300 times each. Placing him at
+       three when he has few photos from then went from 235 right and 24 given
+       to her to all 300 right. With none of him from then, 106 went to her
+       without ages and none with them. With five of his already filed as
+       hers, 126 right became 300. With both at once, 276 wrong became 36.
+       It was worse in one: a new baby, with five of the baby's photos filed as
+       his sister's, went to her 103 times where it was 91. It hasn't been
+       measured on real children.
+     - `Scripts/smoke-people-ages.sh` is that family in a real server.
    - **Asking (built 2026-11-12, same switch).**
      - Why: on the owner's library, folding took 3 of 101 unnamed groups.
        Another 22 sat between 0.45 and 0.62 from someone named. Each needed
@@ -711,7 +770,11 @@ faces are used for anything.
   - `analysis verify <person>`: counts how many of the person's faces open
     with the key in `secrets/`, for after a restore.
   - `analysis time-grouping <faces>`: times People's grouping on made-up
-    faces, a first pass and the one after. Reads and writes nothing.
+    faces, a first pass and the one after, then the daily check of matching
+    by age and a pass that uses it. Reads and writes nothing.
+  - `analysis self-check "<name>"`: what the daily check finds in one library,
+    for matching faces by age and for each event the NAS finds by itself.
+    Reads and writes nothing.
   - `analysis people-matches "<name>"`: reports which unnamed people look like
     someone named, and what a pass with looks on would do. Reads and writes
     nothing.

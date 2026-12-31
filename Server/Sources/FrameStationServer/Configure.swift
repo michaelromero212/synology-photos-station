@@ -196,6 +196,11 @@ func configure(_ app: Application) async throws {
                         Environment.get("FRAMESTATION_PEOPLE_LOOKS")?.lowercased() ?? ""
                     )
                 )
+                // Whether what the NAS finds by itself is right in each
+                // library. See SelfCheck.swift.
+                app.storage[SelfCheckerKey.self] = SelfChecker(
+                    app: app, startDelay: seconds("FRAMESTATION_SELF_CHECK_DELAY", 900)
+                )
                 app.lifecycle.use(AnalysisWorkerLifecycle())
                 app.logger.info("analysis: expecting the analyzer at \(socket)")
             } catch {
@@ -270,6 +275,7 @@ func startBackgroundWork(_ app: Application) async {
     await app.storage[AnalysisWorkerKey.self]?.start()
     await app.storage[NASScorerKey.self]?.start()
     await app.storage[PeopleClustererKey.self]?.start()
+    await app.storage[SelfCheckerKey.self]?.start()
 
     // Ready before the first upload rather than started by it. See
     // `ExifToolDaemon.warm`.
