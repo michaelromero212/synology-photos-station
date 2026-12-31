@@ -136,6 +136,22 @@ migrations the NAS has applied with the ones in that commit. Tested against the
 NAS: current, a build a week stale (it lists the 19 server files since), and one
 docs-only commit behind (current).
 
+**A server that answers once isn't a server that works.** The background work
+(analysis, grouping faces, the self-check) starts from 30 seconds to 15 minutes
+after the server does, and a crash there takes it down with Docker starting it
+again behind it. On 2026-12-31 the update to 44a8fa3 passed every check above
+and then crashed every 90 seconds. So watch it for three minutes, which takes in
+the first grouping of faces: the number is how long the server has been up, and
+it should only grow.
+
+```bash
+ssh -t nas 'cd /volume1/docker/framestation && for i in 1 2 3 4 5 6; do sudo /usr/local/bin/docker compose ps server | tail -1; sleep 30; done'
+```
+
+The suites missed it because they run without File Station copies. Only with
+them is a photo in two libraries two files, and so two rows in `assets` with the
+same `sha256`. A query that joins `assets` by `sha256` has to allow for that.
+
 By hand, right after a push, the running commit against the one pushed —
 `/health` answers without SSH or sudo:
 

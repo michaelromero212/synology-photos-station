@@ -357,7 +357,9 @@ actor PeopleClusterer {
     /// Reads only.
     func load(_ userID: UUID) async throws -> (library: Library, orphans: [Membership]) {
         var library = try await loadFaces(userID)
-        let byKey = Dictionary(uniqueKeysWithValues: library.faces.indices.map { (library.faces[$0].key, $0) })
+        let byKey = Dictionary(
+            library.faces.indices.map { (library.faces[$0].key, $0) }, uniquingKeysWith: { first, _ in first }
+        )
 
         struct PersonRow: Decodable { let id: UUID; let named: Bool; let hidden: Bool; let me: Bool }
         let personRows = try await app.sql.raw("""
@@ -1078,23 +1080,30 @@ actor PeopleClusterer {
         }
         // Their own library's hashes once, matched by a join, rather than a
         // probe per face: a person can have tens of thousands of faces.
+        //
+        // One day per file, too. A photo that's also in a shared library is a
+        // second row in `assets`, so joining that table straight on would give
+        // each of its faces twice. Their own copy says which day.
         let rows = try await app.sql.raw("""
             WITH own AS (
-                SELECT DISTINCT a.sha256
+                SELECT a.sha256, min(a.local_captured_at) AS taken
                 FROM space_members m
                 JOIN spaces s ON s.id = m.space_id AND s.kind = 'personal'
                 JOIN space_assets sa ON sa.space_id = s.id
                                     AND (sa.deleted_at IS NULL OR sa.purged_at IS NULL)
                 JOIN assets a ON a.id = sa.asset_id
                 WHERE m.user_id = \(bind: userID)
+                GROUP BY a.sha256
+            ), dated AS (
+                SELECT sha256, min(local_captured_at) AS taken FROM assets GROUP BY sha256
             )
             SELECT f.sha256, f.ordinal::int AS ordinal, f.frame::int AS frame, f.box, f.score,
                    f.size_px::int AS pixels, f.embedding, (o.sha256 IS NULL) AS shared,
-                   floor(extract(epoch FROM t.local_captured_at) / 86400)::int AS day
+                   floor(extract(epoch FROM COALESCE(o.taken, d.taken)) / 86400)::int AS day
             FROM nas_faces f
             JOIN nas_analysis n ON n.user_id = f.user_id AND n.sha256 = f.sha256
-            LEFT JOIN assets t ON t.sha256 = f.sha256
             LEFT JOIN own o ON o.sha256 = f.sha256
+            LEFT JOIN dated d ON d.sha256 = f.sha256
             WHERE f.user_id = \(bind: userID) AND n.status = 'done' AND f.embedding IS NOT NULL
               AND f.score >= \(bind: Self.minScore) AND f.size_px >= \(bind: Self.minPixels)
             ORDER BY f.sha256, f.ordinal

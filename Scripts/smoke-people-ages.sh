@@ -11,7 +11,10 @@
 #  - all of him at three is his, and all of her at eight is hers;
 #  - a few of him already filed as hers don't bring in the rest of him;
 #  - the daily check switches it off in a library where it gets things wrong;
-#  - with no photo of him from then to go by, he's no one yet, and not her.
+#  - with no photo of him from then to go by, he's no one yet, and not her;
+#  - photos that are in Family Shared too, so in the database twice, are one
+#    face each, on the day their own library says. The first version of this
+#    crashed on the second copy (2026-12-31).
 # It says how it goes without matching by age too, which is luck: some of him
 # usually goes to her, and sometimes none does.
 #
@@ -114,7 +117,9 @@ start_server(){
   SERVER=$!
   until_true 60 'curl -s -o /dev/null "$API/health"' || { echo "server didn't start"; tail -20 "$ROOT/server.log"; exit 1; }
 }
-stop_server(){ kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; }
+# A server that isn't there to be stopped crashed, which no pass may do.
+CRASHES=0
+stop_server(){ kill $SERVER 2>/dev/null || CRASHES=$((CRASHES+1)); wait $SERVER 2>/dev/null; }
 # The day's check of matching by age: on or off as it stands, or due again.
 ages(){ q "UPDATE users SET self_checks = jsonb_build_object('ages', jsonb_build_object('state', '$1', 'checked', 1,
   'wrong', 0, 'at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')))" >/dev/null; }
@@ -195,8 +200,17 @@ take her $(range emma 7.8 8.2 12)
 until_true 60 '[ "$(q "SELECT count(*) FROM assets WHERE derived_at IS NOT NULL")" = "91" ]'
 cli analysis enroll Owner >/dev/null
 until_true 240 'analyzed 91'
+# Three of him and three of her are in Family Shared too. On the NAS, where a
+# library is files, that's a second file and so a second row
+# (`UploadController.copyIntoSpace`), which a server with no File Station copies
+# never makes. Theirs say another year: a day changed there is only changed there.
+q "CREATE TEMP TABLE copies AS SELECT * FROM assets WHERE sha256 IN ($(files him 5 8), $(files her 0 3));
+   UPDATE copies SET id = gen_random_uuid(), local_captured_at = '2009-06-01';
+   INSERT INTO assets SELECT * FROM copies" >/dev/null
 stop_server
 check "the NAS has read them all" "91" "$(q "SELECT count(*) FROM nas_faces WHERE embedding IS NOT NULL")"
+check "some are in Family Shared too, a second row each" "6" "$(q "SELECT count(*) FROM (
+  SELECT sha256 FROM assets GROUP BY sha256 HAVING count(*) = 2) t")"
 q "DELETE FROM person_faces; DELETE FROM people;
    INSERT INTO people (id, user_id, name, named_at) VALUES ('$E', '$U1', 'Emma', now()), ('$J', '$U1', 'Jack', now())" >/dev/null
 give "$(files emma)" "$E" auto; give "$(files jack)" "$J" auto
@@ -229,6 +243,9 @@ ages on; nobodys "$HIM"; q "DELETE FROM person_faces WHERE sha256 IN ($(files ja
 start_server; passes; stop_server
 echo "      him at three: $(whose "$HIM")"
 check "he isn't her, one photo or all of them" "0" "$(hers "$HIM")"
+
+has "the self-check reads the same library" "Events the NAS finds by itself" "$(cli analysis self-check Owner)"
+check "and the server never crashed" "0" "$CRASHES"
 
 echo
 echo "smoke-people-ages: $PASS passed, $FAIL failed"
