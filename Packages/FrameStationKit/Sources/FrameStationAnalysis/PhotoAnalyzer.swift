@@ -1,5 +1,6 @@
 import CoreML
 import Foundation
+import ImageIO
 import Vision
 
 /// Looks at one picture and says what it saw.
@@ -96,6 +97,13 @@ public struct PhotoAnalyzer: Sendable {
             "faces:\(DetectFaceRectanglesRequest().revision)",
             "animals:\(RecognizeAnimalsRequest().revision)",
         ].joined(separator: ",")
+    }
+
+    /// Whether this opens as a picture at all. Nothing ever reads one that
+    /// doesn't, so trying it again is no use.
+    public static func isPicture(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
     }
 
     /// Analyzes an encoded image, typically a 512-pixel JPEG thumbnail.

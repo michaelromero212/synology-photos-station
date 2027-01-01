@@ -44,6 +44,25 @@ final class PhotoAnalyzerTests: XCTestCase {
         return data as Data
     }
 
+    /// A photo that fails is tried again at the next launch, which never ends
+    /// for one that can't be opened at all. Those, and only those, are told
+    /// apart first.
+    func testOnlyWhatOpensAsAPictureIsWorthAnotherTry() async throws {
+        let whole = try gradientJPEG()
+        XCTAssertTrue(PhotoAnalyzer.isPicture(whole))
+        // Cut short, it still opens, and Vision still reads it.
+        let half = whole.prefix(whole.count / 2)
+        XCTAssertTrue(PhotoAnalyzer.isPicture(half))
+
+        for damaged in [Data(), whole.prefix(100), Data(repeating: 0x5A, count: 20_000)] {
+            XCTAssertFalse(PhotoAnalyzer.isPicture(damaged))
+            do {
+                _ = try await PhotoAnalyzer().analyze(imageData: damaged)
+                XCTFail("Read \(damaged.count) bytes that aren't a picture")
+            } catch {}
+        }
+    }
+
     func testAnEmptyPictureGetsAWellFormedAnswer() async throws {
         let observation = try await PhotoAnalyzer().analyze(imageData: try gradientJPEG())
 

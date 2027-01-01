@@ -1768,9 +1768,11 @@ app used to send it as showing nothing, and that was final: no device looked
 again, and search went by the blank and ignored what the NAS had seen. Now it
 gets a second try, as screenshots already did, and is otherwise left unread
 until the app's next launch. So does the writing in a birthday photo. After 100
-failures the trouble is Vision's, and the rest wait for that launch too. Blanks
-already stored stay, and older apps still send them, so search doesn't count
-one as a look (`SearchReading`).
+failures the trouble is Vision's, and the rest wait for that launch too. Only a
+photo whose thumbnail is missing, or so damaged it doesn't open as a picture, is
+still sent as blank. No launch would ever read it, and the library would never
+be finished. Blanks already stored stay, and older apps still send them, so
+search doesn't count one as a look (`SearchReading`).
 
 ### Every album has a reason
 
