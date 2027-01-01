@@ -29,12 +29,13 @@ if [ -n "${GITHUB_ACTIONS:-}" ] && command -v docker >/dev/null; then
   files(){ sudo ls "$DIR" | grep "$1"; }
   sh_in(){ sudo sh -c "cd '$DIR' && $1"; }
   sql(){ dc exec -T db psql -U framestation -d "$1" -tAqc "$2"; }
-  start(){ dc up -d backup >/dev/null 2>&1; }
+  # Without the database, when it's down: `up` would bring that back first.
+  start(){ dc up -d ${DOWN:+--no-deps} backup >/dev/null 2>&1; }
   stop(){ dc stop backup >/dev/null 2>&1; }
   log(){ dc logs backup 2>&1; }
   restore(){ sudo cat "$DIR/$1" | dc exec -T db pg_restore -U framestation --no-owner -d "$2"; }
   mode(){ sudo stat -c %a "$1"; }
-  break_db(){ dc stop db >/dev/null 2>&1; }; mend_db(){ dc start db >/dev/null 2>&1; }
+  DOWN=; break_db(){ DOWN=1; dc stop db >/dev/null 2>&1; }; mend_db(){ DOWN=; dc start db >/dev/null 2>&1; }
   trap 'dc down -v >/dev/null 2>&1; sudo rm -rf "$ROOT"' EXIT
   dc up -d db >/dev/null 2>&1 || { echo "the db container didn't start"; dc logs db; exit 1; }
   until_true sql framestation "SELECT 1"
@@ -91,8 +92,8 @@ stop
 # As though the last was made more than a day ago, and one was cut off.
 sh_in "mv '$FIRST' nightly-2020-01-01-0800.dump && touch -t 202001010800 nightly-2020-01-01-0800.dump && touch nightly-2020-01-02-0800.partial"
 break_db; start
-for _ in $(seq 1 40); do log | grep -q "backup: failed" && break; sleep 0.5; done
-check "with no database it says it failed" "yes" "$(log | grep -q 'backup: failed' && echo yes)"
+failed(){ log | grep "backup: failed"; }; until_true failed
+check "with no database it says it failed" "yes" "$(failed >/dev/null && echo yes)"
 check "the older one is kept" "nightly-2020-01-01-0800.dump" "$(files '\.dump$')"
 stop
 check "and nothing half-made is" "" "$(files partial)"
