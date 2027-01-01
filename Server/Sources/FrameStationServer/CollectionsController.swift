@@ -14,7 +14,8 @@ extension CollectionSummary {
         CollectionSummary(
             kind: kind, key: key, title: name, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: true,
-            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition, spaceID: spaceID
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition, spaceID: spaceID,
+            keptName: keptName
         )
     }
 }
@@ -703,7 +704,7 @@ struct CollectionsController: RouteCollection {
             coversOf[card.id] = Array(([best] + card.coverAssetIDs.filter { $0 != best }).prefix(Self.coverDepth))
         }
         func shown(_ named: Named) -> CollectionSummary {
-            let card = named.card
+            let card = named.card.isNamed ? named.card.withKeptName(names.kept(on: named.card)) : named.card
             // Whoever it names, and otherwise the best there is.
             let covers = Self.showing(
                 named.people, covers: card.coverAssetIDs, days: Self.days(inKey: card.key),
@@ -3702,6 +3703,23 @@ struct CollectionsController: RouteCollection {
         /// itself: a birthday that fell on the first day of a vacation isn't
         /// what the vacation was.
         func ofTrip(_ key: String) -> String? { once[String(key.prefix(10))] }
+
+        /// Which of these names a card is showing, for Rename and Remove Name
+        /// to change that one. Nil where none of them is the card's title: an
+        /// album somebody made can name a day too.
+        func kept(on card: CollectionSummary) -> KeptName? {
+            // Another library's days aren't named from here.
+            guard card.spaceID == nil else { return nil }
+            if card.kind == .trip {
+                return ofTrip(card.key).map { _ in KeptName(day: String(card.key.prefix(10)), everyYear: false) }
+            }
+            guard card.kind == .day else { return nil }
+            // A year of a tradition has its year after the name.
+            let day = CollectionsController.days(inKey: card.key).first { day in
+                days[day].map { card.title == $0 || card.title == "\($0) \(day.prefix(4))" } ?? false
+            }
+            return day.map { KeptName(day: $0, everyYear: once[$0] == nil) }
+        }
     }
 
     // Dates that come round — photographed in three or more years — are
@@ -3746,10 +3764,19 @@ struct CollectionsController: RouteCollection {
                       AND month = \(bind: month) AND day = \(bind: day) AND year IS NULL
                     """).run()
             } else {
+                // This year's own name. An app that can't say which name the
+                // card shows asks for this either way, and where the year has
+                // none the card shows the one for every year: Remove Name did
+                // nothing there, so for those apps that's the one that goes.
                 try await req.sql.raw("""
-                    DELETE FROM occasion_names
+                    DELETE FROM occasion_names n
                     WHERE user_id = \(bind: device.userID) AND space_id = \(bind: spaceID)
-                      AND month = \(bind: month) AND day = \(bind: day) AND year = \(bind: year)
+                      AND month = \(bind: month) AND day = \(bind: day)
+                      AND (year = \(bind: year) OR (\(bind: input.showing == nil) AND year IS NULL AND NOT EXISTS (
+                          SELECT 1 FROM occasion_names own
+                          WHERE own.user_id = n.user_id AND own.space_id = n.space_id
+                            AND own.month = n.month AND own.day = n.day AND own.year = \(bind: year)
+                      )))
                     """).run()
             }
             return .noContent
@@ -3770,6 +3797,13 @@ struct CollectionsController: RouteCollection {
                 ON CONFLICT (user_id, space_id, month, day) WHERE year IS NULL
                 DO UPDATE SET name = EXCLUDED.name, updated_at = now()
                 """).run()
+            if input.showing?.everyYear == false {
+                try await req.sql.raw("""
+                    DELETE FROM occasion_names
+                    WHERE user_id = \(bind: device.userID) AND space_id = \(bind: spaceID)
+                      AND month = \(bind: month) AND day = \(bind: day) AND year = \(bind: year)
+                    """).run()
+            }
         } else {
             try await req.sql.raw("""
                 INSERT INTO occasion_names (user_id, space_id, month, day, year, name)

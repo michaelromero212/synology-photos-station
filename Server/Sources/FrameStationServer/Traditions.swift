@@ -849,7 +849,8 @@ struct YearlyPatterns {
         return CollectionSummary(
             kind: .day, key: latest.key, title: title, subtitle: latest.subtitle,
             count: latest.count, coverAssetIDs: latest.coverAssetIDs,
-            isNamed: pattern.source == .named, recursAnnually: true
+            isNamed: pattern.source == .named, recursAnnually: true,
+            keptName: pattern.source == .named ? KeptName(day: latest.key, everyYear: true) : nil
         )
     }
 

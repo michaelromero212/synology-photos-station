@@ -204,6 +204,38 @@ final class CollectionsDecodingTests: XCTestCase {
         XCTAssertEqual(decoded, original)
     }
 
+    // MARK: - Where a name is kept
+
+    func testACardFromAnOlderServerHasNoKeptName() throws {
+        let page = try decode("""
+            {"trips":[],"days":[\(card("day", "2024-08-14", "Mom's birthday"))],"revisits":[],"mediaTypes":[]}
+            """)
+        XCTAssertNil(try XCTUnwrap(page.days.first).keptName)
+    }
+
+    func testAKeptNameSurvivesEveryCopyOfItsCard() throws {
+        let kept = KeptName(day: "2024-08-14", everyYear: true)
+        let named = CollectionSummary(
+            kind: .day, key: "2024-08-14", title: "Mom's birthday", subtitle: nil,
+            count: 9, coverAssetIDs: [first], isNamed: true
+        ).withKeptName(kept)
+        XCTAssertEqual(named.withCoverVersions([first: 3]).keptName, kept)
+        let data = try FrameStationCoding.encoder.encode(named)
+        XCTAssertEqual(try FrameStationCoding.decoder.decode(CollectionSummary.self, from: data), named)
+    }
+
+    func testAnOlderAppsRenameStillDecodesAndAnOlderServerIgnoresTheRest() throws {
+        let older = try FrameStationCoding.decoder.decode(
+            NameOccasionRequest.self, from: Data(#"{"day":"2024-08-14","name":null,"everyYear":false}"#.utf8)
+        )
+        XCTAssertNil(older.showing)
+        // Nothing extra is sent from a card that has no typed name.
+        let plain = try FrameStationCoding.encoder.encode(
+            NameOccasionRequest(day: "2024-08-14", name: "Recital", everyYear: false)
+        )
+        XCTAssertFalse(String(decoding: plain, as: UTF8.self).contains("showing"))
+    }
+
     // MARK: - Cover versions
     //
     // A cover is fetched at its thumbnail's version, which is in the URL and
