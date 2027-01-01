@@ -55,7 +55,10 @@ final class CurationRunner {
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The pass `stop()` last cut off, which may still be winding up.
     @ObservationIgnored private var stopped: Task<Void, Never>?
-    /// Screenshots Vision couldn't read since the app was opened.
+    /// Photos Vision failed on since the app was opened.
+    @ObservationIgnored private var unseen: Set<UUID> = []
+    /// Screenshots and birthday photos whose writing it failed on. Kept apart,
+    /// so trouble reading text never holds up the photos.
     @ObservationIgnored private var unreadable: Set<UUID> = []
     /// Photos Vision couldn't read in the background, left for the open app.
     /// See `look`.
@@ -75,8 +78,8 @@ final class CurationRunner {
     /// Batches of photos between looks for screenshots, once there were none to
     /// read. Most libraries have few, and each look is a request.
     private static let screenshotRest = 10
-    /// Screenshots Vision may fail on before the trouble is Vision's, not
-    /// theirs, and the rest wait for the app's next launch.
+    /// Pictures of either kind Vision may fail on before the trouble is
+    /// Vision's, not theirs, and the rest wait for the app's next launch.
     private static let maxUnreadable = 100
     /// Failures in a row in the background before the trouble is being there,
     /// not the photos, and the window is given back.
@@ -145,17 +148,23 @@ final class CurationRunner {
 
     private var inBackground: Bool { UIApplication.shared.applicationState == .background }
 
-    /// What one photo shows. One Vision can't read shows nothing, and that's
-    /// final, so it's only said in the open app. In the background the trouble
-    /// may be iOS holding something back, so the answer is nil and the photo
-    /// stays unread.
+    /// What Vision makes of one picture, or nil if it failed twice. Now and
+    /// then it fails a picture it reads a moment later.
+    ///
+    /// A nil is never sent as an answer. What's sent is final, and "shows
+    /// nothing" would keep a photo out of search for good, or a post out of
+    /// Social Media. It's left unread and passed over until the app's next
+    /// launch.
     @available(iOS 18.0, *)
-    private func look(at data: Data) async -> PhotoAnalyzer.Observation? {
+    private func look<Answer: Sendable>(
+        _ read: @escaping @Sendable (PhotoAnalyzer) async throws -> Answer
+    ) async -> Answer? {
         let analyzer = PhotoAnalyzer(inBackground: inBackground)
-        let seen = try? await Task.detached(priority: .utility) {
-            try await analyzer.analyze(imageData: data)
+        return await Task.detached(priority: .utility) {
+            if let answer = try? await read(analyzer) { return answer }
+            try? await Task.sleep(for: .milliseconds(500))
+            return try? await read(analyzer)
         }.value
-        return seen ?? (inBackground ? nil : .nothing)
     }
 
     private func passOver(_ id: UUID) {
@@ -266,7 +275,7 @@ final class CurationRunner {
                 page = try await client.pendingAnalysis(
                     spaceID: space.id,
                     analysisVersion: PhotoAnalyzer.analysisVersion,
-                    limit: Self.batchSize + passedOver.count
+                    limit: Self.batchSize + passedOver.count + unseen.count
                 )
             } catch {
                 noteUnreachable()
@@ -278,7 +287,9 @@ final class CurationRunner {
             // keep arriving while the app is open, so once all three are done,
             // look again now and then rather than stopping. In the background
             // that's the end of it: the next window is the next look.
-            let items = Array(page.items.filter { !passedOver.contains($0.assetID) }.prefix(Self.batchSize))
+            let items = unseen.count >= Self.maxUnreadable ? [] : Array(page.items.filter {
+                !passedOver.contains($0.assetID) && !unseen.contains($0.assetID)
+            }.prefix(Self.batchSize))
             guard !items.isEmpty else {
                 let started = Date()
                 switch await readWriting(spaceID: space.id, client: client) {
@@ -315,19 +326,27 @@ final class CurationRunner {
                 break
             }
             var observations: [AssetObservation] = []
+            var failed = 0
             for item in items {
                 if Task.isCancelled { break pass }
                 // Something came up mid-batch. The rest of it is offered again,
                 // so drop it and wait at the top like any other hold.
                 if holdBack != nil { continue pass }
-                // A photo with no thumbnail to read, or one Vision can't read,
-                // is reported as showing nothing so it isn't offered forever.
-                // Never sent anywhere else to be read instead.
+                // A photo whose thumbnail is gone is reported as showing
+                // nothing, so it isn't offered forever. One Vision can't read
+                // is left unread. Never sent anywhere else to be read instead.
                 var seen = PhotoAnalyzer.Observation.nothing
                 if let data = thumbnails.data[item.assetID] {
-                    guard let looked = await look(at: data) else {
-                        passOver(item.assetID)
-                        if misses >= Self.maxMisses { break }
+                    guard let looked = await look({ try await $0.analyze(imageData: data) }) else {
+                        // Cut off by the app leaving the screen, it's no failure.
+                        if Task.isCancelled || holdBack != nil { continue pass }
+                        if inBackground {
+                            passOver(item.assetID)
+                            if misses >= Self.maxMisses { break }
+                        } else {
+                            unseen.insert(item.assetID)
+                            failed += 1
+                        }
                         continue
                     }
                     seen = looked
@@ -341,6 +360,9 @@ final class CurationRunner {
                     peopleCount: seen.peopleCount,
                     animalCount: seen.animalCount
                 ))
+            }
+            if failed > 0 {
+                Diagnostics.shared.log(.measurement, "Curation: \(failed) photos couldn't be read; left for later")
             }
             guard !observations.isEmpty else { continue }
 
@@ -432,26 +454,29 @@ final class CurationRunner {
     /// for a lone "2" candle, one at a time. The NAS lists none for someone
     /// without People. A photo gone since it was listed is sent as saying
     /// nothing; one the NAS can't make a copy of just now, as while it
-    /// restarts, waits for a later batch. Never sent anywhere else to be read
-    /// instead.
+    /// restarts, waits for a later batch, and one Vision can't read for the
+    /// app's next launch. Never sent anywhere else to be read instead.
     @available(iOS 18.0, *)
     private func readWriting(
         spaceID: UUID, client: FrameStationClient
     ) async -> Reading {
+        guard unreadable.count < Self.maxUnreadable else { return .caughtUp }
         let page: PendingAnalysisResponse?
         do {
             page = try await client.pendingWriting(
                 spaceID: spaceID, readingVersion: PhotoAnalyzer.readingVersion,
-                limit: Self.readingBatchSize
+                limit: Self.readingBatchSize + unreadable.count
             )
         } catch {
             return .unreachable
         }
-        guard let page, !page.items.isEmpty else { return .caughtUp }
+        let items = (page?.items ?? []).filter { !unreadable.contains($0.assetID) }.prefix(Self.readingBatchSize)
+        guard !items.isEmpty else { return .caughtUp }
         state = .analyzing
 
         var photos: [WrittenNumbers] = []
-        for item in page.items {
+        var failed = 0
+        for item in items {
             if Task.isCancelled || holdBack != nil { return .stopped }
             let data: Data
             do {
@@ -464,15 +489,23 @@ final class CurationRunner {
             } catch {
                 return .unreachable
             }
-            let analyzer = PhotoAnalyzer(inBackground: inBackground)
-            let numbers = try? await Task.detached(priority: .utility) {
-                try await analyzer.readNumbers(imageData: data)
-            }.value
-            // No answer in the background isn't an answer. See `look`.
-            if numbers == nil, inBackground { continue }
-            photos.append(WrittenNumbers(assetID: item.assetID, numbers: numbers ?? []))
+            guard let numbers = await look({ try await $0.readNumbers(imageData: data) }) else {
+                if Task.isCancelled || holdBack != nil { return .stopped }
+                // In the background the trouble may be iOS holding something
+                // back, so the open app still gets its turn.
+                if !inBackground {
+                    unreadable.insert(item.assetID)
+                    failed += 1
+                }
+                continue
+            }
+            photos.append(WrittenNumbers(assetID: item.assetID, numbers: numbers))
         }
-        guard !photos.isEmpty else { return .caughtUp }
+        if failed > 0 {
+            Diagnostics.shared.log(.measurement, "Curation: \(failed) birthday photos couldn't be read; left for later")
+        }
+        // With all of them unreadable, the ones behind them are next.
+        guard !photos.isEmpty else { return failed > 0 ? .read(0) : .caughtUp }
 
         do {
             let response = try await client.submitWriting(
@@ -489,10 +522,6 @@ final class CurationRunner {
 
     /// A preview makes work and a permanent file on the NAS. Most screenshots
     /// can be decided from the thumbnail it already has.
-    ///
-    /// One that Vision couldn't read is never sent as "not a post": that would
-    /// be final, and the screenshot would stay out of Social Media for good.
-    /// It's left unread and passed over until the app's next launch.
     @available(iOS 18.0, *)
     private func readSocial(
         spaceID: UUID, client: FrameStationClient
@@ -515,16 +544,6 @@ final class CurationRunner {
                 items, client: client, skipTemporaryFailures: true
             ) else { return .unreachable }
 
-            // Vision now and then fails a picture it reads a moment later.
-            func read(_ data: Data) async -> PhotoAnalyzer.SocialResult? {
-                let analyzer = PhotoAnalyzer(inBackground: inBackground)
-                return await Task.detached(priority: .utility) {
-                    if let result = try? await analyzer.readSocial(imageData: data) { return result }
-                    try? await Task.sleep(for: .milliseconds(500))
-                    return try? await analyzer.readSocial(imageData: data)
-                }.value
-            }
-
             var photos: [SocialReading] = []
             var failed = 0
             for item in items {
@@ -532,13 +551,13 @@ final class CurationRunner {
                 if thumbnails.retry.contains(item.assetID) { continue }
                 var result: PhotoAnalyzer.SocialResult? = .notSocial
                 if let data = thumbnails.data[item.assetID] {
-                    result = await read(data)
+                    result = await look { try await $0.readSocial(imageData: data) }
                     if result == .unsure {
                         guard !Task.isCancelled, holdBack == nil else { return .stopped }
                         do {
                             let preview = try await client.previewData(assetID: item.assetID)
                             guard !Task.isCancelled, holdBack == nil else { return .stopped }
-                            result = await read(preview)
+                            result = await look { try await $0.readSocial(imageData: preview) }
                         } catch FrameStationClientError.http(status: let status, reason: _) {
                             if status != 404 && status != 410 { continue }
                         }
