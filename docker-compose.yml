@@ -10,6 +10,11 @@ services:
       POSTGRES_USER: framestation
       POSTGRES_DB: framestation
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    # What Postgres shares between the workers of one query. Docker gives 64 MB,
+    # and a library this size can ask for more at once: on 2026-12-31 a query
+    # failed with "could not resize shared memory segment". Memory is only used
+    # when a query needs it.
+    shm_size: 256m
     volumes:
       # Plumbing, not media. Lives beside the other containers' data rather
       # than in the media share — a filesystem snapshot of a *live* Postgres
@@ -21,6 +26,77 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  backup:
+    # A copy of the database every night, in backups/ beside pgdata: albums,
+    # names, favorites, captions, people and who can see what, none of which is
+    # in the photos themselves. The newest 14 are kept. DEPLOY.md, "Database
+    # backups", says how to check on them and restore one.
+    #
+    # The database's own image, so pg_dump always matches the server it reads,
+    # and there's nothing more to pull.
+    image: postgres:16-alpine
+    restart: always
+    # So stopping it is instant rather than ten seconds of waiting.
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: framestation
+      PGDATABASE: framestation
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      # The hour it runs, in UTC: 8 is 3 or 4 in the morning in New York.
+      BACKUP_HOUR: ${FRAMESTATION_BACKUP_HOUR:-8}
+      BACKUP_KEEP: ${FRAMESTATION_BACKUP_KEEP:-14}
+    cap_drop: [ALL]
+    # What root needs to write in a folder another account owns, and to make
+    # that folder private.
+    cap_add: [DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    # Where this image keeps a database of its own. Nothing goes there; without
+    # this, Docker makes an empty volume for it and leaves that behind.
+    tmpfs: ["/var/lib/postgresql/data"]
+    volumes:
+      - ${FRAMESTATION_DATA:-/volume1/docker/framestation}/backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    # Looks every ten minutes: at the hour, if there's been none for 20 hours,
+    # and at any hour if there's been none for 26, as on the first start or
+    # after a night the NAS was off. One is kept only once it has been read
+    # back whole, and the oldest go only once there's a new one, so a run of
+    # failures never leaves fewer. A $ is written twice here for Compose.
+    command:
+      - |
+        cd /backups || exit 1
+        # Everyone's names and captions, for no one but root.
+        umask 077; chmod 700 .
+        rm -f ./*.partial
+        newer() { find . -maxdepth 1 -name 'nightly-*.dump' -mmin "-$$1" | grep -q .; }
+        while :; do
+          if ! newer 1560 || { [ "$$(date -u +%H)" -eq "$$BACKUP_HOUR" ] && ! newer 1200; }; then
+            name="nightly-$$(date -u +%Y-%m-%d-%H%M)"
+            if nice pg_dump --format=custom --file="$$name.partial" \
+              && nice pg_restore --file=/dev/null "$$name.partial" \
+              && mv "$$name.partial" "$$name.dump"; then
+              echo "backup: $$name.dump, $$(du -h "$$name.dump" | cut -f1)"
+              ls nightly-*.dump | sort -r | tail -n "+$$((BACKUP_KEEP + 1))" | while read -r old; do rm -f "$$old"; done
+            else
+              echo "backup: failed, trying again in ten minutes" >&2
+              rm -f "$$name.partial"
+            fi
+          fi
+          sleep "$${BACKUP_LOOK_SECONDS:-600}"
+        done
+    # Unhealthy, in Container Manager and `docker compose ps`, once the newest
+    # is over 27 hours old.
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups -maxdepth 1 -name 'nightly-*.dump' -mmin -1620 | grep -q ."]
+      interval: 10m
+      timeout: 10s
+      retries: 2
+      start_period: 15m
 
   server:
     # Built by CI for linux/amd64 and pulled on the NAS:
