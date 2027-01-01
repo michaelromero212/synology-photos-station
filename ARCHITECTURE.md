@@ -1625,7 +1625,8 @@ off, a word means only a place or a month.
 in a library of tens of thousands of photos search missed most of them. Each
 photo now goes by one reading: the devices' where one of them has looked, the
 NAS's where none has, as days on the Albums page already did
-(`SearchReading`). Someone the NAS doesn't analyze is searched as before.
+(`SearchReading`). A device's blank, with no label and no looks score, isn't a
+look. Someone the NAS doesn't analyze is searched as before.
 
 ### Curated albums — devices observe, the NAS decides
 
@@ -1756,12 +1757,20 @@ App Refresh off.
 What a photo is reported to show is final, so the background is stricter. iOS
 keeps the GPU from an app there, so Vision is held to the Neural Engine and the
 CPU, which gave the same answers on all 126 photos compared. A photo Vision
-can't read there is left unread, where the open app reports it as showing
-nothing. Three in a row end the window.
+can't read there is left for the open app. Three in a row end the window.
 
 There's no simulator for these windows. The proof is the NAS's own record: a
 night's readings are the `media_observations` rows whose `observed_at` falls in
 it, by `device_id`.
+
+**A photo Vision fails on is never reported as blank (2027-01-01).** The open
+app used to send it as showing nothing, and that was final: no device looked
+again, and search went by the blank and ignored what the NAS had seen. Now it
+gets a second try, as screenshots already did, and is otherwise left unread
+until the app's next launch. So does the writing in a birthday photo. After 100
+failures the trouble is Vision's, and the rest wait for that launch too. Blanks
+already stored stay, and older apps still send them, so search doesn't count
+one as a look (`SearchReading`).
 
 ### Every album has a reason
 

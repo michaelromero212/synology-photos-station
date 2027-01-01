@@ -507,6 +507,10 @@ struct SearchController: RouteCollection {
 ///
 /// Never both for one photo. Where a device has looked, its reading stands,
 /// as it does for a day on the Albums page (`CollectionsController.reading`).
+///
+/// A blank one isn't a look. Until 2027-01-01 a photo the device failed on was
+/// sent as showing nothing, and that was kept for good. Going by it hid what
+/// the NAS had seen there.
 enum SearchReading: Sendable, Equatable {
     /// The devices' alone, for someone the NAS doesn't analyze.
     case devices
@@ -544,12 +548,14 @@ enum SearchReading: Sendable, Equatable {
         case .devices: return devices
         case .nas: return nas
         case .devicesThenNAS:
+            // Anything a device did read has a looks score or a label.
+            let looked: SQLQueryString = "(o.aesthetic IS NOT NULL OR o.labels <> '[]'::jsonb)"
             return """
-                \(devices)
+                \(devices) AND \(looked)
                 UNION ALL
                 \(nas)
                   AND NOT EXISTS (SELECT 1 FROM media_observations o
-                                  WHERE o.user_id = n.user_id AND o.sha256 = n.sha256)
+                                  WHERE o.user_id = n.user_id AND o.sha256 = n.sha256 AND \(looked))
                 """
         }
     }

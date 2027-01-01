@@ -8,8 +8,8 @@
 #  - the preview builds the page from them and saves nothing, and turning it
 #    off leaves the page as it was;
 #  - "on" uses them and saves as usual;
-#  - search reads the NAS's words for a photo the phone hasn't read, the
-#    phone's own for one it has, and nobody else's reading;
+#  - search reads the NAS's words for a photo the phone hasn't read or came
+#    back blank on, the phone's own for one it has, and nobody else's reading;
 #  - nobody else's library is touched.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-nas-scoring.sh
@@ -206,6 +206,15 @@ observe(){ curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -
 check "the phone reads two of the beach photos" "1:1" "$(observe "${BEACH[0]}" dog):$(observe "${BEACH[1]}" beach)"
 check "its own reading stands where it looked, the NAS's elsewhere" "3:1" "$(search "$P1" "$A1" beach):$(search "$P1" "$A1" dog)"
 check "and the list of things agrees" "beach 3,dog 1" "$(things "$P1" "$A1")"
+# What an app before 2027-01-01 sent for a photo Vision failed on.
+blank(){ curl -s -X POST "$API/v1/spaces/$P1/curation/observations" -H "$A1" -H 'Content-Type: application/json' \
+  -d "{\"analysisVersion\":1,\"modelVersion\":\"smoke\",\"observations\":[{\"assetID\":\"$1\",\"labels\":[],\"isUtility\":false,\"peopleCount\":0,\"animalCount\":0}]}" | jq '["accepted"]'; }
+check "the phone comes back blank on a third" "1" "$(blank "${BEACH[2]}")"
+check "which hides nothing the NAS saw there" "3:1" "$(search "$P1" "$A1" beach):$(search "$P1" "$A1" dog)"
+check "nor in the list of things" "beach 3,dog 1" "$(things "$P1" "$A1")"
+q "UPDATE media_observations SET aesthetic = 0.1 WHERE user_id = '$U1' AND labels = '[]'" >/dev/null
+check "one it did read, and saw no such thing in, still stands" "2" "$(search "$P1" "$A1" beach)"
+q "DELETE FROM media_observations WHERE user_id = '$U1' AND labels = '[]'" >/dev/null
 # On the NAS a photo that's also in a shared library is two assets with one
 # file. Each library still has it once.
 FAM=$(curl -s -X POST "$API/v1/spaces" -H "$A1" -H 'Content-Type: application/json' \

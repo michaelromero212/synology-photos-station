@@ -327,8 +327,9 @@ faces are used for anything.
        now and then overnight while charging, so its own bar beside the NAS's
        looked stuck. It still reads, for the scores below.
      - Since the same day search doesn't wait for the preview: a photo none of
-       the person's devices has read is found by the NAS's words
-       (`SearchReading`; ARCHITECTURE.md, "Search by what's in a photo").
+       the person's devices has read, or that one came back blank on, is found
+       by the NAS's words (`SearchReading`; ARCHITECTURE.md, "Search by what's
+       in a photo").
      - Covers, highlights and featured photos keep Vision's aesthetic scores
        throughout.
    - **On.** `users.nas_analysis = 'on'` makes the NAS's analysis the page's

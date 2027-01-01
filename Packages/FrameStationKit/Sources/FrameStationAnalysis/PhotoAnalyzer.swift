@@ -12,7 +12,7 @@ import Vision
 /// family's own NAS.
 ///
 /// No cloud model, ever, and no fallback to one: a picture Vision can't read
-/// is reported as having shown nothing.
+/// throws, and the caller leaves it unread.
 ///
 /// One more thing, for the few photos the NAS calls a birthday: the age
 /// written in them (`readNumbers`). Whole numbers, never the writing.
@@ -45,7 +45,8 @@ public struct PhotoAnalyzer: Sendable {
         public let peopleCount: Int
         public let animalCount: Int
 
-        /// What a picture Vision couldn't read is reported as.
+        /// What a photo with no picture left to look at is reported as. Never
+        /// one Vision failed on: what's reported is final.
         public static let nothing = Observation(
             labels: [], aesthetic: nil, isUtility: false, peopleCount: 0, animalCount: 0
         )
