@@ -2424,10 +2424,18 @@ share root, so `/volume1/docker/#recycle` is not reachable from inside it. The
 **Every library has Recently Deleted,** shared ones included. They were once
 left to File Station, but removing a shared photograph withdraws every member's
 copy straight past DSM's recycle bin, so that left shared deletions with no way
-back. The app has one Recently Deleted page, which opens on your own library and
-switches to each shared one you're in. Any contributor may put a photograph back, whoever removed it, since that
+back. Any contributor may put a photograph back, whoever removed it, since that
 loses nothing. Deleting one permanently takes what removing it took: having
 added it, or owning the library (`SpacePermissions.mayRemove`).
+
+**The app shows them as one folder.** The server answers for one library at a
+time; the app asks for yours, every shared library you can add to and every
+album shared with people, and puts the answers together
+(`RecentlyDeletedFolder`), with the All Photos badge on what's shared. Each item
+is recovered to, or deleted from, the library it was in, by that library's
+rules. An album shared with people holds copies of its own, so a photo deleted
+from one is still in the library it came from, and only the album's copy waits
+out the 29 days.
 
 A Live Photo is removed, restored and purged as one thing — the video half goes
 with its still (migration 0025 caught up the ones deleted before it did). So is

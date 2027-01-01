@@ -225,11 +225,7 @@ struct PhotoCell: View {
                             .font(.system(size: Self.marks.heart))
                     }
                     Spacer(minLength: 0)
-                    if familyBadge {
-                        Image(systemName: "person.2.fill")
-                            .font(.system(size: Self.marks.people))
-                            .accessibilityLabel("From a shared library")
-                    }
+                    if familyBadge { Self.twoPeople }
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, Self.marks.side)
@@ -237,6 +233,22 @@ struct PhotoCell: View {
             }
             .frame(height: Self.marks.bottomBand)
         }
+    }
+
+    private static var twoPeople: some View {
+        Image(systemName: "person.2.fill")
+            .font(.system(size: marks.people))
+            .accessibilityLabel("From a shared library")
+    }
+
+    /// The family's mark by itself, set in from a tile's bottom-right corner as
+    /// this cell sets it. For a tile with a darkened band of its own, which
+    /// would lie over the cell's mark and gray it: Recently Deleted's.
+    static var familyMark: some View {
+        twoPeople
+            .foregroundStyle(.white)
+            .padding(.horizontal, marks.side)
+            .padding(.bottom, marks.below)
     }
 
     /// The marks' sizes. A television is read from across the room, and its

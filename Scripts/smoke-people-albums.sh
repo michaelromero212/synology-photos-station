@@ -190,6 +190,23 @@ check "the album's copy goes the way a removed photo does" "t" \
   "$(q "SELECT deleted_at IS NOT NULL FROM space_assets WHERE id = '$TRIP2'")"
 check "the original stays in her library" "f" \
   "$(q "SELECT deleted_at IS NOT NULL FROM space_assets WHERE space_id = '$AP' AND asset_id = '$P2'")"
+
+echo "Putting them back, from the apps' one Recently Deleted"
+# recent <token> → how many the album's space is holding
+recent(){ curl -s "$API/v1/spaces/$TRIPSPACE/collections/deleted" -H "Authorization: Bearer $1" | py 'len(d["items"])'; }
+restore(){ json "$1" POST "/v1/spaces/$TRIPSPACE/collections/deleted/restore" "{\"assetIDs\":[$2]}"; }
+TRIP2ASSET=$(q "SELECT asset_id FROM space_assets WHERE id = '$TRIP2'")
+check "Ann finds both there" "2" "$(recent "$AT")"
+check "so does Dee, who's in the album" "2" "$(recent "$DT")"
+check "Ben, who isn't, gets nothing" "404" "$(call "$BT" "$API/v1/spaces/$TRIPSPACE/collections/deleted")"
+check "Dee puts back the one deleted from the grid" "200" "$(restore "$DT" "$(ids "$TPASSET")")"
+check "and it's in the album again" "1" "$(count "$DT" "$TRIP")"
+check "Ann puts back the one taken out of the album" "200" "$(restore "$AT" "$(ids "$TRIP2ASSET")")"
+check "the apps add it to the album again" "200" "$(addto "$AT" "$TRIP" "$(ids "$TRIP2")")"
+check "so the album has both" "2" "$(count "$AT" "$TRIP")"
+check "as the copies it had" "2" "$(q "SELECT count(*) FROM space_assets WHERE space_id = '$TRIPSPACE'")"
+check "and nothing is left to put back" "0" "$(recent "$AT")"
+
 check "Ann deletes it" "204" "$(call "$AT" -X DELETE "$API/v1/albums/$TRIP")"
 check "it's gone for Dee" "" "$(albums "$DT")"
 check "its copies are on the clock" "0" \

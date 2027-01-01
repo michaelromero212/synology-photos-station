@@ -91,6 +91,40 @@ extension AppSession {
         return nil
     }
 
+    /// The libraries and albums Recently Deleted is made from, whose photos it
+    /// shows as one folder. See `RecentlyDeletedFolder`.
+    var recentlyDeletedLibraries: [SpaceDTO] {
+        RecentlyDeletedFolder.libraries(of: spaces, albums: albumStore().albums)
+    }
+
+    /// What was deleted from each of these, asked of them all at once.
+    func recentlyDeleted(
+        in libraries: [SpaceDTO]
+    ) async -> [UUID: Result<[TimelineItem], any Error>] {
+        guard let client else { return [:] }
+        return await withTaskGroup(
+            of: (UUID, Result<[TimelineItem], any Error>).self
+        ) { group in
+            for library in libraries {
+                group.addTask {
+                    do {
+                        return (library.id, .success(try await client.deletedItems(spaceID: library.id).items))
+                    } catch FrameStationClientError.http(let status, _)
+                        where library.kind == .shared && (status == 403 || status == 404) {
+                        // Not shared with you anymore, whatever this device's
+                        // list still says: nothing of it is yours to put back.
+                        return (library.id, .success([]))
+                    } catch {
+                        return (library.id, .failure(error))
+                    }
+                }
+            }
+            var results: [UUID: Result<[TimelineItem], any Error>] = [:]
+            for await (id, result) in group { results[id] = result }
+            return results
+        }
+    }
+
     /// What removing these does beyond each one's own copy, one line each,
     /// for a confirmation to say before anything happens.
     ///

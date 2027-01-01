@@ -342,8 +342,8 @@ struct MacRootView: View {
             }
 
         case .recentlyDeleted:
-            if let personal = session.personalSpace {
-                RecentlyDeletedView(session: session, space: personal)
+            if session.personalSpace != nil {
+                RecentlyDeletedView(session: session)
             } else {
                 ProgressView()
             }

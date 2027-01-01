@@ -15,15 +15,12 @@ import SwiftUI
 /// Only against a NAS that serves these: see `ServerCapability.deletedPreview`.
 struct DeletedItemViewer: View {
     @Bindable var session: AppSession
-    /// Whether this person may recover and delete here. Someone who can only
-    /// view a library can look, as they can on the page under this.
-    let canEdit: Bool
+    /// The shared library or album it was removed from, by name, whose people
+    /// all lose it when it's deleted for good. Nil for your own library.
+    let sharedIn: (TimelineItem) -> String?
     /// Whether this person may delete it for good. In a shared library that's
     /// what they added, or anything in one they own.
     let mayDelete: (TimelineItem) -> Bool
-    /// The shared library it was removed from, whose people all lose it when
-    /// it's deleted for good. Nil in your own.
-    let everyoneIn: String?
     /// Both throw what went wrong, which this says over the bar.
     let onRecover: (TimelineItem) async throws -> Void
     let onDelete: (TimelineItem) async throws -> Void
@@ -58,14 +55,14 @@ struct DeletedItemViewer: View {
 
     init(
         session: AppSession, items: [TimelineItem], opening item: TimelineItem,
-        canEdit: Bool, everyoneIn: String?, mayDelete: @escaping (TimelineItem) -> Bool,
+        sharedIn: @escaping (TimelineItem) -> String?,
+        mayDelete: @escaping (TimelineItem) -> Bool,
         onRecover: @escaping (TimelineItem) async throws -> Void,
         onDelete: @escaping (TimelineItem) async throws -> Void,
         onDone: @escaping () -> Void
     ) {
         self.session = session
-        self.canEdit = canEdit
-        self.everyoneIn = everyoneIn
+        self.sharedIn = sharedIn
         self.mayDelete = mayDelete
         self.onRecover = onRecover
         self.onDelete = onDelete
@@ -160,7 +157,7 @@ struct DeletedItemViewer: View {
             Button("Delete Permanently", role: .destructive) { act(onDelete) }
         } message: {
             Text("This can't be undone. It's removed from your NAS right away"
-                + (everyoneIn.map { ", for everyone in \($0)" } ?? "") + ", without "
+                + (current.flatMap(sharedIn).map { ", for everyone in \($0)" } ?? "") + ", without "
                 + "waiting out the \(Retention.days)-day window.")
         }
     }
@@ -252,12 +249,21 @@ struct DeletedItemViewer: View {
             Spacer()
 
             if let current {
-                Text(current.capturedAt, format: .dateTime.month(.abbreviated).day().year())
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .glassCapsule(tint: .viewerGlassTint, interactive: false)
+                VStack(spacing: 0) {
+                    Text(current.capturedAt, format: .dateTime.month(.abbreviated).day().year())
+                        .font(.subheadline.weight(.medium))
+                    // Where Recover puts it, when that isn't your own library.
+                    if let place = sharedIn(current) {
+                        Text(place)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 3)
+                .glassCapsule(tint: .viewerGlassTint, interactive: false)
             }
 
             Spacer()
@@ -290,18 +296,16 @@ struct DeletedItemViewer: View {
                     .glassCapsule(tint: .viewerGlassTint, interactive: false)
             }
             HStack(spacing: 0) {
-                if canEdit {
-                    // Dimmed rather than left out, as Remove is in the
-                    // library's viewer, and pressing it says who can.
-                    let allowed = current.map(mayDelete) ?? false
-                    Button("Delete") {
-                        if allowed { confirmDelete = true } else { failure = SpacePermissions.purgeRefusal }
-                    }
-                    .foregroundStyle(.red)
-                    .opacity(allowed ? 1 : 0.4)
-                    .accessibilityHint(allowed ? "" : SpacePermissions.purgeRefusal)
-                    .frame(maxWidth: .infinity)
+                // Dimmed rather than left out, as Remove is in the library's
+                // viewer, and pressing it says who can.
+                let allowed = current.map(mayDelete) ?? false
+                Button("Delete") {
+                    if allowed { confirmDelete = true } else { failure = SpacePermissions.purgeRefusal }
                 }
+                .foregroundStyle(.red)
+                .opacity(allowed ? 1 : 0.4)
+                .accessibilityHint(allowed ? "" : SpacePermissions.purgeRefusal)
+                .frame(maxWidth: .infinity)
                 Group {
                     if isWorking {
                         ProgressView().tint(.white)
@@ -317,12 +321,10 @@ struct DeletedItemViewer: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                if canEdit {
-                    Button("Recover") { act(onRecover) }
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.tint)
-                        .frame(maxWidth: .infinity)
-                }
+                Button("Recover") { act(onRecover) }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.tint)
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.plain)
             .padding(.vertical, 14)
