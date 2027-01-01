@@ -289,9 +289,10 @@ check "and the photos have their say again" "Pool day in Culpeper" "$(album 2023
 check "a name still typed stays" "Swim Meet" "$(album 2022-06-11)"
 # Deleted while the nightly look is saving: held at the person's row until
 # it's all gone, as Delete AI Data leaves it, then put back for what follows.
+# Made due in the same breath as it's held, or the look is over before the hold.
 q "CREATE TABLE kept AS SELECT * FROM nas_analysis; CREATE TABLE kept_seen AS SELECT * FROM nas_observations" >/dev/null
-q "UPDATE users SET self_checks = self_checks - 'words'" >/dev/null
 WAITED=$(psql -h 127.0.0.1 -p 55432 -U framestation -d $DB -tAq 2>&1 <<SQL
+UPDATE users SET self_checks = self_checks - 'words' WHERE id = '$U';
 BEGIN;
 SELECT NULL FROM users WHERE id = '$U' FOR UPDATE;
 DO \$\$ BEGIN
@@ -314,6 +315,8 @@ check "deleted while it was looking, what it learned isn't saved" "yes 0" \
   "$(grep -q waiting <<< "$WAITED" && echo yes) $(q "SELECT count(*) FROM learned_names")"
 q "INSERT INTO nas_analysis SELECT * FROM kept ON CONFLICT DO NOTHING; INSERT INTO nas_observations SELECT * FROM kept_seen ON CONFLICT DO NOTHING;
    DROP TABLE kept, kept_seen" >/dev/null
+# A look at the empty library may have come and gone meanwhile.
+q "UPDATE users SET self_checks = self_checks - 'words'" >/dev/null
 settle
 check "and the next look starts over from what's there" "yes" "$([ "$(q "SELECT count(*) FROM learned_names")" -gt 0 ] && echo yes)"
 curl -s -o /dev/null -X DELETE "$API/v1/curation/data" -H "$A"

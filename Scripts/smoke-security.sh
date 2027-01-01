@@ -115,9 +115,12 @@ check "a member can read it"      "200" "$(code -H "Authorization: Bearer $TB" "
 check "a non-member cannot"       "404" "$(code -H "Authorization: Bearer $TC" "$API/v1/assets/$ASHARED/original")"
 denied "non-member sees no timeline" \
   "$(code -H "Authorization: Bearer $TC" "$API/v1/spaces/$FAM/timeline")"
+# Bodies go in a variable first: inside "$(…)" the Mac's own bash splits them at
+# their commas, and broken JSON is refused whoever sends it.
+BODY="{\"spaceID\":\"$FAM\",\"sha256\":\"$ASHA\",\"byteSize\":$ASZ,\"filename\":\"x.jpg\"}"
 denied "non-member cannot upload to it" \
   "$(code -X POST "$API/v1/uploads/probe" -H "Authorization: Bearer $TC" -H 'Content-Type: application/json' \
-      -d "{\"spaceID\":\"$FAM\",\"sha256\":\"$ASHA\",\"byteSize\":$ASZ,\"filename\":\"x.jpg\"}")"
+      -d "$BODY")"
 denied "non-member cannot rename it" \
   "$(code -X PATCH "$API/v1/spaces/$FAM" -H "Authorization: Bearer $TC" -H 'Content-Type: application/json' \
       -d '{"name":"Hijacked"}')"
@@ -163,8 +166,9 @@ check "a commit the database lets down fails" "500" \
   "$(send "$TB" "$PB" "$ROOT/files/again.jpg" "$(shasum -a 256 "$ROOT/files/again.jpg" | awk '{print $1}')" image/jpeg | tail -1)"
 q "drop trigger away on assets;" >/dev/null
 UP=$(q "select id from upload_sessions where committed_at is null and user_id = '$UB' order by created_at desc limit 1;")
+BODY="{\"spaceID\":\"$PB\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":400,\"height\":300,\"isRaw\":false,\"burstPick\":false}"
 check "and can be made again" "200" "$(code -X POST "$API/v1/uploads/$UP/commit" -H "Authorization: Bearer $TB" \
-  -H 'Content-Type: application/json' -d "{\"spaceID\":\"$PB\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":400,\"height\":300,\"isRaw\":false,\"burstPick\":false}")"
+  -H 'Content-Type: application/json' -d "$BODY")"
 UP=$(echo "$UP" | tr 'a-f' 'A-F')
 check "with nothing of it left behind" "0" "$(ls -d "$ROOT/blobroot/incoming/$UP" 2>/dev/null | wc -l | tr -d ' ')"
 for size in 274877906945 99999999999999 9223372036854775807; do

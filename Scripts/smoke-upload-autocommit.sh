@@ -132,8 +132,11 @@ check "placed once" "1|1" "$(q "SELECT count(DISTINCT a.id), count(sa.id) FROM a
 
 echo "A commit for another library"
 OTHER=$(uuidgen)
+# In a variable first: inside "$(…)" the Mac's own bash splits it at its commas,
+# and broken JSON is a 400 as well.
+BODY="{\"spaceID\":\"$SPACE\",\"sha256\":\"$(printf 'c%.0s' {1..64})\",\"byteSize\":10,\"filename\":\"c.jpg\",\"commit\":{\"spaceID\":\"$OTHER\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"isRaw\":false,\"burstPick\":false}}"
 check "the probe is refused with 400" "400" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/v1/uploads/probe" -H "$AUTH" -H 'Content-Type: application/json' \
-  -d "{\"spaceID\":\"$SPACE\",\"sha256\":\"$(printf 'c%.0s' {1..64})\",\"byteSize\":10,\"filename\":\"c.jpg\",\"commit\":{\"spaceID\":\"$OTHER\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"isRaw\":false,\"burstPick\":false}}")"
+  -d "$BODY")"
 
 echo "A re-probe without a commit"
 mkfile d.mov 20

@@ -311,7 +311,8 @@ rename(){
 names(){ q "SELECT coalesce(string_agg(coalesce(year::text, 'every') || ' ' || name, '|' ORDER BY year NULLS FIRST), 'none') FROM occasion_names WHERE month = 8 AND day = 14"; }
 check "a year's card says its name is for every year" \
   '{"day": "2024-08-14", "everyYear": true} Mom'"'"'s birthday' "$(kept 2024-08-14)"
-check "so does the card Over the Years renames by" "{'day': '2025-08-14', 'everyYear': True}" "$(T namingkept date:08-14)"
+check "so does the card Over the Years renames by" "[('day', '2025-08-14'), ('everyYear', True)]" \
+  "$(T namingkept date:08-14 | python3 -c 'import sys, ast; print(sorted((ast.literal_eval(sys.stdin.read().strip()) or {}).items()))')"
 check "one year named for itself" "204" "$(rename 2024-08-14 '"Mom turns 60"' false true)"
 check "the rest keep the one for every year" "every Mom's birthday|2024 Mom turns 60" "$(names)"
 check "and its card says that one is its own" '{"day": "2024-08-14", "everyYear": false} Mom turns 60' "$(kept 2024-08-14)"

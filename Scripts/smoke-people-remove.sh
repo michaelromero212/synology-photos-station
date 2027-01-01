@@ -220,9 +220,10 @@ echo "Only the owner, and only what's theirs"
 check "nothing to change" "400" "$(code -X POST "$API/v1/spaces/$P1/people/hide" -H "$A1" -H 'Content-Type: application/json' -d '{"personIDs":[],"isHidden":true}')"
 MANY=$(python3 -c 'import json,uuid; print(json.dumps({"personIDs":[str(uuid.uuid4()) for _ in range(501)],"isHidden":True}))')
 check "too many at once" "400" "$(code -X POST "$API/v1/spaces/$P1/people/hide" -H "$A1" -H 'Content-Type: application/json' -d "$MANY")"
-check "someone else's library is a 404" "404" "$(code -X POST "$API/v1/spaces/$P1/people/hide" -H "$A2" -H 'Content-Type: application/json' -d "{\"personIDs\":[\"$J\"],\"isHidden\":true}")"
+BODY="{\"personIDs\":[\"$J\"],\"isHidden\":true}"
+check "someone else's library is a 404" "404" "$(code -X POST "$API/v1/spaces/$P1/people/hide" -H "$A2" -H 'Content-Type: application/json' -d "$BODY")"
 check "and so is its list of the removed" "404" "$(code "$API/v1/spaces/$P1/people/hidden" -H "$A2")"
-check "their own isn't analyzed: 404" "404" "$(code -X POST "$API/v1/spaces/$P2/people/hide" -H "$A2" -H 'Content-Type: application/json' -d "{\"personIDs\":[\"$J\"],\"isHidden\":true}")"
+check "their own isn't analyzed: 404" "404" "$(code -X POST "$API/v1/spaces/$P2/people/hide" -H "$A2" -H 'Content-Type: application/json' -d "$BODY")"
 OTHER=$(q "INSERT INTO people (user_id, name) VALUES ('$U2', 'Theirs') RETURNING id" | head -1)
 check "another user's person: answered the same" "204" "$(hide "$OTHER" true)"
 check "and nothing of theirs changed" "f" "$(q "SELECT hidden FROM people WHERE id = '$OTHER'")"
