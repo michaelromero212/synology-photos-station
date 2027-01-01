@@ -216,9 +216,14 @@ struct SignedInDevicesView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name)
-                Text(device.isCurrent ? device.signedIn : "\(device.lastUsed) · \(device.signedIn)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // One line where it fits. On an iPhone, two dates with their
+                // years don't, and the dot was left at the end of the first.
+                ViewThatFits(in: .horizontal) {
+                    Text(device.isCurrent ? device.signedIn : "\(device.lastUsed) · \(device.signedIn)")
+                    Text("\(device.lastUsed)\n\(device.signedIn)")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 12)
