@@ -332,11 +332,13 @@ final class CurationRunner {
                 // Something came up mid-batch. The rest of it is offered again,
                 // so drop it and wait at the top like any other hold.
                 if holdBack != nil { continue pass }
-                // A photo whose thumbnail is gone is reported as showing
-                // nothing, so it isn't offered forever. One Vision can't read
-                // is left unread. Never sent anywhere else to be read instead.
+                // A photo whose thumbnail is gone, or is too damaged to be a
+                // picture, is reported as showing nothing: it would be offered
+                // forever, and the library never be finished. One Vision can't
+                // read is left unread. Never sent anywhere else to be read
+                // instead.
                 var seen = PhotoAnalyzer.Observation.nothing
-                if let data = thumbnails.data[item.assetID] {
+                if let data = thumbnails.data[item.assetID], PhotoAnalyzer.isPicture(data) {
                     guard let looked = await look({ try await $0.analyze(imageData: data) }) else {
                         // Cut off by the app leaving the screen, it's no failure.
                         if Task.isCancelled || holdBack != nil { continue pass }
