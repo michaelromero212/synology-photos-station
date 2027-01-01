@@ -172,10 +172,13 @@ final class CurationRunner {
         misses += 1
     }
 
-    /// Settings and progress, re-read for the settings screen.
+    /// Settings and progress, re-read for the settings screen, which asks again
+    /// while it's open. A request that fails leaves the last answer standing,
+    /// so the bars don't come and go with the connection.
     func refreshStatus() async {
         guard let client = session?.client else { return }
-        status = try? await client.curationStatus()
+        guard let latest = try? await client.curationStatus() else { return }
+        status = latest
         if status?.settings.enabled == false {
             state = .off
         } else if state == .off {
@@ -383,7 +386,8 @@ final class CurationRunner {
                     status = CurationStatus(
                         settings: current.settings,
                         analyzed: min(current.total, current.analyzed + response.accepted),
-                        total: current.total
+                        total: current.total,
+                        nas: current.nas
                     )
                 }
                 // Nothing kept means curation was turned off on another device

@@ -47,6 +47,15 @@ actor AnalysisWorker {
     private let idle: Duration
     private var task: Task<Void, Never>?
 
+    /// What the analyzer last said it was, for telling a current reading from
+    /// one that's due again. Nil until it has answered since the server started.
+    struct Versions {
+        let analyzer: Int
+        /// Nil from an analyzer that can't read a screenshot's text.
+        let reader: Int?
+    }
+    private(set) var versions: Versions?
+
     /// What was last said in the log about the analyzer, so a state is
     /// announced once rather than on every retry.
     private var announced: String?
@@ -122,6 +131,7 @@ actor AnalysisWorker {
                     try? await Task.sleep(for: .seconds(600))
                     continue
                 }
+                versions = Versions(analyzer: health.analyzer, reader: health.reader?.version)
                 announce("analysis: analyzer ready, version \(health.analyzer), \(health.threads) threads, \(health.modelSummary)")
                 backoff = .seconds(10)
 
@@ -570,10 +580,19 @@ actor AnalysisWorker {
               AND u.deleted_at IS NULL
               AND a.derived_at IS NOT NULL
               AND \(unsafeRaw: TimelineController.visible)
-              AND (n.sha256 IS NULL
-                   OR n.analyzer_version < \(bind: version)
-                   OR (n.status = 'failed' AND n.attempts < \(bind: Self.maxAttempts)))
+              AND \(Self.unread(version: version))
             """).first(decoding: Count.self)?.count ?? 0
+    }
+
+    /// A file still to be read, or read again: never looked at, looked at by an
+    /// older analyzer (or before People was turned back on), or failed with
+    /// tries left. `n` is the person's `nas_analysis`, left-joined.
+    static func unread(version: Int) -> SQLQueryString {
+        """
+        (n.sha256 IS NULL
+         OR n.analyzer_version < \(bind: version)
+         OR (n.status = 'failed' AND n.attempts < \(bind: maxAttempts)))
+        """
     }
 
     /// A line every ten minutes while there's work, and one when it runs out.

@@ -213,7 +213,9 @@ public struct UpdateCurationSettingsRequest: Codable, Sendable, Hashable {
 public struct NASAnalysisStatus: Codable, Sendable, Hashable {
     /// "shadow" while it's being judged, "on" once the page uses it.
     public let state: String
-    /// Files the NAS has analyzed and scored.
+    /// Items of their own library the NAS is done with: analyzed and scored, or
+    /// given up on, so this reaches `total`. A server from before 2027 leaves
+    /// out the ones it gave up on.
     public let analyzed: Int
     public let total: Int
     /// Whether the Albums page is currently built from it as a preview.
@@ -224,9 +226,18 @@ public struct NASAnalysisStatus: Codable, Sendable, Hashable {
     /// Whether the NAS reads their screenshots for Social Media, so the
     /// settings can say so. Nil from a server before it could.
     public let screenshots: Bool?
+    /// How many of their screenshots it has read, and how many there are.
+    /// Nil where it doesn't read them, and from a server that doesn't say.
+    public let screenshotsRead: Int?
+    public let screenshotsTotal: Int?
+    /// Photos and videos in the libraries and albums they share that the NAS
+    /// hasn't read for them yet, and that aren't in their own library. Nil
+    /// from a server that doesn't say, which can't be called up to date.
+    public let sharedWaiting: Int?
 
     public init(
-        state: String, analyzed: Int, total: Int, preview: Bool, people: Bool? = nil, screenshots: Bool? = nil
+        state: String, analyzed: Int, total: Int, preview: Bool, people: Bool? = nil, screenshots: Bool? = nil,
+        screenshotsRead: Int? = nil, screenshotsTotal: Int? = nil, sharedWaiting: Int? = nil
     ) {
         self.state = state
         self.analyzed = analyzed
@@ -234,6 +245,9 @@ public struct NASAnalysisStatus: Codable, Sendable, Hashable {
         self.preview = preview
         self.people = people
         self.screenshots = screenshots
+        self.screenshotsRead = screenshotsRead
+        self.screenshotsTotal = screenshotsTotal
+        self.sharedWaiting = sharedWaiting
     }
 }
 

@@ -178,6 +178,38 @@ COPY=$(q "WITH c AS (
 S=$(curl -s "$API/v1/curation" -H "$A1")
 check "a kept copy counts as analyzed, like its total" "13:13:13" "$(echo "$S" | jq '["nas"]["analyzed"]'):$(echo "$S" | jq '["nas"]["total"]'):$(echo "$S" | jq '["total"]')"
 q "DELETE FROM space_assets WHERE asset_id = '$COPY'; DELETE FROM assets WHERE id = '$COPY'" >/dev/null
+
+echo "What the progress bar counts"
+# <field>… of the caller's NAS status, joined with colons.
+nas(){ local s; s=$(curl -s "$API/v1/curation" -H "$A1"); local out=""; for f in "$@"; do out="$out:$(echo "$s" | jq "[\"nas\"].get(\"$f\")")"; done; echo "${out#:}"; }
+check "nothing shared is waiting" "0" "$(nas sharedWaiting)"
+check "screenshots it doesn't read aren't counted" "None:None" "$(nas screenshotsRead screenshotsTotal)"
+# Curation off holds the worker back, so what's owed stays owed while it's
+# counted. Each row is put back as it was.
+q "UPDATE users SET curation_enabled = false WHERE id = '$U1'" >/dev/null; sleep 3
+state(){ q "UPDATE nas_analysis SET $1 WHERE user_id = '$U1' AND sha256 = '$SHA_CAKE'" >/dev/null; }
+state "status = 'failed', error = 'decode', attempts = 1, scene = NULL"
+check "a file it will try again isn't done" "11:12" "$(nas analyzed total)"
+state "attempts = 3"
+check "one it has given up on is, or the bar never fills" "12:12" "$(nas analyzed total)"
+state "status = 'skipped', error = 'unsupported', attempts = 1"
+check "and so is one it can't open" "12:12" "$(nas analyzed total)"
+state "analyzer_version = 0"
+check "one marked to be read again isn't done" "11:12" "$(nas analyzed total)"
+q "UPDATE nas_analysis SET analyzer_version = 0 WHERE user_id = '$U1'" >/dev/null
+check "nor is a library being read again" "0:12" "$(nas analyzed total)"
+# A photo the neighbor shares with them, and one that's in both.
+SHARED=$(q "INSERT INTO spaces (kind, name, created_by) VALUES ('shared', 'Family', '$U2') RETURNING id" | head -1)
+q "INSERT INTO space_members (space_id, user_id, role) VALUES ('$SHARED', '$U1', 'contributor');
+   INSERT INTO space_assets (space_id, asset_id, uploaded_by_user_id)
+   SELECT '$SHARED', a.id, '$U2' FROM assets a WHERE a.width = 361 OR a.id = '${BEACH[0]}'" >/dev/null
+check "a shared photo still to read is counted, one of their own isn't twice" "1" "$(nas sharedWaiting)"
+check "and the bar stays their own library" "12" "$(nas total)"
+q "UPDATE users SET curation_enabled = true WHERE id = '$U1'" >/dev/null
+until_true 60 '[ "$(nas analyzed sharedWaiting)" = "12:0" ]'
+check "once it's all read, nothing waits and the bar is full" "12:12:0" "$(nas analyzed total sharedWaiting)"
+q "DELETE FROM space_assets WHERE space_id = '$SHARED'; DELETE FROM space_members WHERE space_id = '$SHARED'; DELETE FROM spaces WHERE id = '$SHARED';
+   DELETE FROM nas_analysis WHERE user_id = '$U1' AND sha256 IN (SELECT sha256 FROM assets WHERE width = 361)" >/dev/null
 check "nobody else sees a NAS section" "None" "$(curl -s "$API/v1/curation" -H "$A2" | jq '.get("nas")')"
 curl -s -X PUT "$API/v1/curation/settings" -H "$A2" -H 'Content-Type: application/json' -d '{"nasPreview":true}' >/dev/null
 check "someone the NAS doesn't analyze can't preview" "f" "$(q "SELECT nas_preview FROM users WHERE id = '$U2'")"

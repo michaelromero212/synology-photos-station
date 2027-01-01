@@ -1,10 +1,16 @@
 #if os(iOS)
 import FrameStationAPI
+import FrameStationKit
 import SwiftUI
 
 /// Curated albums: the two switches, how far along the library is, and the
-/// way to take it all back. How far along is the NAS's count for someone it
-/// analyzes, and this device's for anyone else.
+/// way to take it all back.
+///
+/// Two bars, because two readers work through a library: the NAS, around the
+/// clock, and the person's own iPhone and iPad, which only get to it while the
+/// app is open or overnight on the charger. On a big library the second looks
+/// stuck beside the first, so each says what it's for and when it moves, and a
+/// line above them says whether there's anything left (`CurationProgress`).
 ///
 /// The settings live on the NAS, so flipping one here flips it on every one of
 /// this person's devices. The screen says plainly what leaves the phone,
@@ -40,26 +46,20 @@ struct CurationSettingsView: View {
             }
             .disabled(settings == nil || isSaving)
 
-            // One bar, not two. Where the NAS reads this library, its bar is
-            // the one that fills by itself. This device's moves while the app
-            // is open and now and then overnight, so beside it a big library
-            // looks stuck for good.
-            if settings?.enabled == true, nas == nil {
-                Section("Your Library") {
-                    progressRow
+            if settings?.enabled == true, let status = runner?.status {
+                Section("Progress") {
+                    if let progress = CurationProgress(status, device: device) {
+                        headline(progress)
+                    }
+                    if let nas = status.nas {
+                        nasRow(nas)
+                    }
+                    deviceRow(status)
                 }
             }
 
             if let nas, settings?.enabled == true {
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if nas.total > 0 {
-                            ProgressView(value: Double(min(nas.analyzed, nas.total)), total: Double(nas.total))
-                        }
-                        Text("\(nas.analyzed.formatted()) of \(nas.total.formatted()) photos and videos analyzed")
-                            .font(.subheadline)
-                    }
-                    .padding(.vertical, 4)
                     Toggle("Preview Albums from Your NAS", isOn: Binding(
                         get: { nas.preview },
                         set: { value in Task { await setPreview(value) } }
@@ -113,7 +113,16 @@ struct CurationSettingsView: View {
         .navigationTitle("Curated Albums")
         // Pushed from More, under the floating tab bar.
         .floatingTabBarClearance()
-        .task { await load() }
+        .task {
+            await load()
+            // Both bars move while someone watches: this device's as it reads,
+            // and the NAS's by asking again.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.refreshDelay)
+                guard !Task.isCancelled else { break }
+                await refresh()
+            }
+        }
         .alert("Turn Off People?", isPresented: $confirmPeopleOff) {
             Button("Turn Off", role: .destructive) {
                 Task { await setPeople(false) }
@@ -162,37 +171,106 @@ struct CurationSettingsView: View {
             + "and Curate Albums will be turned off."
     }
 
-    @ViewBuilder
-    private var progressRow: some View {
-        let analyzed = runner?.status?.analyzed ?? 0
-        let total = runner?.status?.total ?? 0
-        VStack(alignment: .leading, spacing: 6) {
-            if total > 0 {
-                ProgressView(value: Double(analyzed), total: Double(total))
-                Text("\(analyzed.formatted()) of \(total.formatted()) photos analyzed")
-                    .font(.subheadline)
-            }
-            Text(stateLine)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+    // MARK: - Progress
+
+    /// How often the page asks the NAS again while it's open.
+    private static let refreshDelay: Duration = .seconds(30)
+
+    private var device: CurationProgress.Device {
+        switch runner?.state ?? .idle {
+        case .analyzing: .reading
+        case .finished: .finished
+        case .unsupported: .unsupported
+        case .idle, .waiting, .off: .idle
         }
-        .padding(.vertical, 4)
     }
 
-    private var stateLine: String {
-        switch runner?.state ?? .idle {
-        case .analyzing:
-            return "Looking through your photos."
-        case .waiting(let reason):
-            return reason + "."
-        case .finished:
-            return "Up to date."
-        case .unsupported:
-            return "This device needs iOS 18 or later to analyze photos. "
-                + "Albums found by your other devices still appear here."
-        case .off, .idle:
-            return "Picks up by itself on Wi-Fi, when you use FrameStation or overnight while charging."
+    private func headline(_ progress: CurationProgress) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            switch progress {
+            case .upToDate:
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        .accessibilityHidden(true)
+                    Text("Up to date")
+                }
+                .font(.headline)
+                caption("Everything in your library has been analyzed. New photos are added by themselves.")
+            case .analyzing:
+                Text("Still analyzing").font(.headline)
+                caption("Albums and search already use everything read so far.")
+            }
         }
+        .padding(.vertical, 4)
+        // The line under it starts at the edge, not at the words after the mark.
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The NAS's own reading. Its bar is the person's library. What else it has
+    /// to get through, which a full bar would hide, is said under it.
+    private func nasRow(_ nas: NASAnalysisStatus) -> some View {
+        let screenshots = nas.screenshotsTotal ?? 0
+        let read = nas.screenshotsRead ?? 0
+        let shared = nas.sharedWaiting ?? 0
+        return bar("Your NAS", nas.analyzed, of: nas.total) {
+            if read < screenshots {
+                caption("Screenshots: \(read.formatted()) of \(screenshots.formatted()) read.")
+            }
+            if shared > 0 {
+                caption("Shared with you: \(shared.formatted()) still to read.")
+            }
+            if nas.analyzed < nas.total || read < screenshots || shared > 0 {
+                caption("Works day and night, even with the app closed.")
+            }
+        }
+    }
+
+    /// What the person's own devices have read between them, and what that's
+    /// for: the looks scores behind covers and Featured come only from here.
+    private func deviceRow(_ status: CurationStatus) -> some View {
+        bar("Your iPhone and iPad", status.analyzed, of: status.total) {
+            if runner?.state == .unsupported {
+                caption(
+                    "This device needs iOS 18 or later to analyze photos. "
+                    + "Albums found by your other devices still appear here."
+                )
+            } else if status.analyzed < status.total {
+                caption(
+                    "Picks your best photos for covers and Featured. Moves while FrameStation "
+                    + "is open on Wi-Fi, or overnight while charging."
+                )
+                if case .waiting(let reason) = runner?.state {
+                    caption(reason + ".")
+                }
+            } else if runner?.state == .analyzing {
+                caption("Finishing up: birthday photos and screenshots.")
+            }
+        }
+    }
+
+    private func bar(
+        _ title: String, _ done: Int, of total: Int, @ViewBuilder detail: () -> some View
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+            if total > 0 {
+                ProgressView(value: Double(min(done, total)), total: Double(total))
+                    .accessibilityHidden(true)
+            }
+            Text("\(done.formatted()) of \(total.formatted()) photos and videos")
+                .font(.subheadline)
+                .monospacedDigit()
+            detail()
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
     }
 
     private func binding(for key: WritableKeyPath<Toggles, Bool>) -> Binding<Bool> {
@@ -232,6 +310,17 @@ struct CurationSettingsView: View {
         }
     }
 
+    /// The counts again, leaving the switches alone while one is being saved.
+    private func refresh() async {
+        guard !isSaving else { return }
+        await runner?.refreshStatus()
+        guard !isSaving, let status = runner?.status else { return }
+        // The first try said the NAS needs updating. It has answered since.
+        if settings == nil { failure = nil }
+        settings = status.settings
+        nas = status.nas
+    }
+
     private func save(_ toggles: Toggles) async {
         guard let client = session.client else { return }
         isSaving = true
@@ -257,6 +346,7 @@ struct CurationSettingsView: View {
         do {
             try await client.updateCurationSettings(nasPreview: on)
             nas = try await client.curationStatus().nas
+            await runner?.refreshStatus()
             session.albumsSourceChanged()
             failure = nil
         } catch {
@@ -273,6 +363,7 @@ struct CurationSettingsView: View {
         do {
             try await client.updateCurationSettings(people: on)
             nas = try await client.curationStatus().nas
+            await runner?.refreshStatus()
             session.albumsSourceChanged()
             failure = nil
         } catch {

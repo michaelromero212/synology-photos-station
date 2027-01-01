@@ -322,11 +322,18 @@ faces are used for anything.
        page and search are built from the NAS's analysis alone, on every one of
        the person's devices, and nothing is saved or renamed (`CuratedAlbums
        .persists`). Off, the page is exactly as it was.
-     - Since 2026-12-31 the NAS's is the only progress there for someone it
-       analyzes. A device reads while the app is open, and since 2027-01-01
-       now and then overnight while charging, so its own bar beside the NAS's
-       looked stuck. It still reads, for the scores below.
-     - Since the same day search doesn't wait for the preview: a photo none of
+     - That page shows two bars, "Your NAS" and "Your iPhone and iPad", under
+       a line that says "Still analyzing" or "Up to date"
+       (`CurationProgress`). For one build (98) the NAS's was the only one,
+       because a device reads only while the app is open or overnight while
+       charging, and its bar looked stuck beside the NAS's. People missed it,
+       so each bar now says what it's for and when it moves.
+     - "Up to date" needs both bars full and nothing left behind them: the
+       status also counts screenshots (§10) and what the NAS still has to read
+       in the libraries and albums they share. A file the NAS gave up on
+       counts as done, and one due to be read again doesn't. An older NAS
+       doesn't send those counts, so the app never says "Up to date" for it.
+     - Since 2026-12-31 search doesn't wait for the preview: a photo none of
        the person's devices has read, or that one came back blank on, is found
        by the NAS's words (`SearchReading`; ARCHITECTURE.md, "Search by what's
        in a photo").

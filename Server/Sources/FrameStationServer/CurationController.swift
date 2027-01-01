@@ -148,21 +148,48 @@ struct CurationController: RouteCollection {
     /// total come from one query, so neither can count differently from the
     /// total it's shown against. The NAS's once counted each file once, so a
     /// library with kept copies sat short of its total forever, looking stuck.
+    ///
+    /// For the NAS, done means there's nothing more it will do with a file: read
+    /// and scored by the analyzer running now, or given up on. Without the last,
+    /// one damaged file would hold the bar short of its end for good. A library
+    /// it's reading again, as after People is turned back on, counts up again.
+    /// Screenshots are counted the same way, where the NAS reads them.
     @Sendable
     func status(req: Request) async throws -> CurationStatus {
         let device = try req.auth.require(AuthenticatedDevice.self)
-        struct Counts: Decodable { let analyzed: Int; let nasAnalyzed: Int; let total: Int }
+        let running = await req.application.storage[AnalysisWorkerKey.self]?.versions
+        // Before the analyzer has answered, every version but 0 passes: that's
+        // a file marked to be read again (`setPeople`).
+        let version = running?.analyzer ?? 1
+        let reader = running?.reader ?? 1
+        struct Counts: Decodable {
+            let analyzed: Int; let nasAnalyzed: Int; let total: Int
+            let screenshots: Int; let screenshotsRead: Int
+        }
+        let screenshot = CollectionsController.subtypeFilter(.screenshot)
         let counts = try await req.sql.raw("""
-            SELECT count(o.sha256)::int AS analyzed, count(n.sha256)::int AS "nasAnalyzed",
-                   count(*)::int AS total
+            SELECT count(o.sha256)::int AS analyzed,
+                   count(*) FILTER (
+                       WHERE NOT \(AnalysisWorker.unread(version: version))
+                         AND (n.scene IS NULL OR scored.sha256 IS NOT NULL)
+                   )::int AS "nasAnalyzed",
+                   count(*)::int AS total,
+                   count(*) FILTER (WHERE \(screenshot))::int AS screenshots,
+                   count(*) FILTER (
+                       WHERE \(screenshot) AND NOT \(AnalysisWorker.unreadScreenshot(reader: reader, as: "r"))
+                   )::int AS "screenshotsRead"
             FROM spaces s
             JOIN space_members m ON m.space_id = s.id AND m.user_id = \(bind: device.userID)
             JOIN space_assets sa ON sa.space_id = s.id AND sa.deleted_at IS NULL
             JOIN assets a ON a.id = sa.asset_id
             LEFT JOIN media_observations o
                    ON o.user_id = \(bind: device.userID) AND o.sha256 = a.sha256
-            LEFT JOIN nas_observations n
+            LEFT JOIN nas_analysis n
                    ON n.user_id = \(bind: device.userID) AND n.sha256 = a.sha256
+            LEFT JOIN nas_observations scored
+                   ON scored.user_id = \(bind: device.userID) AND scored.sha256 = a.sha256
+            LEFT JOIN nas_social r
+                   ON r.user_id = \(bind: device.userID) AND r.sha256 = a.sha256
             WHERE s.kind = 'personal'
               AND a.derived_at IS NOT NULL
               AND \(unsafeRaw: TimelineController.visible)
@@ -173,7 +200,11 @@ struct CurationController: RouteCollection {
             analyzed: counts?.analyzed ?? 0,
             total: total,
             nas: try await nasStatus(
-                userID: device.userID, analyzed: counts?.nasAnalyzed ?? 0, total: total, on: req.sql
+                userID: device.userID, analyzed: counts?.nasAnalyzed ?? 0, total: total, version: version,
+                // An analyzer that can't read screenshots will never finish them.
+                screenshots: running != nil && running?.reader == nil
+                    ? nil : counts.map { ($0.screenshotsRead, $0.screenshots) },
+                on: req.sql
             )
         )
     }
@@ -181,7 +212,8 @@ struct CurationController: RouteCollection {
     /// For someone the NAS analyzes: how far it's got, and whether they're
     /// previewing the page it would make. Nil for everyone else.
     private func nasStatus(
-        userID: UUID, analyzed: Int, total: Int, on sql: any SQLDatabase
+        userID: UUID, analyzed: Int, total: Int, version: Int,
+        screenshots: (read: Int, total: Int)?, on sql: any SQLDatabase
     ) async throws -> NASAnalysisStatus? {
         struct Row: Decodable { let state: String; let preview: Bool; let people: Bool; let screenshots: Bool }
         guard let row = try await sql.raw("""
@@ -190,9 +222,36 @@ struct CurationController: RouteCollection {
             FROM users WHERE id = \(bind: userID)
             """).first(decoding: Row.self), row.state != "off"
         else { return nil }
+        // What the NAS still has to read for them in the libraries and albums
+        // they share, which their albums draw on too. Apart from the bar, which
+        // is their own library: a file that's in both is counted there.
+        struct Shared: Decodable { let waiting: Int }
+        let shared = try await sql.raw("""
+            SELECT count(DISTINCT a.sha256)::int AS waiting
+            FROM space_members m
+            JOIN spaces s ON s.id = m.space_id AND s.kind IN ('shared', 'album')
+            JOIN space_assets sa ON sa.space_id = s.id AND sa.deleted_at IS NULL
+            JOIN assets a ON a.id = sa.asset_id
+            LEFT JOIN nas_analysis n ON n.user_id = m.user_id AND n.sha256 = a.sha256
+            WHERE m.user_id = \(bind: userID)
+              AND a.derived_at IS NOT NULL
+              AND \(unsafeRaw: TimelineController.visible)
+              AND \(AnalysisWorker.unread(version: version))
+              AND NOT EXISTS (
+                  SELECT 1 FROM space_members om
+                  JOIN spaces os ON os.id = om.space_id AND os.kind = 'personal'
+                  JOIN space_assets osa ON osa.space_id = os.id AND osa.deleted_at IS NULL
+                  JOIN assets oa ON oa.id = osa.asset_id
+                  WHERE om.user_id = m.user_id AND oa.sha256 = a.sha256
+                    AND oa.derived_at IS NOT NULL
+              )
+            """).first(decoding: Shared.self)
         return NASAnalysisStatus(
             state: row.state, analyzed: analyzed, total: total, preview: row.preview, people: row.people,
-            screenshots: row.screenshots
+            screenshots: row.screenshots,
+            screenshotsRead: row.screenshots ? screenshots?.read : nil,
+            screenshotsTotal: row.screenshots ? screenshots?.total : nil,
+            sharedWaiting: shared?.waiting
         )
     }
 

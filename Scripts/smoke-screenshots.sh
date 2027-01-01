@@ -161,6 +161,8 @@ check "a photo that isn't a screenshot is never read" "" "$(reading "$U1" "$CAME
 check "nor is anyone else's" "0" "$(q "SELECT count(*) FROM nas_social WHERE user_id = '$U2'")"
 check "the album has the three posts, and nothing else" "$(sorted "$POST" "$LIKED" "$FACE")" "$(album "$P1" "$A1")"
 check "the app's settings say it's on" "True" "$(curl -s "$API/v1/curation" -H "$A1" | jq '["nas"]["screenshots"]')"
+counted(){ local s; s=$(curl -s "$API/v1/curation" -H "$A1"); echo "$(echo "$s" | jq '["nas"].get("screenshotsRead")'):$(echo "$s" | jq '["nas"].get("screenshotsTotal")')"; }
+check "and how far along it is" "5:5" "$(counted)"
 has "status counts them" "screenshots: 5 of 5 read, 0 failed" "$(cli analysis status)"
 until_true 20 'grep -q "screenshots: 5 read, 0 failed" "$ROOT/server.log"'
 has "and so does the log" "screenshots: 5 read, 0 failed" "$(cat "$ROOT/server.log")"

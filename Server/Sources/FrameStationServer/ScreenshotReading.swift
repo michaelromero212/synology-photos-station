@@ -118,6 +118,18 @@ extension AnalysisWorker {
         "u.nas_screenshots AND u.nas_analysis <> 'off' AND u.curation_enabled AND u.deleted_at IS NULL"
     }
 
+    /// A screenshot still to be read, or read again: no reading by this reader
+    /// and these rules, or one that failed with tries left. The alias is the
+    /// person's `nas_social`, left-joined.
+    static func unreadScreenshot(reader: Int, as alias: String) -> SQLQueryString {
+        let n = SQLQueryString(stringLiteral: alias)
+        return """
+        (\(n).sha256 IS NULL
+         OR \(n).reader_version < \(bind: reader) OR \(n).rules_version < \(bind: SocialPost.rulesVersion)
+         OR (\(n).error IS NOT NULL AND \(n).attempts < \(bind: maxAttempts)))
+        """
+    }
+
     /// Screenshots with no reading by this reader and these rules, or one that
     /// failed and may yet work.
     private static func owed(reader: Int) -> SQLQueryString {
