@@ -624,9 +624,49 @@ extension OwnWords {
         return looks
     }
 
+    /// How much there was to learn from. Less of it by the time the names are
+    /// saved means somebody deleted what was read, or turned People off, while
+    /// it was looking.
+    struct Basis: Decodable, Sendable {
+        let read: Int
+        let people: Int
+
+        static func of(_ person: SelfChecker.Person, on sql: any SQLDatabase) async throws -> Basis {
+            try await sql.raw("""
+                SELECT (SELECT count(*) FROM nas_analysis WHERE user_id = \(bind: person.id))::int AS read,
+                       (SELECT count(*) FROM people WHERE user_id = \(bind: person.id) AND name IS NOT NULL)::int AS people
+                """).first(decoding: Basis.self) ?? Basis(read: 0, people: 0)
+        }
+    }
+
     /// Puts what was learned where the page reads it, in place of what was
-    /// there.
-    static func save(_ learned: Learned, for person: SelfChecker.Person, on sql: any SQLDatabase) async throws {
+    /// there. False, and nothing saved, when what it was learned from has been
+    /// deleted since: the next look starts over from what's left.
+    ///
+    /// On one connection, for the transaction. `SelfCheck.forget` writes the
+    /// same row of `users` before it deletes the names, so it either finishes
+    /// first and is seen here, or waits and deletes what this saved.
+    static func save(
+        _ learned: Learned, from basis: Basis, for person: SelfChecker.Person, on sql: any SQLDatabase
+    ) async throws -> Bool {
+        try await sql.raw("BEGIN").run()
+        do {
+            try await sql.raw("SELECT 1 FROM users WHERE id = \(bind: person.id) FOR UPDATE").run()
+            let now = try await Basis.of(person, on: sql)
+            guard now.read >= basis.read, now.people >= basis.people else {
+                try await sql.raw("ROLLBACK").run()
+                return false
+            }
+            try await write(learned, for: person, on: sql)
+            try await sql.raw("COMMIT").run()
+            return true
+        } catch {
+            try? await sql.raw("ROLLBACK").run()
+            throw error
+        }
+    }
+
+    private static func write(_ learned: Learned, for person: SelfChecker.Person, on sql: any SQLDatabase) async throws {
         let names = learned.names.sorted { $0.key < $1.key }
         try await sql.raw("""
             WITH now AS (

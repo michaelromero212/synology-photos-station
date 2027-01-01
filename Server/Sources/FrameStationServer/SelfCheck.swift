@@ -215,8 +215,11 @@ actor SelfChecker {
     private func learn(_ person: Person, last: SelfCheck?) async {
         do {
             guard try await OwnWords.isDue(person, last: last, on: app.sql) else { return }
+            let basis = try await OwnWords.Basis.of(person, on: app.sql)
             let learned = try await OwnWords.learn(person, on: app.sql)
-            try await OwnWords.save(learned, for: person, on: app.sql)
+            guard try await app.withPinnedConnection({ sql in
+                try await OwnWords.save(learned, from: basis, for: person, on: sql)
+            }) else { return }
             if !learned.names.isEmpty {
                 app.logger.info("albums: \(learned.names.count) days named by days like them")
             }
