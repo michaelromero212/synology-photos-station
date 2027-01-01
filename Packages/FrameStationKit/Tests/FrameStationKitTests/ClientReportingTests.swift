@@ -1,9 +1,11 @@
+import FrameStationAPI
 import Foundation
 import Testing
 @testable import FrameStationKit
 
 /// Answers most requests with an empty 200. A path containing "hang"
-/// can only end by being called off. Social pending simulates an older server.
+/// can only end by being called off. Social pending simulates an older server,
+/// and the host "refusing.test" one that has ended the sign-in.
 /// Kept apart from `StubServer`, whose queued answers other suites share.
 final class ReportingStub: URLProtocol {
     struct Request {
@@ -32,8 +34,10 @@ final class ReportingStub: URLProtocol {
         let sent = Request(url: url, method: request.httpMethod, body: Self.body(of: request))
         Self.lock.withLock { Self.asked.append(sent) }
         guard !url.path.contains("hang") else { return }
+        let status = url.host() == "refusing.test" ? 401
+            : url.path.hasSuffix("/social/pending") ? 404 : 200
         let response = HTTPURLResponse(
-            url: url, statusCode: url.path.hasSuffix("/social/pending") ? 404 : 200,
+            url: url, statusCode: status,
             httpVersion: "HTTP/1.1", headerFields: nil
         )!
         let body: Data
@@ -220,6 +224,54 @@ struct ClientReportingTests {
         #expect(heard.writes == ["/" + asset])
         // Still a success to the banner, as every answered request is.
         #expect(heard.outcomes.count == 2 && heard.outcomes.allSatisfy { $0 == nil })
+    }
+
+    @Test("Signing a device out asks the NAS to, by the device's own address")
+    func signingOutDevices() async throws {
+        let heard = Heard()
+        let client = await client(heard: heard)
+        let device = UUID()
+        try await client.signOutDevice(device)
+        try await client.signOutOtherDevices()
+        try await client.signOutThisDevice()
+        #expect(heard.writes == [
+            "/v1/devices/\(device)", "/v1/devices/others", "/v1/devices/current",
+        ])
+        let asked = ReportingStub.requests.filter { $0.url.path == "/v1/devices/\(device)" }
+        #expect(asked.map(\.method) == ["DELETE"])
+    }
+
+    /// The app signs itself out on this, so a wrong password typed at the
+    /// sign-in screen mustn't be taken for it.
+    @Test("Only a refused sign-in is reported as one, and not a wrong password")
+    func refusedSignInIsReported() async throws {
+        let refused = Heard()
+        func client(host: String) async -> FrameStationClient {
+            let client = FrameStationClient(
+                configuration: .init(baseURL: URL(string: "https://\(host)")!, token: "token"),
+                session: ReportingStub.session()
+            )
+            await client.observeRefusedSignIn { refused.write(host) }
+            return client
+        }
+
+        let ended = await client(host: "refusing.test")
+        await #expect(throws: (any Error).self) {
+            try await ended.signInWithDSM(
+                DSMLoginRequest(username: "x", password: "x", deviceName: "x", platform: .ios)
+            )
+        }
+        #expect(refused.writes.isEmpty)
+        await #expect(throws: (any Error).self) { try await ended.me() }
+        #expect(refused.writes == ["refusing.test"])
+
+        // Any other answer, from a NAS that still knows this device.
+        let fine = await client(host: "nas.test")
+        try await fine.sendEmpty(.delete, "v1/devices/current")
+        await #expect(throws: (any Error).self) {
+            try await fine.sendEmpty(.get, "v1/social/pending")
+        }
+        #expect(refused.writes == ["refusing.test"])
     }
 
     @Test("Restoring and deleting for good each send the selected photos to the right address")

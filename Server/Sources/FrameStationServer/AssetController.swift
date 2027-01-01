@@ -40,6 +40,11 @@ struct AssetController: RouteCollection {
         let mediaType: String
         let blobExt: String
         let mime: String
+        /// `mime` as it's sent. Checked here as well as when it's stored, for
+        /// what was stored before that. See `UntrustedMedia.contentType`.
+        var contentType: String {
+            UntrustedMedia.contentType(mime) ?? "application/octet-stream"
+        }
         /// Where the canonical file lives. NULL for rows predating the library
         /// layout, which still read from the content-addressed store.
         let storagePath: String?
@@ -337,7 +342,7 @@ struct AssetController: RouteCollection {
         }
 
         let blob = fileURL(for: asset, req)
-        return try await streamFile(req, at: blob, contentType: asset.mime, immutable: true)
+        return try await streamFile(req, at: blob, contentType: asset.contentType, immutable: true)
     }
 
     /// A stream ladder's top-level playlist, a size's playlist, or a piece of
@@ -615,7 +620,7 @@ struct AssetController: RouteCollection {
         guard FileManager.default.fileExists(atPath: blob.path) else {
             throw Abort(.notFound, reason: "Original is missing from storage.")
         }
-        return try await streamFile(req, at: blob, contentType: asset.mime, immutable: true)
+        return try await streamFile(req, at: blob, contentType: asset.contentType, immutable: true)
     }
 
     // MARK: - Helpers
@@ -680,6 +685,7 @@ struct AssetController: RouteCollection {
         }
         let response = try await req.fileio.asyncStreamFile(at: path.path)
         response.headers.replaceOrAdd(name: .contentType, value: contentType)
+        response.headers.replaceOrAdd(name: .xContentTypeOptions, value: "nosniff")
         // Vapor serves 206 for a Range request but doesn't advertise the
         // capability. Players read this header to decide whether seeking is
         // possible at all — without it AVPlayer won't let you scrub.

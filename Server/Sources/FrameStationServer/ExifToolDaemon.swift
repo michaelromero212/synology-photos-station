@@ -169,6 +169,7 @@ actor ExifToolDaemon {
             "-e", Self.watch, "--", String(ProcessInfo.processInfo.processIdentifier),
             executable.path, "-stay_open", "True", "-@", "-",
         ]
+        process.environment = Shell.childEnvironment
         process.standardInput = commands
         process.standardOutput = writer
         // Nothing reads it, so nothing can fill up waiting to be read. Failures
@@ -237,8 +238,8 @@ actor ExifToolDaemon {
     /// Perl's builtins only. `use POSIX`, for one constant, nearly doubled
     /// the watch, from 3.4 MB to 6.6 MB. And no name of its own in `ps`: on
     /// macOS, setting `$0` put the first of the environment's strings where
-    /// `ps` shows arguments, and the server's environment holds the database
-    /// password.
+    /// `ps` shows arguments, which is no place for them. The server's own,
+    /// with the database password, aren't among them any more.
     private static let watch = """
         my $server = shift;
         my ($child, $stop, $asked);

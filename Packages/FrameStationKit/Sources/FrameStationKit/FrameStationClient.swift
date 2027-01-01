@@ -23,6 +23,7 @@ public actor FrameStationClient {
     private var outcomeObserver: (@Sendable (TransferFailure?) -> Void)?
     private var writeObserver: (@Sendable (String) -> Void)?
     private var recentlyDeletedObserver: (@Sendable (UUID, Int) -> Void)?
+    private var refusedSignInObserver: (@Sendable () -> Void)?
 
     public init(configuration: Configuration, session: URLSession = .shared) {
         self.configuration = configuration
@@ -59,6 +60,15 @@ public actor FrameStationClient {
     /// no caller can forget to.
     public func observeRecentlyDeleted(_ observer: (@Sendable (UUID, Int) -> Void)?) {
         recentlyDeletedObserver = observer
+    }
+
+    /// Hears that the NAS answered a request as coming from nobody it knows:
+    /// this sign-in has been ended, from another device perhaps.
+    ///
+    /// At this level for the reason `observeOutcomes` is. Whatever the person
+    /// does next finds out, and no screen has to be the one that handles it.
+    public func observeRefusedSignIn(_ observer: (@Sendable () -> Void)?) {
+        refusedSignInObserver = observer
     }
 
     /// Told from the endpoints that change Recently Deleted. See
@@ -390,6 +400,12 @@ public actor FrameStationClient {
             // seconds.
             if !Self.isCancellation(error) {
                 outcomeObserver?(TransferFailure.classify(error))
+            }
+            // Only one that carried this sign-in. A wrong password at the
+            // sign-in screen is refused the same way, and says nothing of it.
+            if case FrameStationClientError.http(status: 401, reason: _) = error,
+               request.value(forHTTPHeaderField: "Authorization") != nil {
+                refusedSignInObserver?()
             }
             throw error
         }

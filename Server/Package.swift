@@ -13,7 +13,7 @@ let package = Package(
         .package(path: "../Packages/FrameStationAPI"),
         .package(url: "https://github.com/vapor/vapor.git", from: "4.92.0"),
         .package(url: "https://github.com/vapor/postgres-kit.git", from: "2.12.0"),
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.5.2"),
         // Already here through Vapor; named so the analyzer client can reach a
         // Unix socket and cap how much it will read back. See AnalyzerClient.
         .package(url: "https://github.com/swift-server/async-http-client.git", from: "1.21.0"),

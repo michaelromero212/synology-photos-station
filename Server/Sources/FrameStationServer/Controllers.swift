@@ -52,6 +52,7 @@ struct HealthController: RouteCollection {
                 ServerCapability.uploadAutoCommit,
                 ServerCapability.hidePeople,
                 ServerCapability.allLibraries,
+                ServerCapability.signedInDevices,
             ]
         )
     }
@@ -61,7 +62,8 @@ struct HealthController: RouteCollection {
 
 struct AuthController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
-        routes.post("auth", "redeem", use: redeem)
+        // Small, as `DSMAuthController`'s is.
+        routes.on(.POST, "auth", "redeem", body: .collect(maxSize: "16kb"), use: redeem)
     }
 
     private struct IDRow: Decodable { let id: UUID }
@@ -77,12 +79,19 @@ struct AuthController: RouteCollection {
         }
 
         let code = input.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let throttle = req.application.inviteThrottle
+        let attempt: SignInThrottle.Attempt
+        do {
+            attempt = try await throttle.begin(account: "", from: ClientAddress(of: req))
+        } catch let refusal as SignInThrottle.Refusal {
+            throw refusal.abort(what: "wrong invite codes")
+        }
         let token = DeviceToken.generate()
         let tokenHash = DeviceToken.hash(token)
 
         // Pinned to one connection so BEGIN/COMMIT actually bracket the work —
         // a pooled SQLDatabase would scatter these across connections.
-        return try await req.application.withPinnedConnection { sql in
+        let response = try await req.application.withPinnedConnection { sql in
             try await sql.raw("BEGIN").run()
             do {
                 // FOR UPDATE closes the race where two devices redeem the same
@@ -177,6 +186,8 @@ struct AuthController: RouteCollection {
                 throw error
             }
         }
+        await throttle.succeeded(attempt)
+        return response
     }
 }
 

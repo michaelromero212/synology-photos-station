@@ -162,6 +162,8 @@ curl -s http://127.0.0.1:8099/v1/me -H "Authorization: Bearer <token>"
 | GET | `/health` | — | Status, version, DB reachability, migration count, and the git `revision` the image was built from |
 | POST | `/v1/auth/redeem` | — | Invite code → user + personal space + device token, and the shared library the code was made for |
 | GET | `/v1/me` | Bearer | Current user, device, and space memberships |
+| GET | `/v1/devices` | Bearer | Where the caller's account is signed in, this device first |
+| DELETE | `/v1/devices/:id`, `/v1/devices/others`, `/v1/devices/current` | Bearer | Sign out one of them, all but this one, or this one |
 | PUT/DELETE | `/v1/devices/push-token` | Bearer | Register or drop the APNs token |
 | PUT | `/v1/devices/backup-state` | Bearer | Items still to back up, so the NAS can wake a stalled phone |
 | POST | `/v1/uploads/probe` | Bearer | Hash-first: `have` (skip transfer) / `need` / `partial` (resume) |
@@ -185,7 +187,7 @@ curl -s http://127.0.0.1:8099/v1/me -H "Authorization: Bearer <token>"
 | PUT | `/v1/spaces/:id/collections/name` | Bearer | Name a day, once or every year |
 | GET | `/v1/spaces/:id/collections/deleted` | Bearer | Recently Deleted, with each item's purge date |
 | POST | `/v1/spaces/:id/collections/deleted/restore` | Bearer | Put a selection back |
-| POST | `/v1/spaces/:id/collections/deleted/purge` | Bearer | Delete a selection permanently, now |
+| POST | `/v1/spaces/:id/collections/deleted/purge` | Bearer | Delete a selection permanently, now: what the caller added, or anything for the library's owner |
 | PUT/DELETE | `/v1/spaces/:id/assets/:id/favorite` | Bearer | Per-user favorite, not a shared boolean |
 | PUT | `/v1/spaces/:id/assets/:id/rating` | Bearer | Stars 0–5. Shared, unlike favorites |
 | POST | `/v1/spaces/:id/assets/:id/tags` | Bearer | Add and remove in one call; returns the result |
@@ -349,6 +351,11 @@ asset detail, and the backfill command.
 bucketing, aspect ratios, ThumbHash delivery, delta sync cursors, asset detail,
 and shared-space attribution.
 
+`smoke-sign-in.sh` — 41 assertions: how many wrong passwords and invite codes
+are listened to, from where and for how long, without the family being kept out;
+signing out of this device, another, or all the others; and nobody else's. Runs
+on Linux as well as macOS.
+
 ### Driving the app headlessly
 
 The simulator can be scripted without any UI automation — useful for
@@ -507,7 +514,8 @@ The container runs as **root** (`FRAMESTATION_USER` in `.env`). Writing into
 `/volume1/homes` and handing each file to its DSM owner with `chown` are both
 things a non-root process cannot do, and without them photos never leave the
 blob store. Set `FRAMESTATION_USER=vapor:vapor` to decline — uploads still
-work, they just stay content-addressed.
+work, they just stay content-addressed. `docker-compose.yml` takes the rest of
+what Docker gives a root container away from it.
 
 #### 6. Expose it through the DSM reverse proxy
 

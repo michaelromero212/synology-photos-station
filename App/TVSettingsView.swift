@@ -1,4 +1,5 @@
 #if os(tvOS)
+import FrameStationAPI
 import FrameStationKit
 import SwiftUI
 
@@ -92,7 +93,7 @@ struct TVMoreView: View {
     @State private var quality = PlaybackSettings.videoQuality
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.default
 
-    private enum Row: Hashable { case autoPlay, quality, appearance, cache, signOut }
+    private enum Row: Hashable { case autoPlay, quality, appearance, cache, devices, signOut }
     @FocusState private var focused: Row?
     /// The setting the remote was on last. It's what the page explains while
     /// that setting's menu is up, which has the remote then.
@@ -145,7 +146,16 @@ struct TVMoreView: View {
                 .contentButton(.setting)
                 .focused($focused, equals: .cache)
             }
-            TVSettingsGroup {
+            TVSettingsGroup(title: "Account") {
+                if session.supports(ServerCapability.signedInDevices) {
+                    NavigationLink {
+                        SignedInDevicesView(session: session)
+                    } label: {
+                        TVSettingsLabel(title: "Signed-In Devices", symbol: "chevron.right")
+                    }
+                    .contentButton(.setting)
+                    .focused($focused, equals: .devices)
+                }
                 Button { session.signOut() } label: { TVSettingsLabel(title: "Sign Out") }
                     .contentButton(.setting)
                     .focused($focused, equals: .signOut)
@@ -162,6 +172,7 @@ struct TVMoreView: View {
         case .quality: quality.detail
         case .appearance: "Dark keeps the interface out of the way of your photos."
         case .cache: "How much of your library this Apple TV keeps, so it opens quickly."
+        case .devices: "Where your account is signed in. Sign out one you've lost or no longer use."
         case .signOut: "You'll need your Synology password to sign in again."
         case nil: ""
         }

@@ -57,7 +57,7 @@ struct DeviceTokenAuthenticator: AsyncBearerAuthenticator {
             SELECT d.id AS "deviceID", d.user_id AS "userID", u.display_name AS "displayName"
             FROM devices d
             JOIN users u ON u.id = d.user_id
-            WHERE d.token_hash = \(bind: hash)
+            WHERE d.token_hash = \(bind: hash) AND u.deleted_at IS NULL
             """).first(decoding: Row.self)
         else {
             return  // Unauthenticated; the guard middleware turns this into a 401.

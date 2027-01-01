@@ -102,6 +102,11 @@ public enum SpacePermissions {
     /// Why a removal was refused, in the words both the server and the apps use.
     public static let removalRefusal =
         "Only the person who added this, or the shared library's owner, can remove it."
+
+    /// Why Delete Permanently was refused. The same rule as removing, asked of
+    /// what's already in Recently Deleted.
+    public static let purgeRefusal =
+        "Only the person who added this, or the shared library's owner, can delete it permanently."
 }
 
 // MARK: - Auth

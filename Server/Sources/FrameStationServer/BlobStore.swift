@@ -181,6 +181,9 @@ struct BlobStore: Sendable {
     /// `writeChunk`), so this reads it once to check it and moves it into
     /// `blobs/`, which is the same volume, so nothing is copied. On the disk
     /// before it returns: see `store`.
+    ///
+    /// Staging stays, all but empty, until the caller has recorded the photo
+    /// and discards it. See `verifiedMark`.
     @discardableResult
     func assemble(
         uploadID: UUID,
@@ -189,16 +192,17 @@ struct BlobStore: Sendable {
     ) throws -> Stored {
         let destination = blobPath(sha256: expectedSHA256, fileExtension: fileExtension)
 
-        // Another upload of the same content won the race; nothing to do.
-        if fm.fileExists(atPath: destination.path) {
-            return try alreadyStored(at: destination, uploadID: uploadID)
-        }
-
-        // Every chunk noted as received and still no file: the staging folder
-        // went missing under the session. A `BlobStoreError`, so the commit
-        // clears the session and the phone starts the file over.
         let staged = uploadDataPath(uploadID: uploadID)
+        let mark = verifiedMark(uploadID: uploadID)
         guard fm.fileExists(atPath: staged.path) else {
+            // Checked and moved by an earlier commit of this same upload, which
+            // then got no further.
+            if fm.fileExists(atPath: mark.path), fm.fileExists(atPath: destination.path) {
+                return try alreadyStored(at: destination, uploadID: uploadID)
+            }
+            // Every chunk noted as received and still no file: the staging
+            // folder went missing under the session. A `BlobStoreError`, so the
+            // commit clears the session and the phone starts the file over.
             discardStaging(uploadID: uploadID)
             throw BlobStoreError.nothingStaged
         }
@@ -216,8 +220,28 @@ struct BlobStore: Sendable {
             discardStaging(uploadID: uploadID)
             throw BlobStoreError.hashMismatch(expected: expectedSHA256, actual: digest)
         }
+        fm.createFile(atPath: mark.path, contents: nil)
+
+        // Here already, from another upload of the same file. Asked only now:
+        // the hash is the client's claim until the bytes that came with it
+        // have been read, and a claim alone mustn't be enough to be given the
+        // file it names.
+        if fm.fileExists(atPath: destination.path) {
+            return try alreadyStored(at: destination, uploadID: uploadID)
+        }
 
         return try store(staged, at: destination, uploadID: uploadID)
+    }
+
+    /// Left in an upload's staging folder once its bytes have been checked.
+    ///
+    /// The file leaves staging before the photo is recorded. A server restarted
+    /// in between, or a database that was away, leaves an upload with nothing
+    /// staged, and the next commit has to tell that from one whose bytes never
+    /// came. The file being in `blobs/` can't say so: anyone who knows its hash
+    /// can name it. This can, since only the server writes here.
+    private func verifiedMark(uploadID: UUID) -> URL {
+        stagingDirectory(uploadID: uploadID).appendingPathComponent("verified")
     }
 
     /// A file in the blob store, and how long the wait for the disk was.
@@ -276,7 +300,6 @@ struct BlobStore: Sendable {
             try Self.sync(shard.deletingLastPathComponent())
         }
         waited += ContinuousClock.now - named
-        discardStaging(uploadID: uploadID)
         return Stored(url: destination, waitedForDisk: waited)
     }
 
@@ -285,7 +308,7 @@ struct BlobStore: Sendable {
     /// The upload that brought them may have moved them a moment ago and still
     /// be waiting for the folder to reach the disk, so this waits for it too.
     private func alreadyStored(at destination: URL, uploadID: UUID) throws -> Stored {
-        discardStaging(uploadID: uploadID)
+        try? fm.removeItem(at: uploadDataPath(uploadID: uploadID))
         let started = ContinuousClock.now
         try Self.sync(destination.deletingLastPathComponent())
         return Stored(url: destination, waitedForDisk: ContinuousClock.now - started)
@@ -340,6 +363,7 @@ struct BlobStore: Sendable {
     @discardableResult
     func keepStaged(uploadID: UUID, sha256: String, fileExtension: String) throws -> Stored {
         let destination = blobPath(sha256: sha256, fileExtension: fileExtension)
+        defer { discardStaging(uploadID: uploadID) }
         if fm.fileExists(atPath: destination.path) {
             return try alreadyStored(at: destination, uploadID: uploadID)
         }

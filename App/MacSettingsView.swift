@@ -1,4 +1,5 @@
 #if os(macOS)
+import FrameStationAPI
 import SwiftUI
 
 /// Preferences, behind ⌘,.
@@ -12,6 +13,7 @@ import SwiftUI
 struct MacSettingsView: View {
     @Bindable var session: AppSession
     @State private var showCache = false
+    @State private var showDevices = false
 
     var body: some View {
         TabView {
@@ -60,19 +62,24 @@ struct MacSettingsView: View {
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showCache) {
-            VStack(spacing: 0) {
-                CacheManagementView(session: session)
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("Done") { showCache = false }
-                        .keyboardShortcut(.defaultAction)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-            }
-            .frame(width: 460, height: 420)
+            page(CacheManagementView(session: session), isPresented: $showCache)
         }
+    }
+
+    /// A page of settings in a sheet, with a way out of it.
+    private func page(_ content: some View, isPresented: Binding<Bool>) -> some View {
+        VStack(spacing: 0) {
+            content
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { isPresented.wrappedValue = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+        .frame(width: 460, height: 420)
     }
 
     private var account: some View {
@@ -85,11 +92,24 @@ struct MacSettingsView: View {
                 LabeledContent("Version", value: Bundle.appVersion)
             }
 
+            if session.supports(ServerCapability.signedInDevices) {
+                Section {
+                    Button {
+                        showDevices = true
+                    } label: {
+                        Label("Signed-In Devices", systemImage: "laptopcomputer.and.iphone")
+                    }
+                }
+            }
+
             Section {
                 Button("Sign Out", role: .destructive) { session.signOut() }
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showDevices) {
+            page(SignedInDevicesView(session: session), isPresented: $showDevices)
+        }
     }
 }
 #endif

@@ -19,6 +19,11 @@ struct UploadController: RouteCollection {
     /// The size is the upload's own, kept with it: read `SessionRow.chunkSize`,
     /// never this, for anything about an upload already open.
     static let chunkSize = UploadChunkSize.standard
+    /// The largest file an upload may be: four times the largest the analyzer
+    /// will open, and hours of a phone's biggest video. The chunk count, and
+    /// the mask with a bit for each, are worked out from a size the client
+    /// only claims, so there has to be one that's too big to be true.
+    static let maxByteSize: Int64 = 256 * 1024 * 1024 * 1024
 
     func boot(routes: any RoutesBuilder) throws {
         let protected = routes
@@ -99,6 +104,9 @@ struct UploadController: RouteCollection {
         }
         guard input.byteSize > 0 else {
             throw Abort(.badRequest, reason: "byteSize must be positive.")
+        }
+        guard input.byteSize <= Self.maxByteSize else {
+            throw Abort(.payloadTooLarge, reason: "That file is too large to upload.")
         }
         // For this probe's library and no other: the contributor check below
         // is what lets the NAS commit it later without the phone.
@@ -551,7 +559,7 @@ struct UploadController: RouteCollection {
     /// (`autoCommit`) both come here.
     ///
     /// One finisher per upload, by claim. Two at once used to break the file:
-    /// `assemble` discards staging when it's done, so the second found nothing,
+    /// the first discards staging when it's done, so the second found nothing,
     /// failed with a `BlobStoreError` and deleted the session, and the phone
     /// was told its finished upload had failed. Now the first to claim the
     /// upload finishes it; a later one waits, when `waitForOthers`, and
@@ -727,6 +735,7 @@ struct UploadController: RouteCollection {
         )
 
         timing.mark("record")
+        req.blobStore.discardStaging(uploadID: uploadID)
         // Anything still kept of iOS's own try at this photo isn't needed now.
         await InterruptedUploads.forget(
             sourceLocalID: input.sourceLocalID, device: device, req: req
@@ -762,6 +771,11 @@ struct UploadController: RouteCollection {
         // and a second implementation racing the reconciler at commit time
         // would only be a way for the two to disagree.
         let storagePath: String? = nil
+
+        // What the device says it is, if that's a picture or a video, and
+        // otherwise what its name says.
+        let mime = UntrustedMedia.contentType(input.mime)
+            ?? LibraryScanner.mimeType(for: fileExtension)
 
         // To the millisecond when the phone sent it that finely, so photos
         // taken within one second keep the order they were taken in.
@@ -820,7 +834,7 @@ struct UploadController: RouteCollection {
                          live_group_id, burst_id, burst_pick, media_subtypes, storage_path)
                     VALUES
                         (\(bind: sha256), \(bind: byteSize),
-                         \(bind: input.mediaType.rawValue), \(bind: input.mime),
+                         \(bind: input.mediaType.rawValue), \(bind: mime),
                          \(bind: fileExtension),
                          \(bind: input.width), \(bind: input.height), \(bind: input.durationMs),
                          \(bind: capturedAt), \(bind: input.capturedTZOffset),

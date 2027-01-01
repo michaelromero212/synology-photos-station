@@ -31,4 +31,7 @@ public enum ServerCapability {
     /// `GET library/timeline`, `library/timeline/:bucket` and
     /// `library/changes`. See ALL-PHOTOS.md.
     public static let allLibraries = "all-libraries"
+    /// Where the account is signed in, and ending any of it: `GET devices`,
+    /// `DELETE devices/:deviceID`, `devices/others` and `devices/current`.
+    public static let signedInDevices = "signed-in-devices"
 }

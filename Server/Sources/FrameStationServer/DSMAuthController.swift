@@ -13,7 +13,9 @@ extension DSMLoginResponse: @retroactive Content {}
 /// stays for anyone without a DSM account.
 struct DSMAuthController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
-        routes.post("auth", "dsm", use: login)
+        // A name, a password and a code. Not the 24 MB an upload may be, from
+        // someone who hasn't signed in.
+        routes.on(.POST, "auth", "dsm", body: .collect(maxSize: "16kb"), use: login)
     }
 
     private struct UserRow: Decodable {
@@ -46,6 +48,15 @@ struct DSMAuthController: RouteCollection {
                 """)
         }
 
+        // Before DSM hears of it. See `SignInThrottle`.
+        let throttle = req.application.signInThrottle
+        let attempt: SignInThrottle.Attempt
+        do {
+            attempt = try await throttle.begin(account: username, from: ClientAddress(of: req))
+        } catch let refusal as SignInThrottle.Refusal {
+            throw refusal.abort(what: "wrong passwords")
+        }
+
         let identity: DSMAuth.Identity
         do {
             identity = try await DSMAuth(
@@ -53,8 +64,15 @@ struct DSMAuthController: RouteCollection {
             ).authenticate(
                 username: username, password: input.password, otpCode: input.otpCode
             )
+            await throttle.succeeded(attempt)
         } catch let failure as DSMAuth.Failure {
+            if !failure.wasWrongGuess(sentCode: input.otpCode != nil) {
+                await throttle.forget(attempt)
+            }
             throw Abort(failure.status, reason: failure.description)
+        } catch {
+            await throttle.forget(attempt)
+            throw error
         }
 
         let token = DeviceToken.generate()

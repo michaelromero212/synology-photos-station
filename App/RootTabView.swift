@@ -714,6 +714,13 @@ struct MoreView: View {
         #endif
 
         Section {
+            if session.supports(ServerCapability.signedInDevices) {
+                NavigationLink {
+                    SignedInDevicesView(session: session)
+                } label: {
+                    Label("Signed-In Devices", systemImage: "laptopcomputer.and.iphone")
+                }
+            }
             Button(role: .destructive) {
                 session.signOut()
             } label: {

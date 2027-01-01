@@ -64,6 +64,17 @@ struct DSMAuth {
             default: return .unauthorized
             }
         }
+
+        /// Whether it counts against the limit on wrong guesses
+        /// (`SignInThrottle`). Being asked for a code isn't a mistake, and
+        /// sending the wrong one is.
+        func wasWrongGuess(sentCode: Bool) -> Bool {
+            switch self {
+            case .badCredentials, .accountDisabled, .other: return true
+            case .twoFactorRequired: return sentCode
+            case .unreachable, .permissionDenied, .blocked: return false
+            }
+        }
     }
 
     /// The DSM application this server authenticates as.

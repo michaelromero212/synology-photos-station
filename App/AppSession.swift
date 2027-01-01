@@ -264,13 +264,15 @@ final class AppSession {
             // token was gone for good.
             if case FrameStationClientError.http(let status, _) = error,
                status == 401 || status == 403 {
-                credentials.clear()
                 #if os(iOS)
                 BackgroundUploadShared.credentials?.clear()
                 #endif
-                SessionSnapshotStore.clear()
-                TimelineSnapshotStore.clearAll()
-                AlbumsSnapshotStore.clearAll()
+                // Everything a sign-out here clears, its pictures included, which
+                // the loader knows where to find. The device may have been
+                // signed out from another one because it's lost, and what it
+                // kept of the library shouldn't outlast that.
+                loader = ThumbnailLoader(client: client, diskLimitBytes: CacheSettings.limit.bytes)
+                forgetAccount()
                 phase = .disconnected
                 return false
             }
@@ -371,6 +373,61 @@ final class AppSession {
         // here may need it one last time. See `BackupEngine.retire`.
         willSignOut?()
         willSignOut = nil
+        if let client { Self.endSignIn(client) }
+        forgetAccount()
+        phase = .disconnected
+    }
+
+    /// Ends this device's sign-in on the NAS, which would otherwise go on
+    /// accepting it from anybody who had a copy.
+    ///
+    /// Not waited for: the device is signed out here either way. If the NAS
+    /// never hears of it, the sign-in is still listed in Signed-In Devices, to
+    /// be ended from there.
+    private static func endSignIn(_ client: FrameStationClient) {
+        Task {
+            // Nobody is signed in for its news to matter to.
+            await client.observeOutcomes(nil)
+            await client.observeRefusedSignIn(nil)
+            for wait in [0, 5, 20] {
+                try? await Task.sleep(for: .seconds(wait))
+                do {
+                    return try await client.signOutThisDevice()
+                } catch {
+                    // Refused is an answer: a NAS from before this, or one that
+                    // had already ended it.
+                    guard TransferFailure.classify(error) == .unreachable else { return }
+                }
+            }
+        }
+    }
+
+    /// Whether the NAS is being asked about a refused sign-in already.
+    @ObservationIgnored private var isCheckingSignIn = false
+
+    /// A request was refused as coming from nobody the NAS knows.
+    ///
+    /// Asked again before it's believed, because of what signing out here
+    /// clears. Every screen used to go on failing in its own way until the next
+    /// launch asked this.
+    private func checkSignIn() async {
+        guard let client, !isCheckingSignIn else { return }
+        isCheckingSignIn = true
+        defer { isCheckingSignIn = false }
+        do {
+            _ = try await client.me()
+        } catch FrameStationClientError.http(status: 401, reason: _) {
+            // Signed out, or into another account, while it was asking.
+            guard self.client === client else { return }
+            willSignOut?()
+            willSignOut = nil
+            forgetAccount()
+            phase = .failed("This device was signed out of FrameStation. Sign in to use it again.")
+        } catch {}
+    }
+
+    /// Clears what this device holds of the account and its library.
+    private func forgetAccount() {
         #if os(iOS)
         // Backup goes back to how a fresh install has it, and is offered again
         // after the next sign-in. See `BackupAccount`.
@@ -412,7 +469,6 @@ final class AppSession {
         spaces = []
         selectedSpace = nil
         serverCapabilities = nil
-        phase = .disconnected
     }
 
     private func adopt(client: FrameStationClient, me: MeResponse) {
@@ -430,6 +486,11 @@ final class AppSession {
         // Weak at the outer hop, as `ConnectionMonitor.start` does: the
         // closure lives as long as the client.
         Task { [weak self] in
+            await client.observeRefusedSignIn {
+                Task { @MainActor in
+                    await self?.checkSignIn()
+                }
+            }
             await client.observeWrites { path in
                 Task { @MainActor in
                     guard let self else { return }

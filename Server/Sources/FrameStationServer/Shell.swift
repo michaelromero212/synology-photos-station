@@ -27,10 +27,8 @@ enum Shell {
     /// it runs freely on an idle NAS and yields at once to anything else.
     static let backgroundNiceness = 15
 
-    /// What every command runs with: this process's environment, with
-    /// `UntrustedMedia.environment` laid over it.
-    static let childEnvironment: [String: String] = ProcessInfo.processInfo.environment
-        .merging(UntrustedMedia.environment) { _, enforced in enforced }
+    /// What every command runs with. See `UntrustedMedia.childEnvironment`.
+    static let childEnvironment = UntrustedMedia.childEnvironment()
 
     struct Result {
         let status: Int32
@@ -103,10 +101,10 @@ enum Shell {
             let process = Process()
             process.executableURL = launchURL
             process.arguments = launchArguments
-            // The server's own environment, plus what keeps vips to the
-            // loaders it is trusted with (see `UntrustedMedia`). Set here for
-            // every command rather than per call, so a vips call added later
-            // is held to it without anyone remembering to.
+            // The server's environment without its secrets, plus what keeps
+            // vips to the loaders it is trusted with (see `UntrustedMedia`).
+            // Set here for every command rather than per call, so a vips call
+            // added later is held to it without anyone remembering to.
             process.environment = childEnvironment
             process.standardOutput = outHandle
             process.standardError = errHandle

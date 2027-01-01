@@ -186,6 +186,14 @@ services:
     # Set FRAMESTATION_USER=vapor:vapor to decline — uploads still work, they
     # just stay in the blob store and never reach anyone's home directory.
     user: ${FRAMESTATION_USER:-0:0}
+    # Root, with only what those two jobs take: writing where somebody else's
+    # permissions would say no (DAC_OVERRIDE), handing a file over (CHOWN), and
+    # dating it once it's theirs (FOWNER). Docker gives a root container eleven
+    # more by default, and this one opens photos and videos from anywhere.
+    # Nothing it starts can get more than it has.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
     # The processor's video engine, for HDR clips' 10-bit HEVC ladders (see
     # HDRVideo.swift). Without it those clips get the 8-bit H.264 ladder, as
     # before. Comment it out on a host with no /dev/dri.

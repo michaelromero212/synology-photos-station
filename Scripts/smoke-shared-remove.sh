@@ -1,7 +1,8 @@
 #!/bin/bash
 # Removing from a shared album. What somebody added is theirs to remove, and the
 # album's owner may remove anything. Nobody else can take another member's
-# photos, and nobody can credit a photo to themselves to get around that.
+# photos, and nobody can credit a photo to themselves to get around that. The
+# same goes for deleting what was removed for good, ahead of its 29 days.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-shared-remove.sh
 #
@@ -95,6 +96,27 @@ check "a member can't credit someone else's photo to themselves" "0" "$(credit "
 check "so it's still the owner's to remove" "403" "$(remove "$MT" "$SHARED" "$O3")"
 check "the owner can credit a photo to the member" "1" "$(credit "$OT" "$SHARED" "$O4" "$MEMBER")"
 check "and then the member counts as having added it" "204" "$(remove "$MT" "$SHARED" "$O4")"
+
+echo "Deleted permanently"
+# purge <token> <space> <asset…> → HTTP status, the body kept in $ROOT/reply
+purge(){ local t=$1 s=$2 ids; shift 2; ids=$(printf ',"%s"' "$@")
+  curl -s -o "$ROOT/reply" -w '%{http_code}' -X POST "$API/v1/spaces/$s/collections/deleted/purge" \
+    -H "Authorization: Bearer $t" -H 'Content-Type: application/json' -d "{\"assetIDs\":[${ids:1}]}"; }
+purged(){ q "SELECT purged_at IS NOT NULL FROM space_assets WHERE space_id = '$1' AND asset_id = '$2'"; }
+check "a member can't finish deleting what the owner removed" "403" "$(purge "$MT" "$SHARED" "$O2")"
+check "and is told why" \
+  "Only the person who added this, or the shared library's owner, can delete it permanently." \
+  "$(jq '["reason"]' < "$ROOT/reply")"
+check "and it's still in Recently Deleted" "t|f" "$(gone "$SHARED" "$O2")|$(purged "$SHARED" "$O2")"
+check "picked along with theirs, theirs goes" "200:1" "$(purge "$MT" "$SHARED" "$O2" "$M1"):$(jq '["updated"]' < "$ROOT/reply")"
+check "and the owner's stays" "t|f" "$(purged "$SHARED" "$M1")|$(purged "$SHARED" "$O2")"
+check "a photo credited to them is theirs to delete" "200:1" "$(purge "$MT" "$SHARED" "$O4"):$(jq '["updated"]' < "$ROOT/reply")"
+check "one that isn't in Recently Deleted isn't touched" "200:0" "$(purge "$MT" "$SHARED" "$O3"):$(jq '["updated"]' < "$ROOT/reply")"
+check "a member can still put the owner's back" "1" "$(curl -s -X POST "$API/v1/spaces/$SHARED/collections/deleted/restore" \
+  -H "Authorization: Bearer $MT" -H 'Content-Type: application/json' -d "{\"assetIDs\":[\"$O2\"]}" | jq '["updated"]')"
+remove "$OT" "$SHARED" "$O2" >/dev/null
+check "the owner can delete anything in Recently Deleted" "200:2" "$(purge "$OT" "$SHARED" "$O2" "$M2"):$(jq '["updated"]' < "$ROOT/reply")"
+check "and anyone, in their own library" "200:1" "$(purge "$MT" "$MINE" "$P1"):$(jq '["updated"]' < "$ROOT/reply")"
 
 echo
 echo "$PASS passed, $FAIL failed"

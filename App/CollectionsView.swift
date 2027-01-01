@@ -1902,7 +1902,7 @@ struct RecentlyDeletedView: View {
                 Button("Delete From NAS", role: .destructive) { perform(action) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("This action can't be undone.")
+                Text("This action can't be undone." + keptNote)
             }
             .sheet(item: $opened) { item in
                 viewer(opening: item).frame(minWidth: 760, minHeight: 560)
@@ -2066,6 +2066,36 @@ struct RecentlyDeletedView: View {
     /// library they only view, can't change it.
     private var canEdit: Bool { space.role != .viewer }
 
+    /// Whether this person may delete it for good: the same rule as removing
+    /// it, `SpacePermissions.mayRemove`, which the NAS holds to as well.
+    /// Anyone who can add to the library may put it back.
+    private func mayDelete(_ item: TimelineItem) -> Bool {
+        space.allowsRemoving(addedBy: item.uploadedBy, by: session.user?.id)
+    }
+
+    /// What an action is about: what is picked, or everything.
+    private var targetItems: [TimelineItem] { picked.isEmpty ? items : pickedItems }
+    private var targetCount: Int { picked.isEmpty ? items.count : picked.count }
+
+    /// As much of it as this person may delete.
+    private var deletable: [TimelineItem] { targetItems.filter(mayDelete) }
+
+    /// `whole`, unless some of it has to stay: then how much goes, counted as
+    /// the library's own Delete counts it.
+    private func deleteLabel(_ whole: String) -> String {
+        deletable.count == targetCount ? whole
+            : "Delete \(deletable.count.formatted()) of \(countText(targetItems, total: targetCount))"
+    }
+
+    /// Said before anything happens, when some of it will stay.
+    private var keptNote: String {
+        switch targetCount - deletable.count {
+        case ...0: ""
+        case 1: "\n\nOne other was added by someone else, so it stays."
+        case let kept: "\n\n\(kept.formatted()) others were added by other people, so they stay."
+        }
+    }
+
     private func tap(_ item: TimelineItem) {
         guard !isWorking else { return }
         if !isSelecting, session.supports(ServerCapability.deletedPreview) {
@@ -2097,6 +2127,7 @@ struct RecentlyDeletedView: View {
     private func viewer(opening item: TimelineItem) -> DeletedItemViewer {
         DeletedItemViewer(
             session: session, items: items, opening: item, canEdit: canEdit,
+            mayDelete: mayDelete,
             onRecover: { try await act(.recover(all: false), on: $0) },
             onDelete: { try await act(.delete(all: false), on: $0) },
             onDone: { opened = nil }
@@ -2156,10 +2187,12 @@ struct RecentlyDeletedView: View {
     private var actionsMenu: some View {
         Menu {
             if picked.isEmpty {
-                Button(role: .destructive) {
-                    confirming = .delete(all: true)
-                } label: {
-                    Label("Delete All", systemImage: "trash")
+                if !deletable.isEmpty {
+                    Button(role: .destructive) {
+                        confirming = .delete(all: true)
+                    } label: {
+                        Label(deleteLabel("Delete All"), systemImage: "trash")
+                    }
                 }
                 Button {
                     confirming = .recover(all: true)
@@ -2167,10 +2200,12 @@ struct RecentlyDeletedView: View {
                     Label("Recover All", systemImage: "arrow.up.bin")
                 }
             } else {
-                Button(role: .destructive) {
-                    confirming = .delete(all: false)
-                } label: {
-                    Label("Delete", systemImage: "trash")
+                if !deletable.isEmpty {
+                    Button(role: .destructive) {
+                        confirming = .delete(all: false)
+                    } label: {
+                        Label(deleteLabel("Delete"), systemImage: "trash")
+                    }
                 }
                 // Putting back what you picked doesn't ask: deleting it
                 // again undoes it.
@@ -2235,19 +2270,18 @@ struct RecentlyDeletedView: View {
         .padding(.bottom, 8)
     }
 
-    /// What a confirmation is about: what is picked, or everything.
-    private var targetItems: [TimelineItem] { picked.isEmpty ? items : pickedItems }
-    private var targetCount: Int { picked.isEmpty ? items.count : picked.count }
-
     private func confirmationMessage(_ action: Action) -> String {
-        let n = targetCount
-        let noun = kindNoun(targetItems, plural: n != 1).lowercased()
         switch action {
         case .delete:
-            return n == 1
-                ? "This \(noun) will be permanently deleted. This action can't be undone."
-                : "These \(noun) will be permanently deleted. This action can't be undone."
+            let n = deletable.count
+            let noun = kindNoun(deletable, plural: n != 1).lowercased()
+            // Counted when it isn't all of them: "these" would be the lot.
+            let what = n != targetCount ? "\(n.formatted()) \(noun)"
+                : n == 1 ? "This \(noun)" : "These \(noun)"
+            return "\(what) will be permanently deleted. This action can't be undone." + keptNote
         case .recover:
+            let n = targetCount
+            let noun = kindNoun(targetItems, plural: n != 1).lowercased()
             return n == 1
                 ? "This \(noun) goes back to \(space.name)."
                 : "These \(noun) go back to \(space.name)."
@@ -2277,10 +2311,18 @@ struct RecentlyDeletedView: View {
         return plural ? noun + "s" : noun
     }
 
+    /// What an action takes: of what's picked, or of everything here.
+    private func taken(by action: Action) -> [UUID] {
+        switch action {
+        case .recover: targetItems.map(\.assetID)
+        case .delete: deletable.map(\.assetID)
+        }
+    }
+
     private func perform(_ action: Action) {
         guard let client = session.client, !isWorking else { return }
         let all = picked.isEmpty
-        let first = all ? items.map(\.assetID) : Array(picked)
+        let first = taken(by: action)
         guard !first.isEmpty else { return }
         working = action
         failure = nil
@@ -2301,7 +2343,7 @@ struct RecentlyDeletedView: View {
                     // most 500, and a fuller bin has more behind them.
                     guard all, result.updated > 0 else { break }
                     await load()
-                    batch = items.map(\.assetID)
+                    batch = taken(by: action)
                 }
                 switch action {
                 case .recover:
@@ -2468,17 +2510,25 @@ struct RecentlyDeletedView: View {
         if canEdit {
             let targets: Set<UUID> = picked.contains(item.assetID) ? picked : [item.assetID]
             let chosen = items.filter { targets.contains($0.assetID) }
+            let deletable = chosen.filter(mayDelete)
             Button {
                 picked = targets
                 perform(.recover(all: false))
             } label: {
                 Label("Recover", systemImage: "arrow.uturn.backward")
             }
-            Button(role: .destructive) {
-                picked = targets
-                confirming = .delete(all: false)
-            } label: {
-                Label("Delete \(countText(chosen, total: chosen.count))…", systemImage: "trash")
+            if !deletable.isEmpty {
+                Button(role: .destructive) {
+                    picked = targets
+                    confirming = .delete(all: false)
+                } label: {
+                    Label(
+                        deletable.count == chosen.count
+                            ? "Delete \(countText(chosen, total: chosen.count))…"
+                            : "Delete \(deletable.count.formatted()) of \(countText(chosen, total: chosen.count))…",
+                        systemImage: "trash"
+                    )
+                }
             }
         }
         if session.supports(ServerCapability.deletedPreview) {
@@ -2501,14 +2551,15 @@ struct RecentlyDeletedView: View {
                     if working != nil {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text(
+                        Text(deleteLabel(
                             picked.isEmpty
                                 ? "Delete All"
                                 : "Delete \(countText(pickedItems, total: picked.count))"
-                        )
+                        ))
                     }
                 }
-                .disabled(items.isEmpty || isWorking)
+                .disabled(deletable.isEmpty || isWorking)
+                .help(!items.isEmpty && deletable.isEmpty ? SpacePermissions.purgeRefusal : "")
             }
         }
     }
@@ -2519,9 +2570,9 @@ struct RecentlyDeletedView: View {
         ZStack {
             Button("Select All") { picked = Set(items.map(\.assetID)) }
                 .keyboardShortcut("a", modifiers: .command)
-            Button("Delete") { if !picked.isEmpty { confirming = .delete(all: false) } }
+            Button("Delete", action: macDeletePicked)
                 .keyboardShortcut(.delete, modifiers: [])
-            Button("Delete") { if !picked.isEmpty { confirming = .delete(all: false) } }
+            Button("Delete", action: macDeletePicked)
                 .keyboardShortcut(.delete, modifiers: .command)
             Button("Deselect") { picked.removeAll() }
                 .keyboardShortcut(.cancelAction)
@@ -2530,6 +2581,16 @@ struct RecentlyDeletedView: View {
         .opacity(0)
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
+    }
+
+    private func macDeletePicked() {
+        guard !picked.isEmpty else { return }
+        // A key has nothing on screen to dim, so it says why instead.
+        if deletable.isEmpty {
+            failure = SpacePermissions.purgeRefusal
+        } else {
+            confirming = .delete(all: false)
+        }
     }
 
     /// "29 Photos · September 2026", or "5 Photos Selected · …".
@@ -2561,11 +2622,10 @@ struct RecentlyDeletedView: View {
 
     /// "Are you sure you want to delete 29 photos permanently?"
     private var macDeleteTitle: String {
-        let subset = picked.isEmpty ? items : pickedItems
-        let n = picked.isEmpty ? items.count : picked.count
-        let what = n == 1
-            ? "this \(kindNoun(subset, plural: false).lowercased())"
-            : "\(n.formatted()) \(kindNoun(subset, plural: true).lowercased())"
+        let subset = deletable
+        let n = subset.count
+        let noun = kindNoun(subset, plural: n != 1).lowercased()
+        let what = n == 1 && targetCount == 1 ? "this \(noun)" : "\(n.formatted()) \(noun)"
         return "Are you sure you want to delete \(what) permanently?"
     }
     #endif

@@ -49,6 +49,7 @@ func configure(_ app: Application) async throws {
 
     // Sized for M1's chunked uploads; a 16 MB chunk plus multipart overhead.
     app.routes.defaultMaxBodySize = "24mb"
+    app.configureSignInThrottles()
 
     if isReportCommand(app) {
         // A version that isn't live yet, asked what it would show: it must
@@ -86,6 +87,7 @@ func configure(_ app: Application) async throws {
     try app.grouped("v1").register(collection: AuthController())
     try app.grouped("v1").register(collection: DSMAuthController())
     try app.grouped("v1").register(collection: SessionController())
+    try app.grouped("v1").register(collection: DeviceController())
     try app.grouped("v1").register(collection: UploadController())
     try app.grouped("v1").register(collection: BackgroundUploadController())
     try app.grouped("v1").register(collection: AssetController())

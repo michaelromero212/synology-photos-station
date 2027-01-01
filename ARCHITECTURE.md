@@ -51,13 +51,33 @@ them to FrameStation over TLS. The server calls `SYNO.API.Auth` on
 `127.0.0.1:5000` — never over the network — and on success creates or matches a
 FrameStation user and returns a device token.
 
-What this buys: family members use the password they already have, accounts are
-managed in DSM's user list, and there is exactly one place to revoke access.
+What this buys: family members use the password they already have, and accounts
+are managed in DSM's user list.
 
 What it deliberately avoids: DSM credentials stored on the device, DSM's API
 reachable from the internet, and a lost phone escalating into NAS access. The
 Keychain holds only the FrameStation token, which is scoped to this app and
 revocable server-side without touching the DSM account.
+
+**A token is good until it's ended,** here rather than in DSM, which is asked
+only at sign-in. What ends one (`DeviceController`):
+
+- Signing out. The app tells the NAS, not only itself.
+- **Signed-In Devices**, in Settings on every device: a person's own list, and
+  Sign Out beside each, for a device that's lost. It is signed out at its next
+  request, and clears what it kept of the library.
+- Marking the person deleted (`users.deleted_at`), which ends all of theirs.
+
+Ending one leaves the device's row, since uploads point at it, with a
+`token_hash` no token can have.
+
+**Wrong passwords are limited here** (`SignInThrottle`), because DSM's Auto
+Block can't: every attempt reaches DSM from this server, so blocking the address
+would stop the whole family signing in. The limits stay under Auto Block's
+default for that reason, and leave room for the house, so that somebody guessing
+from the internet can't keep anyone at home from signing in. The address comes
+from the last entry the reverse proxy adds to `X-Forwarded-For`; without one,
+only the limits for everybody hold.
 
 The invite-code flow stays on the server, for tests and a demo. The apps'
 sign-in screens dropped it on December 28: a Synology account is the only way
@@ -776,7 +796,8 @@ to write into `/volume1/homes` and to `chown` each file to its DSM owner —
 without the chown the tree appears but belongs to root and nobody can edit it.
 And it is **off by default** (`FRAMESTATION_BROWSE_TREE=1`), because running as
 root is a real escalation and should be a decision, not a side effect of
-upgrading.
+upgrading. `docker-compose.yml` leaves that root only the three capabilities
+those two jobs need.
 
 An account created by invite rather than DSM login has no home directory to
 write into, so its placements are passed over. They used to be marked with a
@@ -993,6 +1014,8 @@ All under `/v1`, bearer token auth, JSON except blob transfer.
 ```
 POST   /v1/auth/redeem            { inviteCode, deviceName, platform } → token
 PUT    /v1/devices/push-token     { apnsToken, env }
+GET    /v1/devices                                   → where this account is signed in
+DELETE /v1/devices/:id | others | current            → ends those sign-ins
 
 GET    /v1/spaces                                    → spaces + membership
 GET    /v1/spaces/:id/timeline?zoom=year|month|day   → bucket list + counts + places
@@ -2401,8 +2424,9 @@ share root, so `/volume1/docker/#recycle` is not reachable from inside it. The
 **Every library has Recently Deleted,** shared ones included. They were once
 left to File Station, but removing a shared photograph withdraws every member's
 copy straight past DSM's recycle bin, so that left shared deletions with no way
-back. Who may undo whose deletion has the answer who may delete does: any
-contributor.
+back. Any contributor may put a photograph back, whoever removed it, since that
+loses nothing. Deleting one permanently takes what removing it took: having
+added it, or owning the library (`SpacePermissions.mayRemove`).
 
 A Live Photo is removed, restored and purged as one thing — the video half goes
 with its still (migration 0025 caught up the ones deleted before it did). So is

@@ -1,3 +1,5 @@
+import Foundation
+
 /// What the server lets its decoders do with a file someone uploaded.
 ///
 /// Every photo and video that reaches the NAS is decoded by tools the server
@@ -46,6 +48,44 @@ enum UntrustedMedia {
     /// Set for every command `Shell` runs. Only libvips reads it; anything
     /// else ignores it.
     static let environment = ["VIPS_BLOCK_UNTRUSTED": "1"]
+
+    /// What a tool that opens uploads is started with: the server's
+    /// environment without the server's own settings, the database password
+    /// among them, and with `environment` laid over it.
+    ///
+    /// By name rather than a list of what may stay. The decoders find their
+    /// plugins, drivers and scratch space through variables this can't
+    /// foresee, and every secret the server is given has one of these names.
+    static func childEnvironment(
+        from server: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        server
+            .filter { name, _ in !name.hasPrefix("FRAMESTATION_") && !name.hasPrefix("POSTGRES_") }
+            .merging(environment) { _, enforced in enforced }
+    }
+
+    /// A file's type as the server may repeat it: kept with the photo, and
+    /// sent as the `Content-Type` of its original.
+    ///
+    /// It starts as whatever the uploading device said. Passed on as it came,
+    /// it could name a page rather than a picture, or carry a line break and
+    /// add headers of its own to an answer somebody else receives. So only a
+    /// plain `image/…` or `video/…` gets through. Not SVG, which is a document
+    /// that can hold a script, and which nothing here draws.
+    static func contentType(_ claimed: String) -> String? {
+        let type = claimed.lowercased()
+        let parts = type.split(separator: "/", omittingEmptySubsequences: false)
+        guard type.utf8.count <= 100, parts.count == 2,
+              parts[0] == "image" || parts[0] == "video",
+              !parts[1].isEmpty,
+              parts[1].utf8.allSatisfy({
+                  (0x61...0x7A).contains($0) || (0x30...0x39).contains($0)
+                      || $0 == 0x2D || $0 == 0x2E || $0 == 0x2B  // - . +
+              }),
+              parts[1] != "svg+xml"
+        else { return nil }
+        return type
+    }
 
     /// The containers ffmpeg may open an upload as, by demuxer name: `mov`
     /// covers MOV, MP4, M4V and 3GP; `matroska` covers MKV and WebM; `mpeg` is

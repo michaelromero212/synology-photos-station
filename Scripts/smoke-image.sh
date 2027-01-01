@@ -164,11 +164,14 @@ for _ in $(seq 1 60); do
 done
 $DBPSQL -qAtc 'select 1' >/dev/null || fail "Postgres accepting connections"
 
-# As root, the way docker-compose.yml runs it on the NAS. Not as whoever runs
-# this script: /app is the image user's home, 0750, so to any other uid the
-# server's own resource bundle beside the binary is invisible and it dies at
-# launch — a failure no deployment can have, and so not one worth testing for.
+# As root with the three capabilities docker-compose.yml leaves it, the way it
+# runs on the NAS. Not as whoever runs this script: /app is the image user's
+# home, 0750, so to any other uid the server's own resource bundle beside the
+# binary is invisible and it dies at launch — a failure no deployment can have,
+# and so not one worth testing for.
 docker run -d --name "$NAME-server" --network "$NAME" --user 0:0 \
+  --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+  --security-opt no-new-privileges:true \
   -e FRAMESTATION_DATABASE_URL="postgres://framestation:$PASSWORD@$NAME-db:5432/framestation?sslmode=disable" \
   -e FRAMESTATION_BLOB_ROOT=/data \
   -v "$SCRATCH/blobroot:/data" \

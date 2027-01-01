@@ -18,6 +18,9 @@ struct DeletedItemViewer: View {
     /// Whether this person may recover and delete here. Someone who can only
     /// view a library can look, as they can on the page under this.
     let canEdit: Bool
+    /// Whether this person may delete it for good. In a shared library that's
+    /// what they added, or anything in one they own.
+    let mayDelete: (TimelineItem) -> Bool
     /// Both throw what went wrong, which this says over the bar.
     let onRecover: (TimelineItem) async throws -> Void
     let onDelete: (TimelineItem) async throws -> Void
@@ -52,13 +55,14 @@ struct DeletedItemViewer: View {
 
     init(
         session: AppSession, items: [TimelineItem], opening item: TimelineItem,
-        canEdit: Bool,
+        canEdit: Bool, mayDelete: @escaping (TimelineItem) -> Bool,
         onRecover: @escaping (TimelineItem) async throws -> Void,
         onDelete: @escaping (TimelineItem) async throws -> Void,
         onDone: @escaping () -> Void
     ) {
         self.session = session
         self.canEdit = canEdit
+        self.mayDelete = mayDelete
         self.onRecover = onRecover
         self.onDelete = onDelete
         self.onDone = onDone
@@ -282,9 +286,16 @@ struct DeletedItemViewer: View {
             }
             HStack(spacing: 0) {
                 if canEdit {
-                    Button("Delete") { confirmDelete = true }
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity)
+                    // Dimmed rather than left out, as Remove is in the
+                    // library's viewer, and pressing it says who can.
+                    let allowed = current.map(mayDelete) ?? false
+                    Button("Delete") {
+                        if allowed { confirmDelete = true } else { failure = SpacePermissions.purgeRefusal }
+                    }
+                    .foregroundStyle(.red)
+                    .opacity(allowed ? 1 : 0.4)
+                    .accessibilityHint(allowed ? "" : SpacePermissions.purgeRefusal)
+                    .frame(maxWidth: .infinity)
                 }
                 Group {
                     if isWorking {

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Cross-user isolation: what one family member must not be able to reach.
+# Cross-user isolation: what one family member must not be able to reach, and
+# what an upload mustn't be able to do to the server or to whoever opens it.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-security.sh
 #
@@ -32,10 +33,17 @@ BIN="$(cd "$SERVER_DIR" && swift build --show-bin-path)/FrameStationServer"
 # Whatever already answers on this port would be tested in this server's place.
 curl -s -o /dev/null "$API/health" && { echo "port $PORT is already in use"; exit 1; }
 admin "DROP DATABASE IF EXISTS $DB" >/dev/null 2>&1; admin "CREATE DATABASE $DB" >/dev/null
-"$BIN" serve --hostname 127.0.0.1 --port $PORT > "$ROOT/server.log" 2>&1 &
+# The photo tools, each noting what it was started with before it runs.
+mkdir -p "$ROOT/tools"
+for t in vips exiftool ffmpeg ffprobe; do
+  REAL=$(command -v $t) || continue
+  printf '#!/bin/bash\nenv > "%s/$$-%s"\nexec "%s" "$@"\n' "$ROOT/tools" "$t.env" "$REAL" > "$ROOT/tools/$t"
+  chmod +x "$ROOT/tools/$t"
+done
+PATH="$ROOT/tools:$PATH" POSTGRES_PASSWORD=x "$BIN" serve --hostname 127.0.0.1 --port $PORT > "$ROOT/server.log" 2>&1 &
 SERVER=$!
 # The log stays for a look after a failure; the files made for the run go.
-trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; rm -rf "$ROOT/files" "$ROOT/blobroot"' EXIT
+trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; rm -rf "$ROOT/files" "$ROOT/blobroot" "$ROOT/tools"' EXIT
 for _ in $(seq 1 120); do curl -s -o /dev/null "$API/health" && break; sleep 0.5; done
 curl -s -o /dev/null "$API/health" || { echo "server didn't start:"; tail -20 "$ROOT/server.log"; exit 1; }
 
@@ -129,6 +137,65 @@ check "a forged bearer token is rejected" "401" \
   "$(code -H "Authorization: Bearer notarealtoken" "$API/v1/me")"
 check "tokens are stored hashed, never in the clear" "0" \
   "$(q "select count(*) from devices where token_hash = '$TA';")"
+
+echo
+echo "=== 8. an upload is what arrives, not what it says it is ==="
+# send <token> <space> <file> <hash> <type> -> the commit's answer
+send(){ local up
+  up=$(curl -s -X POST "$API/v1/uploads/probe" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+    -d "{\"spaceID\":\"$2\",\"sha256\":\"$4\",\"byteSize\":$(stat -f%z "$3"),\"filename\":\"photo.jpg\"}" | jq '["uploadID"]')
+  curl -s -o /dev/null -X PUT "$API/v1/uploads/$up/chunk/0" -H "Authorization: Bearer $1" --data-binary "@$3"
+  curl -s -w '\n%{http_code}' -X POST "$API/v1/uploads/$up/commit" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+    -d "{\"spaceID\":\"$2\",\"mediaType\":\"photo\",\"mime\":\"$5\",\"width\":400,\"height\":300,\"isRaw\":false,\"burstPick\":false}"; }
+head -c 2000 /dev/urandom > "$ROOT/files/junk"
+denied "the hash of someone's photo doesn't get it without the photo" \
+  "$(send "$TB" "$PB" "$ROOT/files/junk" "$ASHA" image/jpeg | tail -1)"
+check "nothing is added" "0" "$(q "select count(*) from assets a join space_assets sa on sa.asset_id = a.id where sa.space_id = '$PB';")"
+MINE=$(send "$TB" "$PB" "$ROOT/files/alice-private.jpg" "$ASHA" image/jpeg)
+check "with the photo itself it's theirs too" "200" "$(echo "$MINE" | tail -1)"
+check "and is still kept once" "1" "$(find "$ROOT/blobroot" -name "$ASHA*" -type f | wc -l | tr -d ' ')"
+# The photo's file is stored a moment before the photo is recorded. A commit
+# that stops in between can be made again, without sending the file again.
+vips gaussnoise "$ROOT/files/again.v" 400 300 >/dev/null 2>&1; vips copy "$ROOT/files/again.v" "$ROOT/files/again.jpg" >/dev/null 2>&1
+q "create function away() returns trigger language plpgsql as \$\$ begin raise exception 'away'; end \$\$;" >/dev/null
+q "create trigger away before insert on assets for each row execute function away();" >/dev/null
+check "a commit the database lets down fails" "500" \
+  "$(send "$TB" "$PB" "$ROOT/files/again.jpg" "$(shasum -a 256 "$ROOT/files/again.jpg" | awk '{print $1}')" image/jpeg | tail -1)"
+q "drop trigger away on assets;" >/dev/null
+UP=$(q "select id from upload_sessions where committed_at is null and user_id = '$UB' order by created_at desc limit 1;")
+check "and can be made again" "200" "$(code -X POST "$API/v1/uploads/$UP/commit" -H "Authorization: Bearer $TB" \
+  -H 'Content-Type: application/json' -d "{\"spaceID\":\"$PB\",\"mediaType\":\"photo\",\"mime\":\"image/jpeg\",\"width\":400,\"height\":300,\"isRaw\":false,\"burstPick\":false}")"
+UP=$(echo "$UP" | tr 'a-f' 'A-F')
+check "with nothing of it left behind" "0" "$(ls -d "$ROOT/blobroot/incoming/$UP" 2>/dev/null | wc -l | tr -d ' ')"
+for size in 274877906945 99999999999999 9223372036854775807; do
+  BODY="{\"spaceID\":\"$PB\",\"sha256\":\"$(printf 'f%.0s' $(seq 64))\",\"byteSize\":$size,\"filename\":\"big.mov\"}"
+  check "a file of $size bytes isn't believed" "413" "$(code -X POST "$API/v1/uploads/probe" \
+    -H "Authorization: Bearer $TB" -H 'Content-Type: application/json' -d "$BODY")"
+done
+check "and the server is still up" "200" "$(code "$API/health")"
+
+# typed <label> <type> -> the headers its original is sent with
+typed(){ vips gaussnoise "$ROOT/files/$1.v" 400 300 >/dev/null 2>&1; vips copy "$ROOT/files/$1.v" "$ROOT/files/$1.jpg" >/dev/null 2>&1
+  local id; id=$(send "$TA" "$PA" "$ROOT/files/$1.jpg" "$(shasum -a 256 "$ROOT/files/$1.jpg" | awk '{print $1}')" "$2" | head -1 | jq '["assetID"]')
+  curl -s -D- -o /dev/null -H "Authorization: Bearer $TA" "$API/v1/assets/$id/original" | tr -d '\r' | tr 'A-Z' 'a-z'; }
+H=$(typed page text/html)
+check "a page isn't sent as one" "content-type: image/jpeg" "$(echo "$H" | grep '^content-type')"
+check "and nothing is to guess otherwise" "x-content-type-options: nosniff" "$(echo "$H" | grep '^x-content-type-options')"
+H=$(typed lines 'image/jpeg\r\nX-Added: 1')
+check "a type can't add headers" "0" "$(echo "$H" | grep -c '^x-added')"
+check "a real one is kept" "content-type: image/heic" "$(typed heic image/heic | grep '^content-type')"
+ID=$(echo "$MINE" | head -1 | jq '["assetID"]')
+q "update assets set mime = E'text/html\\r\\nX-Added: 1' where id = '$ID';" >/dev/null
+H=$(curl -s -D- -o /dev/null -H "Authorization: Bearer $TB" "$API/v1/assets/$ID/original" | tr -d '\r' | tr 'A-Z' 'a-z')
+check "one stored before this is held to it" "content-type: application/octet-stream:0" \
+  "$(echo "$H" | grep '^content-type'):$(echo "$H" | grep -c '^x-added')"
+
+echo
+echo "=== 9. the photo tools aren't given the server's secrets ==="
+for _ in $(seq 1 60); do ls "$ROOT/tools" | grep -q 'exiftool.env' && ls "$ROOT/tools" | grep -q 'vips.env' && break; sleep 0.5; done
+check "the tools ran" "exiftool vips" "$(ls "$ROOT/tools" | grep -oE '(vips|exiftool)\.env' | sort -u | sed 's/\.env//' | xargs)"
+check "without the database's address or password" "0" "$(cat "$ROOT"/tools/*.env | grep -cE '^(FRAMESTATION|POSTGRES)_')"
+check "and with what keeps vips to safe formats" "0" "$(grep -L '^VIPS_BLOCK_UNTRUSTED=1' "$ROOT"/tools/*.env | wc -l | tr -d ' ')"
 
 echo
 echo "════════════════════════════════════"

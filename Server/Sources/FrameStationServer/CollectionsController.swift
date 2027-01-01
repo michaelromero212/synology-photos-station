@@ -4504,10 +4504,16 @@ struct CollectionsController: RouteCollection {
 
     /// Deletes chosen removals now, ahead of the sweep — "Delete Permanently".
     ///
-    /// Only rows that are already removed and not yet purged, and only in a
-    /// space the caller contributes to — the same gate as restore, since the
-    /// person who could put a photo back is the person who may finish deleting
-    /// it. Each teardown runs through the very code the retention sweeper uses,
+    /// Only rows that are already removed and not yet purged, and only what the
+    /// caller could have removed in the first place: see
+    /// `SpacePermissions.mayRemove`. Anyone who could put a photo back used to
+    /// be able to finish deleting it instead, so a photo the album's owner had
+    /// removed could be gone for good at somebody else's hand, with 29 days
+    /// left to change their mind. Putting one back is still anyone's who can
+    /// add, since it loses nothing. What the caller may not delete is left
+    /// where it is, and a request for nothing else is refused, saying why.
+    ///
+    /// Each teardown runs through the very code the retention sweeper uses,
     /// so a photo deleted by hand and one that ran out its 29 days leave the
     /// disk in exactly the same state. Irreversible past this point; the client
     /// confirms before calling.
@@ -4516,9 +4522,12 @@ struct CollectionsController: RouteCollection {
         let device = try req.auth.require(AuthenticatedDevice.self)
         let spaceID = try req.parameters.require("spaceID", as: UUID.self)
         let input = try req.content.decode(PurgeAssetsRequest.self)
-        try await SpaceAccess.requireContributor(
+        let role = try await SpaceAccess.requireMembership(
             spaceID: spaceID, userID: device.userID, on: req.sql
         )
+        guard role != .viewer else {
+            throw Abort(.forbidden, reason: "You have view-only access to this space.")
+        }
 
         struct Row: Decodable {
             let id: UUID
@@ -4527,8 +4536,36 @@ struct CollectionsController: RouteCollection {
             let requested: Bool
         }
 
-        let chosen = Array(input.assetIDs.prefix(500))
-        guard !chosen.isEmpty else { return MediaEditResponse(updated: 0) }
+        let asked = Array(input.assetIDs.prefix(500))
+        guard !asked.isEmpty else { return MediaEditResponse(updated: 0) }
+
+        struct Removed: Decodable {
+            let assetID: UUID
+            let kind: String
+            let addedBy: UUID?
+        }
+        let removed = try await req.sql.raw("""
+            SELECT sa.asset_id AS "assetID", s.kind,
+                   COALESCE(sa.credited_to_user_id, sa.uploaded_by_user_id) AS "addedBy"
+            FROM space_assets sa
+            JOIN spaces s ON s.id = sa.space_id
+            WHERE sa.space_id = \(bind: spaceID)
+              AND sa.asset_id = ANY(\(bind: asked))
+              AND sa.deleted_at IS NOT NULL
+              AND sa.purged_at IS NULL
+            """).all(decoding: Removed.self)
+        let chosen = removed.filter {
+            SpacePermissions.mayRemove(
+                kind: SpaceKind(rawValue: $0.kind) ?? .shared, role: role,
+                addedBy: $0.addedBy, user: device.userID
+            )
+        }.map(\.assetID)
+        guard !chosen.isEmpty else {
+            guard removed.isEmpty else {
+                throw Abort(.forbidden, reason: SpacePermissions.purgeRefusal)
+            }
+            return MediaEditResponse(updated: 0)
+        }
 
         // The chosen removals, and the video half of any Live Photo among them —
         // it was removed with its still and goes for good with it too — and
