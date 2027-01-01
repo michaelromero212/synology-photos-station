@@ -220,6 +220,42 @@ the NAS rather than the commit: the **address moving** (DHCP — see Gotchas) an
 the **registry token expiring** (see below). Neither announces itself until a
 deploy is already half done.
 
+### Database backups
+
+The `backup` container copies the database every night at 08:00 UTC into
+`backups/`, as `nightly-<date>.dump`, and keeps the newest 14. It reads each one
+back whole before keeping it, and removes an old one only after a new one is
+in. Albums, names, favorites, captions, people and who can see what live only
+in the database, so this is the one copy of them. It's on the same NAS as the
+photos: it covers a bad update or a mistake, not the loss of the NAS. To cover
+that too, add `backups/` to whatever copies the photos off it.
+
+See what there is, and whether last night's worked:
+
+```bash
+ssh -t nas 'sudo ls -la /volume1/docker/framestation/backups && cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose logs --tail 5 backup'
+```
+
+Container Manager shows `backup` as unhealthy once the newest is more than 27
+hours old. Set `FRAMESTATION_BACKUP_HOUR` (UTC) or `FRAMESTATION_BACKUP_KEEP` in
+`.env` to change when it runs or how many it keeps.
+
+Restoring replaces everything in the database with what it held that night, so
+photos added since would have to be backed up by the phones again. Stop the
+server first, and keep a copy of what's there now:
+
+```bash
+ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose stop server backup && sudo /usr/local/bin/docker compose exec db createdb -U framestation restored'
+ssh -t nas 'cd /volume1/docker/framestation && sudo sh -c "/usr/local/bin/docker compose exec -T db pg_restore -U framestation --no-owner --exit-on-error -d restored < backups/nightly-<date>.dump"'
+ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose exec db psql -U framestation -d postgres -c "ALTER DATABASE framestation RENAME TO before_restore" -c "ALTER DATABASE restored RENAME TO framestation" && sudo /usr/local/bin/docker compose up -d'
+```
+
+Once the app looks right, drop the old one:
+
+```bash
+ssh -t nas 'cd /volume1/docker/framestation && sudo /usr/local/bin/docker compose exec db dropdb -U framestation before_restore'
+```
+
 ### Cleaning up after a deploy
 
 Once the new image is confirmed working, clear out what the deploy left behind.
@@ -229,7 +265,8 @@ Keep the newest of each, so a rollback still has something to go back to.
   `/volume1/docker/framestation`.
 - In `~/framestation-deploy`, delete the staged scripts except the newest
   `redeploy-*.sh`.
-- In `backups/`, keep only the newest `pgdump-before-*.sql.gz`.
+- In `backups/`, keep only the newest `pgdump-before-*.sql.gz`. The
+  `nightly-*.dump` files look after themselves.
 - Prune old images:
 
 ```bash

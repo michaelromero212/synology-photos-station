@@ -234,6 +234,11 @@ jobs:
       - name: Smoke test
         run: Scripts/smoke-image.sh framestation-server:ci "${{ github.sha }}"
 
+      # The nightly database backup, in the containers docker-compose.yml
+      # gives the NAS: made, read back, restored and pruned.
+      - name: Database backup smoke test
+        run: Scripts/smoke-db-backup.sh
+
       # The same build again, answered entirely from the cache the step above
       # just filled, so what is pushed is what was tested.
       - name: Push
