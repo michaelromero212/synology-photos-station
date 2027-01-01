@@ -67,7 +67,8 @@ struct SearchView: View {
     @State private var total = 0
     @State private var nextOffset: Int?
     @State private var isLoadingPlaces = true
-    @State private var isSearching = false
+    /// The search a page is being fetched for.
+    @State private var searching: Search?
     @State private var failure: String?
 
     private let spacing: CGFloat = PhotoGridMetrics.spacing
@@ -106,9 +107,10 @@ struct SearchView: View {
         .onSubmit(of: .search) { choose(.text(query)) }
         #endif
         .onChange(of: query) { _, new in
-            // Clearing the field comes back to the list rather than stranding
-            // you on results for something you just deleted.
-            if new.isEmpty, selected != nil { back() }
+            // Changing the field comes back to the list rather than stranding
+            // you on results for something else. A television's keyboard has
+            // no Search key, so there it was the only way to search again.
+            if let selected, new.trimmingCharacters(in: .whitespacesAndNewlines) != selected.title { back() }
         }
         // Searches the server as you type, debounced. The alternative — filter
         // the loaded array — silently limits search to whatever the landing
@@ -144,8 +146,6 @@ struct SearchView: View {
             )
         } else if query.isEmpty {
             landing
-        } else if places.isEmpty, things.isEmpty {
-            ContentUnavailableView.search(text: query)
         } else {
             matches
         }
@@ -281,9 +281,29 @@ struct SearchView: View {
             : "Search by place or by year. Mix them, like “Florida 2024”."
     }
 
-    /// The places and things that match what's typed.
+    /// What's typed, to search for as it is, then the places and things that
+    /// match it.
+    ///
+    /// The first row is always there. "beach 2024" is no place and no thing,
+    /// so with only the lists under it this said "No Results" about a search
+    /// that finds photos as soon as it's made.
     private var matches: some View {
         List {
+            Button {
+                choose(.text(query))
+            } label: {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.tint)
+                        .frame(width: 22)
+                    Text("Search for “\(query.trimmingCharacters(in: .whitespaces))”")
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .contentButton(.row)
             if !things.isEmpty {
                 Section("Things") {
                     ForEach(things) { thing in
@@ -309,7 +329,8 @@ struct SearchView: View {
         GeometryReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    Text(total == 1 ? "1 photo" : "\(total) photos")
+                    // Not "0 photos" while it's still looking.
+                    Text(nextOffset == 0 ? " " : total == 1 ? "1 photo" : "\(total) photos")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
@@ -349,8 +370,8 @@ struct SearchView: View {
             }
         }
         .overlay {
-            if isSearching, results.isEmpty { ProgressView() }
-            if !isSearching, results.isEmpty, failure == nil {
+            if searching != nil, results.isEmpty { ProgressView() }
+            if searching == nil, results.isEmpty, failure == nil {
                 ContentUnavailableView.search(text: search.title)
             }
         }
@@ -461,9 +482,11 @@ struct SearchView: View {
 
     /// Fetches the next page, or the first when `nextOffset` is zero.
     private func loadMore(for search: Search) async {
-        guard let client = session.client, let offset = nextOffset, !isSearching else { return }
-        isSearching = true
-        defer { isSearching = false }
+        // Once per search, not once at all: one still on its way for what was
+        // typed before doesn't keep a new one from starting.
+        guard let client = session.client, let offset = nextOffset, searching != search else { return }
+        searching = search
+        defer { if searching == search { searching = nil } }
         do {
             let page = switch search {
             case .place(let name):
@@ -471,13 +494,15 @@ struct SearchView: View {
             case .text(let text):
                 try await client.search(spaceID: space.id, text: text, offset: offset)
             }
-            // Guard against a page arriving after the user has moved on.
-            guard selected == search else { return }
+            // Guard against a page arriving after the user has moved on, or
+            // one that came already, for a search left and come back to.
+            guard selected == search, nextOffset == offset else { return }
             results.append(contentsOf: page.items)
             total = page.total
             nextOffset = page.nextOffset
             failure = nil
         } catch {
+            guard selected == search else { return }
             nextOffset = nil
             failure = ConnectionMonitor.mediaMessage(for: error, state: nil)
         }
