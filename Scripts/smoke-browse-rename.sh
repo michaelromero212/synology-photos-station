@@ -3,7 +3,7 @@
 # renames `Photos/Shared/<name>` in every member's home, in one move that keeps
 # anything a member put there, and later photos land in the renamed folder
 # rather than a second one. Where the new name is already a folder, photos move
-# one by one. Leaving takes the folder away, not just the photos in it. A
+# one by one, and one that won't move or go doesn't stop the others. Leaving takes the folder away, not just the photos in it. A
 # rebuilt library's photo, whose only file is a member's copy, stays put.
 #
 #   FRAMESTATION_TEST_DIR=/tmp/framestation-test ./Scripts/smoke-browse-rename.sh
@@ -16,7 +16,8 @@ SERVER_DIR="${FRAMESTATION_SERVER_DIR:-$(cd "$(dirname "$0")/../Server" && pwd)}
 export PATH="/opt/homebrew/bin:$PATH"
 
 DB=framestation_browse_rename; PORT=8086; API="http://127.0.0.1:$PORT"
-ROOT="$SCRATCH/browse-rename"; rm -rf "$ROOT"; mkdir -p "$ROOT/blobroot" "$ROOT/files" "$ROOT/homes"
+ROOT="$SCRATCH/browse-rename"; [ "$(uname)" = Darwin ] && chflags -R nouchg "$ROOT" 2>/dev/null
+rm -rf "$ROOT"; mkdir -p "$ROOT/blobroot" "$ROOT/files" "$ROOT/homes"
 ROOT=$(cd "$ROOT" && pwd -P)
 HOMES="$ROOT/homes"
 export FRAMESTATION_BLOB_ROOT="$ROOT/blobroot"
@@ -47,6 +48,11 @@ admin "DROP DATABASE IF EXISTS $DB" >/dev/null 2>&1; admin "CREATE DATABASE $DB"
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; admin "DROP DATABASE IF EXISTS $DB" >/dev/null 2>&1' EXIT
 for _ in $(seq 1 120); do curl -s -o /dev/null "$API/health" && break; sleep 0.5; done
+
+# lock, unlock <file>: nothing can move or remove it, as an immutable file on
+# the NAS can't be.
+if [ "$(uname)" = Darwin ]; then lock(){ chflags uchg "$1"; }; unlock(){ chflags nouchg "$1"; }
+else lock(){ chattr +i "$1"; }; unlock(){ chattr -i "$1"; }; fi
 
 # signin <name> <dsm user> → "token user-id", with a DSM home to write into
 signin(){
@@ -117,11 +123,38 @@ exists "beside what was already there" "$HOMES/owner/$OLD/2024/06/mine.txt"
 until_there "$HOMES/owner/$NEW" gone
 gone "and the folder they left, empty, goes" "$HOMES/owner/$NEW"
 
+echo "A photo that won't move doesn't hold up the rest"
+# One locked file used to stop its owner's whole folder, every sweep, and
+# whatever came after it stayed under the old name.
+lock "$HOMES/owner/$OLD/2024/06/IMG_1.jpg"
+mkdir -p "$HOMES/owner/$NEW" && echo "kept" > "$HOMES/owner/$NEW/mine.txt"
+check "renamed with one of the owner's copies locked" "200" "$(rename "The Smiths")"
+until_there "$HOMES/owner/$NEW/2024/07/IMG_2.jpg"; until_there "$HOMES/owner/$NEW/2024/08/IMG_3.jpg"
+exists "the others move" "$HOMES/owner/$NEW/2024/07/IMG_2.jpg"
+exists "all of them" "$HOMES/owner/$NEW/2024/08/IMG_3.jpg"
+exists "and the locked one is left where it is" "$HOMES/owner/$OLD/2024/06/IMG_1.jpg"
+check "where its row still finds it" "1" \
+  "$(q "SELECT count(*) FROM browse_entries WHERE path = '$HOMES/owner/$OLD/2024/06/IMG_1.jpg'")"
+check "said once in the log, not every sweep" "1" "$(sleep 8; grep -c "could not move .*IMG_1.jpg" "$ROOT/server.log")"
+unlock "$HOMES/owner/$OLD/2024/06/IMG_1.jpg"
+rename "Family Shared" >/dev/null
+until_there "$HOMES/kid/$OLD/2024/06/IMG_1.jpg"; until_there "$HOMES/owner/$OLD/2024/08/IMG_3.jpg"
+
 echo "Leaving"
 until_there "$HOMES/kid/$OLD/2024/08/IMG_3.jpg"
+# A copy that can't be removed yet used to be forgotten instead, and stayed in
+# the home of someone no longer entitled to it with nothing left to remove it.
+STUCK="$HOMES/kid/$OLD/2024/06/IMG_1.jpg"; lock "$STUCK"
 check "the kid leaves" "204" "$(code -X DELETE "$API/v1/spaces/$LIB/members/$K" -H "$AK")"
+until_there "$HOMES/kid/$OLD/2024/08/IMG_3.jpg" gone
+gone "their copies go" "$HOMES/kid/$OLD/2024/08/IMG_3.jpg"
+exists "but for one that's locked" "$STUCK"
+check "which isn't forgotten" "1" "$(q "SELECT count(*) FROM browse_entries WHERE path = '$STUCK'")"
+check "and is logged once" "1" "$(sleep 8; grep -c "could not remove .*IMG_1.jpg" "$ROOT/server.log")"
+unlock "$STUCK"
 until_there "$HOMES/kid/$OLD" gone
-gone "and their folder for it goes, not just its photos" "$HOMES/kid/$OLD"
+gone "once it can go it does, and their folder with it" "$HOMES/kid/$OLD"
+check "its row too" "0" "$(q "SELECT count(*) FROM browse_entries WHERE path = '$STUCK'")"
 exists "while everyone else keeps theirs" "$HOMES/member/$OLD/2024/07/IMG_2.jpg"
 
 echo "A rebuilt library's photo stays where its row says"

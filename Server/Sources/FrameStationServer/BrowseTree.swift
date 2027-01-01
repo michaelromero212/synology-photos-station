@@ -400,6 +400,10 @@ actor BrowseTreeWorker {
     private var settledHomes: Set<UUID> = []
     /// Copies `rehome` couldn't move, left as `unmovable` is.
     private var unrehomeable: Set<UUID> = []
+    /// Copies `removeStale` couldn't take away, logged once each. Unlike the
+    /// sets above they're tried again every sweep: these are photos someone
+    /// may no longer be entitled to.
+    private var unremovable: Set<UUID> = []
     /// Home folders already logged as left alone.
     private var notedHomes: Set<String> = []
     /// Folders `keepHalves` couldn't make, logged once.
@@ -1005,7 +1009,8 @@ actor BrowseTreeWorker {
     /// middle of is finished by the next one.
     ///
     /// One person's home at a time, so trouble in one of them doesn't stop
-    /// everyone else's.
+    /// everyone else's, and a photo that won't move is left where it is
+    /// rather than stopping the rest of its folder.
     private func relocateRenamed(_ shared: SharedFolders, on sql: any SQLDatabase) async {
         struct Misfiled: Decodable, Hashable {
             let spaceID: UUID
@@ -1101,8 +1106,8 @@ actor BrowseTreeWorker {
                 """).first(decoding: CountRow.self)?.count ?? 1
 
             if others == 0, canonical == 0,
-               manager.fileExists(atPath: old), !manager.fileExists(atPath: folder) {
-                try manager.moveItem(atPath: old, toPath: folder)
+               manager.fileExists(atPath: old), !manager.fileExists(atPath: folder),
+               rename(old, folder) == 0 {
                 try await sql.raw("""
                     UPDATE browse_entries be
                     SET path = \(bind: folder) || substr(be.path, length(\(bind: old)) + 1)
@@ -1122,11 +1127,17 @@ actor BrowseTreeWorker {
                     if manager.fileExists(atPath: target) {
                         target = Self.deduplicated(target, sha256: entry.sha256)
                     }
-                    try manager.createDirectory(
-                        atPath: (target as NSString).deletingLastPathComponent,
-                        withIntermediateDirectories: true
-                    )
-                    try manager.moveItem(atPath: entry.path, toPath: target)
+                    do {
+                        try manager.createDirectory(
+                            atPath: (target as NSString).deletingLastPathComponent,
+                            withIntermediateDirectories: true
+                        )
+                        try manager.moveItem(atPath: entry.path, toPath: target)
+                    } catch {
+                        unmovable.insert(entry.id)
+                        app.logger.warning("browse tree: could not move \(entry.path) to its library's new name: \(error)")
+                        continue
+                    }
                     moved += 1
                     let photos = (shared as NSString).deletingLastPathComponent
                     emptied[(entry.path as NSString).deletingLastPathComponent] = photos
@@ -1411,12 +1422,18 @@ actor BrowseTreeWorker {
     ///
     /// 200 at a time until there are none, unless one can't be forgotten: then
     /// the rest wait for the next sweep, as asking again would only return it.
+    ///
+    /// A copy that won't go keeps its row and is stepped over until the next
+    /// sweep. Its row used to go anyway, and then nothing knew the file was
+    /// still in that person's home.
     private func removeStale(on sql: any SQLDatabase) async {
-        while await removeSomeStale(on: sql) {}
+        var left: Set<UUID> = []
+        while await removeSomeStale(leaving: &left, on: sql) {}
+        unremovable.formIntersection(left)
     }
 
     /// Returns whether there may be more to remove now.
-    private func removeSomeStale(on sql: any SQLDatabase) async -> Bool {
+    private func removeSomeStale(leaving left: inout Set<UUID>, on sql: any SQLDatabase) async -> Bool {
         struct StaleRow: Decodable {
             let id: UUID
             let path: String
@@ -1426,7 +1443,7 @@ actor BrowseTreeWorker {
                 SELECT be.id, be.path
                 FROM browse_entries be
                 JOIN space_assets sa ON sa.id = be.space_asset_id
-                WHERE sa.deleted_at IS NOT NULL
+                WHERE (sa.deleted_at IS NOT NULL
                    OR NOT EXISTS (
                        SELECT 1 FROM space_members m
                        WHERE m.space_id = sa.space_id AND m.user_id = be.user_id
@@ -1434,18 +1451,31 @@ actor BrowseTreeWorker {
                    OR sa.space_id IN (
                        SELECT s.id FROM spaces s
                        WHERE s.kind = 'album' AND NOT (\(unsafeRaw: SharedFolders.hasPeople))
-                   )
+                   ))
+                  AND NOT (be.id = ANY(\(bind: Array(left))::uuid[]))
                 LIMIT 200
                 """).all(decoding: StaleRow.self)
 
             var forgotten = 0
+            var kept = 0
             var emptied: [String: String] = [:]
             for row in rows {
                 // Unlinked rather than recycled. It is one of several names for
                 // the same extents — the blob store still holds the file, and
                 // the person's own recycle bin is the wrong place for something
                 // they were never entitled to keep.
-                try? FileManager.default.removeItem(atPath: row.path)
+                do {
+                    try FileManager.default.removeItem(atPath: row.path)
+                } catch where FileManager.default.fileExists(atPath: row.path) {
+                    left.insert(row.id)
+                    kept += 1
+                    if unremovable.insert(row.id).inserted {
+                        app.logger.warning("browse tree: could not remove \(row.path), will keep trying: \(error)")
+                    }
+                    continue
+                } catch {
+                    // Already gone, which is what was wanted.
+                }
                 do {
                     try await sql.raw("""
                         DELETE FROM browse_entries WHERE id = \(bind: row.id)
@@ -1463,10 +1493,10 @@ actor BrowseTreeWorker {
             for (folder, photos) in emptied.sorted(by: { $0.key.count > $1.key.count }) {
                 Self.removeEmptied(folder, under: photos)
             }
-            if !rows.isEmpty {
-                app.logger.info("browse tree: withdrew \(rows.count) entries")
+            if forgotten > 0 {
+                app.logger.info("browse tree: withdrew \(forgotten) entries")
             }
-            return rows.count == 200 && forgotten == rows.count
+            return rows.count == 200 && forgotten + kept == rows.count
         } catch {
             app.logger.error("browse tree withdrawal failed: \(String(reflecting: error))")
             return false
