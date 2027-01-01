@@ -229,11 +229,11 @@ extension FrameStationClient {
     /// date in every year, an engagement party is this date once. Passing a nil
     /// or empty name forgets whichever one applies.
     public func nameOccasion(
-        spaceID: UUID, day: String, name: String?, everyYear: Bool
+        spaceID: UUID, day: String, name: String?, everyYear: Bool, showing: KeptName? = nil
     ) async throws {
         try await sendBodyNoContent(
             .put, "v1/spaces/\(spaceID)/collections/name",
-            body: NameOccasionRequest(day: day, name: name, everyYear: everyYear)
+            body: NameOccasionRequest(day: day, name: name, everyYear: everyYear, showing: showing)
         )
     }
 

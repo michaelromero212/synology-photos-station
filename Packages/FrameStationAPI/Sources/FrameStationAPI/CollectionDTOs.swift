@@ -122,6 +122,14 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
     /// an app that asks for the family's photos (`family=1`), so an older app
     /// never opens a card in the wrong library.
     public let spaceID: UUID?
+    /// Where the name on this card is kept, when it's one somebody typed for a
+    /// day: what Rename and Remove Name have to change. The card alone can't
+    /// say. Its name can be for every year, and on a card of several days it
+    /// can be any one of theirs.
+    ///
+    /// Optional, so an older server's answer still decodes: the sheet then
+    /// goes by the card's first day, as it did.
+    public let keptName: KeptName?
 
     public var id: String {
         let local = "\(kind.rawValue):\(key)"
@@ -142,9 +150,11 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
         kind: CollectionKind, key: String, title: String,
         subtitle: String?, count: Int, coverAssetIDs: [UUID], coverVersions: [Int]? = nil,
         isNamed: Bool = false, recursAnnually: Bool = false,
-        kicker: String? = nil, tradition: String? = nil, spaceID: UUID? = nil
+        kicker: String? = nil, tradition: String? = nil, spaceID: UUID? = nil,
+        keptName: KeptName? = nil
     ) {
         self.spaceID = spaceID
+        self.keptName = keptName
         self.kind = kind
         self.key = key
         self.title = title
@@ -164,7 +174,7 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
             recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
-            spaceID: spaceID
+            spaceID: spaceID, keptName: keptName
         )
     }
 
@@ -174,7 +184,7 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
             recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
-            spaceID: spaceID
+            spaceID: spaceID, keptName: keptName
         )
     }
 
@@ -184,7 +194,7 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
             recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
-            spaceID: spaceID
+            spaceID: spaceID, keptName: keptName
         )
     }
 
@@ -194,7 +204,7 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
             recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
-            spaceID: spaceID
+            spaceID: spaceID, keptName: keptName
         )
     }
 
@@ -204,7 +214,7 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
             recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
-            spaceID: spaceID
+            spaceID: spaceID, keptName: keptName
         )
     }
 
@@ -216,7 +226,7 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: assetIDs, coverVersions: versions, isNamed: isNamed,
             recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
-            spaceID: spaceID
+            spaceID: spaceID, keptName: keptName
         )
     }
 
@@ -227,7 +237,17 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
             kind: kind, key: key, title: title, subtitle: subtitle, count: count,
             coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
             recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
-            spaceID: spaceID
+            spaceID: spaceID, keptName: keptName
+        )
+    }
+
+    /// The same card, saying where its name is kept.
+    public func withKeptName(_ keptName: KeptName?) -> CollectionSummary {
+        CollectionSummary(
+            kind: kind, key: key, title: title, subtitle: subtitle, count: count,
+            coverAssetIDs: coverAssetIDs, coverVersions: coverVersions, isNamed: isNamed,
+            recursAnnually: recursAnnually, kicker: kicker, tradition: tradition,
+            spaceID: spaceID, keptName: keptName
         )
     }
 
@@ -235,6 +255,18 @@ public struct CollectionSummary: Codable, Sendable, Hashable, Identifiable {
     /// for one it doesn't hold.
     public func withCoverVersions(_ versions: [UUID: Int]) -> CollectionSummary {
         withCovers(coverAssetIDs, versions: coverAssetIDs.map { versions[$0] ?? 0 })
+    }
+}
+
+/// The day a typed name is kept on, and whether it's for every year.
+public struct KeptName: Codable, Sendable, Hashable {
+    /// `YYYY-MM-DD`, in the card's own year.
+    public let day: String
+    public let everyYear: Bool
+
+    public init(day: String, everyYear: Bool) {
+        self.day = day
+        self.everyYear = everyYear
     }
 }
 
@@ -273,11 +305,19 @@ public struct NameOccasionRequest: Codable, Sendable, Hashable {
     /// Nil clears whichever name applies.
     public let name: String?
     public let everyYear: Bool
+    /// The name being changed: the card's `keptName`. Removing takes off that
+    /// one and no other, and a name for every year takes the place of the one
+    /// this year had for itself, which would otherwise go on showing.
+    ///
+    /// Nil from a card with no name, and from an app that predates it, which
+    /// can't tell the two kinds of name apart.
+    public let showing: KeptName?
 
-    public init(day: String, name: String?, everyYear: Bool) {
+    public init(day: String, name: String?, everyYear: Bool, showing: KeptName? = nil) {
         self.day = day
         self.name = name
         self.everyYear = everyYear
+        self.showing = showing
     }
 }
 

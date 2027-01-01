@@ -126,6 +126,7 @@ elif what == 'oldest': print(all(a['key'] < b['key'] for a, b in zip(by[args[0]]
 elif what == 'naming':
     n = by.get(args[0], {}).get('naming')
     print(None if n is None else f"{n['key']} {n['title']} {n['isNamed']} {n['recursAnnually']}")
+elif what == 'namingkept': print((by.get(args[0], {}).get('naming') or {}).get('keptName'))
 elif what == 'occasions': print('|'.join(c['title'] for c in d.get('allOccasions') or []))
 elif what == 'days': print('|'.join(c['title'] for c in d.get('days') or []))
 elif what == 'daysyearly': print(len(d.get('days') or []) == 3 and any(c.get('tradition') for c in d.get('days') or []))
@@ -283,6 +284,49 @@ check "says which day it is" "August 14 · 3 years · 2023–2025" "$(T field da
 check "and each year carries its year" "Mom's birthday 2023|Mom's birthday 2024|Mom's birthday 2025" \
   "$(T years date:08-14)"
 check "renaming it renames every year" "2025-08-14 Mom's birthday True True" "$(T naming date:08-14)"
+
+echo "Rename and Remove Name work on the name the card shows"
+# A card can show a name for every year or its own year's. The sheet couldn't
+# tell, so Remove Name did nothing to one for every year and Rename changed
+# only the year in front of it (found 2027-01-01).
+# kept <day>: where that day's card says its name is kept.
+kept(){ page; python3 - "$ROOT/page.json" "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+found = {json.dumps(c.get('keptName'), sort_keys=True) + ' ' + c['title']
+         for k in ('allOccasions', 'wideDays', 'days', 'featured') for c in d.get(k) or []
+         if c['kind'] == 'day' and sys.argv[2] in c['key'].split('..') and not c.get('kicker')}
+found |= {json.dumps(y.get('keptName'), sort_keys=True) + ' ' + y['title']
+          for t in d.get('traditions') or [] for y in t['years'] if sys.argv[2] in y['key'].split('..')}
+print(sorted(found)[0] if found else None)
+PY
+}
+# rename <day> <name or null> <everyYear> [showing]: as the sheet sends it.
+rename(){
+  local showing=""
+  [ -n "${4:-}" ] && showing=",\"showing\":{\"day\":\"$1\",\"everyYear\":$4}"
+  code -X PUT "$API/v1/spaces/$SPACE/collections/name" -H "$AUTH" -H 'Content-Type: application/json' \
+    -d "{\"day\":\"$1\",\"name\":$2,\"everyYear\":$3$showing}"
+}
+names(){ q "SELECT coalesce(string_agg(coalesce(year::text, 'every') || ' ' || name, '|' ORDER BY year NULLS FIRST), 'none') FROM occasion_names WHERE month = 8 AND day = 14"; }
+check "a year's card says its name is for every year" \
+  '{"day": "2024-08-14", "everyYear": true} Mom'"'"'s birthday' "$(kept 2024-08-14)"
+check "so does the card Over the Years renames by" "{'day': '2025-08-14', 'everyYear': True}" "$(T namingkept date:08-14)"
+check "one year named for itself" "204" "$(rename 2024-08-14 '"Mom turns 60"' false true)"
+check "the rest keep the one for every year" "every Mom's birthday|2024 Mom turns 60" "$(names)"
+check "and its card says that one is its own" '{"day": "2024-08-14", "everyYear": false} Mom turns 60' "$(kept 2024-08-14)"
+check "renamed from that card, for every year" "204" "$(rename 2024-08-14 '"Mom'"'"'s day"' true false)"
+check "the year's own name makes way" "every Mom's day" "$(names)"
+rename 2024-08-14 '"Mom turns 60"' false true >/dev/null
+check "removing takes off the name on the card" "204" "$(rename 2024-08-14 null false false)"
+check "and no other" "every Mom's day" "$(names)"
+check "asked again, there's nothing more to take" "204 every Mom's day" "$(rename 2024-08-14 null false false) $(names)"
+rename 2024-08-14 '"Mom turns 60"' false >/dev/null
+check "an older app removes the year's own name first" "204 every Mom's day" "$(rename 2024-08-14 null false) $(names)"
+check "then the one for every year, which did nothing before" "204 none" "$(rename 2024-08-14 null false) $(names)"
+check "named again" "204" "$(name 2025-08-14 "Mom's birthday")"
+check "and removed for every year from the card" "204 none" "$(rename 2024-08-14 null true true) $(names)"
+name 2025-08-14 "Mom's birthday" >/dev/null; page
 
 echo "A year of only videos doesn't lead its card"
 # Photos on February 9, 2015, and only videos on it in 2016 and 2017, years

@@ -1657,7 +1657,8 @@ struct NameOccasionSheet: View {
 
     /// `everyYear` starts the switch where the caller knows it belongs: on,
     /// from Over the Years, where the thing being named is a date that comes
-    /// round. Otherwise it's suggested from the card.
+    /// round. Otherwise a named card's switch says what its name is, and for
+    /// one without a name it's suggested from the card.
     init(
         session: AppSession, spaceID: UUID, collection: CollectionSummary,
         everyYear: Bool? = nil,
@@ -1672,12 +1673,16 @@ struct NameOccasionSheet: View {
         // Suggested, not assumed. A date that comes round every year is usually
         // a birthday or an anniversary, and that is worth defaulting to — but a
         // party on the same date once is still a party, so it stays a switch.
-        _everyYear = State(initialValue: everyYear ?? (collection.recursAnnually && !collection.isNamed))
+        _everyYear = State(
+            initialValue: everyYear ?? collection.keptName?.everyYear
+                ?? (collection.recursAnnually && !collection.isNamed)
+        )
     }
 
-    /// The first day of the run, which is what the server keys a name to.
+    /// The day the card's name is kept on, or for a new name, or from an older
+    /// server, the first day of the run.
     private var day: String {
-        collection.key.components(separatedBy: "..").first ?? collection.key
+        collection.keptName?.day ?? collection.key.components(separatedBy: "..").first ?? collection.key
     }
 
     var body: some View {
@@ -1716,12 +1721,21 @@ struct NameOccasionSheet: View {
                     Section {
                         Button(role: .destructive) {
                             name = ""
+                            // The name it has, whatever the switch says now.
+                            if let kept = collection.keptName { everyYear = kept.everyYear }
                             save()
                         } label: {
                             Text("Remove Name")
                         }
                     } footer: {
-                        Text("The day goes back to whatever the library works out for it.")
+                        if collection.keptName?.everyYear == true {
+                            Text(
+                                "Comes off this date in every year. Each goes back to whatever "
+                                + "the library works out for it."
+                            )
+                        } else {
+                            Text("The day goes back to whatever the library works out for it.")
+                        }
                     }
                 }
 
@@ -1758,7 +1772,8 @@ struct NameOccasionSheet: View {
             defer { isSaving = false }
             do {
                 try await client.nameOccasion(
-                    spaceID: spaceID, day: day, name: name, everyYear: everyYear
+                    spaceID: spaceID, day: day, name: name, everyYear: everyYear,
+                    showing: collection.keptName
                 )
                 onFinished(true)
             } catch {
