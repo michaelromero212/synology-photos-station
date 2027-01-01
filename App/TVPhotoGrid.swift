@@ -195,6 +195,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
 
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
+            isCovered = false
             guard let place = followed else { return }
             followed = nil
             last = place
@@ -204,6 +205,11 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             asking?.cancel()
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            isCovered = true
         }
 
         func update(_ new: TVPhotoGrid) {
@@ -335,6 +341,11 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
         private var wanted: [String] = []
         private var fetching: Set<String> = []
         private var wantedAround: ClosedRange<Int>?
+        /// Behind a photo or another tab. Nothing is fetched then: with the NAS
+        /// out of reach, a day asked for from here came straight back to be
+        /// asked for again, about 1,200 times a second. `viewDidAppear` picks
+        /// up where this left off.
+        private var isCovered = false
 
         /// Fetches the days on screen and those a remote could reach next,
         /// nearest first, a few at a time. A day fetched before it's on screen
@@ -355,6 +366,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
         }
 
         private func fetch() {
+            guard !isCovered else { return }
             while fetching.count < 4, let key = wanted.first(where: {
                 !fetching.contains($0) && grid.items[$0] == nil
             }) {
@@ -366,7 +378,7 @@ struct TVPhotoGrid: UIViewControllerRepresentable {
                     // while it's still wanted.
                     var pause = Duration.milliseconds(30)
                     while let self, self.grid.items[key] == nil, self.wanted.contains(key),
-                          self.view.window != nil {
+                          !self.isCovered {
                         try? await Task.sleep(for: pause)
                         guard self.grid.items[key] == nil else { break }
                         await self.grid.load(key)
