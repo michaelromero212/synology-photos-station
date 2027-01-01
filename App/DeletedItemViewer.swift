@@ -21,6 +21,9 @@ struct DeletedItemViewer: View {
     /// Whether this person may delete it for good. In a shared library that's
     /// what they added, or anything in one they own.
     let mayDelete: (TimelineItem) -> Bool
+    /// The shared library it was removed from, whose people all lose it when
+    /// it's deleted for good. Nil in your own.
+    let everyoneIn: String?
     /// Both throw what went wrong, which this says over the bar.
     let onRecover: (TimelineItem) async throws -> Void
     let onDelete: (TimelineItem) async throws -> Void
@@ -55,13 +58,14 @@ struct DeletedItemViewer: View {
 
     init(
         session: AppSession, items: [TimelineItem], opening item: TimelineItem,
-        canEdit: Bool, mayDelete: @escaping (TimelineItem) -> Bool,
+        canEdit: Bool, everyoneIn: String?, mayDelete: @escaping (TimelineItem) -> Bool,
         onRecover: @escaping (TimelineItem) async throws -> Void,
         onDelete: @escaping (TimelineItem) async throws -> Void,
         onDone: @escaping () -> Void
     ) {
         self.session = session
         self.canEdit = canEdit
+        self.everyoneIn = everyoneIn
         self.mayDelete = mayDelete
         self.onRecover = onRecover
         self.onDelete = onDelete
@@ -155,7 +159,8 @@ struct DeletedItemViewer: View {
         ) {
             Button("Delete Permanently", role: .destructive) { act(onDelete) }
         } message: {
-            Text("This can't be undone. It's removed from your NAS right away, without "
+            Text("This can't be undone. It's removed from your NAS right away"
+                + (everyoneIn.map { ", for everyone in \($0)" } ?? "") + ", without "
                 + "waiting out the \(Retention.days)-day window.")
         }
     }

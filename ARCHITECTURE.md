@@ -2424,7 +2424,8 @@ share root, so `/volume1/docker/#recycle` is not reachable from inside it. The
 **Every library has Recently Deleted,** shared ones included. They were once
 left to File Station, but removing a shared photograph withdraws every member's
 copy straight past DSM's recycle bin, so that left shared deletions with no way
-back. Any contributor may put a photograph back, whoever removed it, since that
+back. The app has one Recently Deleted page, which opens on your own library and
+switches to each shared one you're in. Any contributor may put a photograph back, whoever removed it, since that
 loses nothing. Deleting one permanently takes what removing it took: having
 added it, or owning the library (`SpacePermissions.mayRemove`).
 

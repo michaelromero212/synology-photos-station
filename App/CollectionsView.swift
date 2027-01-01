@@ -1820,14 +1820,12 @@ extension View {
 }
 
 #if !os(tvOS)
-/// What was removed, and the way back.
+/// What was removed, and the way back: everything removed from a library and
+/// still recoverable.
 ///
-/// Personal space only — shared-space removals are recovered through File
-/// Station, which is why the bin carries DSM's own name. Anything DSM has
-/// already reclaimed is absent rather than offered, so the list never promises
-/// a restore it cannot perform.
-///
-/// Everything removed from a library and still recoverable.
+/// Each library has its own. Opened on yours, with a switch to the shared ones
+/// for anyone who is in any, since a photo removed from Family Shared says it
+/// goes to Recently Deleted and this is where people look for it.
 ///
 /// Laid out the way Photos lays out the same room, because it is the one
 /// people already know: a count, every item with the days it has left, and
@@ -1845,8 +1843,11 @@ extension View {
 /// showed only what had been thrown away.
 struct RecentlyDeletedView: View {
     @Bindable var session: AppSession
+    /// The library it opens on. What's on screen is `library`.
     let space: SpaceDTO
 
+    /// The library switched to. Nil: the one it opened on.
+    @State private var chosen: UUID?
     @State private var items: [TimelineItem] = []
     @State private var isLoading = true
     @State private var loadError: String?
@@ -1902,7 +1903,11 @@ struct RecentlyDeletedView: View {
                 Button("Delete From NAS", role: .destructive) { perform(action) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("This action can't be undone." + keptNote)
+                Text(
+                    (library.kind == .shared
+                        ? "\(deletable.count == 1 ? "It'll" : "They'll") be gone for everyone in \(library.name). " : "")
+                        + "This action can't be undone." + keptNote
+                )
             }
             .sheet(item: $opened) { item in
                 viewer(opening: item).frame(minWidth: 760, minHeight: 560)
@@ -1920,18 +1925,97 @@ struct RecentlyDeletedView: View {
             .toolbar { toolbar }
             .fullScreenCover(item: $opened) { item in viewer(opening: item) }
             #endif
-            .task {
+            // Before the next library's arrive: one library's photos are never
+            // on screen, or picked, under another's name.
+            .onChange(of: library.id) {
+                items = []
+                picked = []
+                isSelecting = false
+                confirming = nil
+                opened = nil
+                failure = nil
+                notice = nil
+                loadError = nil
+                isLoading = true
+            }
+            .task(id: library.id) {
                 // Whether a tap can open an item. Asked once per sign-in.
                 await session.loadCapabilities()
                 await load()
             }
     }
 
+    // MARK: - Which library
+
+    /// Yours, then the shared ones you're in. One opened on its own is alone.
+    private var libraries: [SpaceDTO] {
+        space.kind == .personal ? [space] + session.sharedSpaces : [space]
+    }
+
+    /// The one on screen: the one it opened on again if you've since left the
+    /// one chosen.
+    private var library: SpaceDTO { libraries.first { $0.id == chosen } ?? space }
+
+    /// Personal | Family Shared, for anyone with a shared library. In segments
+    /// while their names have room, and a menu beyond that.
+    @ViewBuilder
+    private var librarySwitch: some View {
+        let picker = Picker(
+            "Library", selection: Binding(get: { library.id }, set: { chosen = $0 })
+        ) {
+            ForEach(libraries) { library in
+                Text(library.kind == .personal ? LibraryScope.personal.label : library.name)
+                    .tag(library.id)
+            }
+        }
+        .labelsHidden()
+        // What's picked, and what's being done to it, belong to this library.
+        .disabled(isSelecting || isWorking)
+        if libraries.count <= 3 {
+            picker.pickerStyle(.segmented)
+        } else {
+            picker.pickerStyle(.menu)
+        }
+    }
+
+    /// The switch where the iPhone and iPad have it, under the title. The Mac's
+    /// is in the toolbar, with Personal | All's.
+    @ViewBuilder
+    private var switchUnderTitle: some View {
+        #if os(iOS)
+        if libraries.count > 1 {
+            librarySwitch
+                .frame(maxWidth: 420, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
+                .padding(.bottom, 12)
+        }
+        #endif
+    }
+
     @ViewBuilder
     private var content: some View {
-        if isLoading, items.isEmpty {
+        if items.isEmpty {
+            VStack(spacing: 0) {
+                switchUnderTitle
+                nothingToShow
+            }
+        } else {
+            #if os(macOS)
+            macGrid
+            #else
+            grid
+            #endif
+        }
+    }
+
+    /// On its way, out of reach, or empty.
+    @ViewBuilder
+    private var nothingToShow: some View {
+        if isLoading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).remoteStop()
-        } else if let loadError, items.isEmpty {
+        } else if let loadError {
             // Not "Nothing Removed": an unreachable NAS used to land here as an
             // empty bin, which is a false answer to the question on screen.
             ContentUnavailableView {
@@ -1942,22 +2026,18 @@ struct RecentlyDeletedView: View {
                 Button("Try Again") { Task { await load() } }
             }
             .emptyPage(hasButton: true)
-        } else if items.isEmpty {
+        } else {
             ContentUnavailableView {
                 Label("No Recently Deleted Items", systemImage: "trash")
             } description: {
                 Text(
-                    "Items you delete from \(space.name) stay here for "
+                    // What anyone in a shared library deleted is here, not only yours.
+                    (library.kind == .shared ? "Items deleted" : "Items you delete")
+                    + " from \(library.name) stay here for "
                     + "\(Retention.days) days before they're deleted for good."
                 )
             }
             .emptyPage()
-        } else {
-            #if os(macOS)
-            macGrid
-            #else
-            grid
-            #endif
         }
     }
 
@@ -1977,6 +2057,7 @@ struct RecentlyDeletedView: View {
 
     private func stack(width: CGFloat) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
+            switchUnderTitle
             header
             PhotoGridSection(
                 entries: items.map { GridEntry.item($0) },
@@ -2064,13 +2145,13 @@ struct RecentlyDeletedView: View {
     private var isWorking: Bool { working != nil }
     /// A viewer can see what was removed but, like everywhere else in a
     /// library they only view, can't change it.
-    private var canEdit: Bool { space.role != .viewer }
+    private var canEdit: Bool { library.role != .viewer }
 
     /// Whether this person may delete it for good: the same rule as removing
     /// it, `SpacePermissions.mayRemove`, which the NAS holds to as well.
     /// Anyone who can add to the library may put it back.
     private func mayDelete(_ item: TimelineItem) -> Bool {
-        space.allowsRemoving(addedBy: item.uploadedBy, by: session.user?.id)
+        library.allowsRemoving(addedBy: item.uploadedBy, by: session.user?.id)
     }
 
     /// What an action is about: what is picked, or everything.
@@ -2125,25 +2206,27 @@ struct RecentlyDeletedView: View {
     }
 
     private func viewer(opening item: TimelineItem) -> DeletedItemViewer {
-        DeletedItemViewer(
+        let library = self.library
+        return DeletedItemViewer(
             session: session, items: items, opening: item, canEdit: canEdit,
+            everyoneIn: library.kind == .shared ? library.name : nil,
             mayDelete: mayDelete,
-            onRecover: { try await act(.recover(all: false), on: $0) },
-            onDelete: { try await act(.delete(all: false), on: $0) },
+            onRecover: { try await act(.recover(all: false), on: $0, in: library.id) },
+            onDelete: { try await act(.delete(all: false), on: $0, in: library.id) },
             onDone: { opened = nil }
         )
     }
 
     /// One item recovered or deleted from the viewer. Said on this page too,
     /// for when the viewer closes.
-    private func act(_ action: Action, on item: TimelineItem) async throws {
+    private func act(_ action: Action, on item: TimelineItem, in libraryID: UUID) async throws {
         guard let client = session.client else { return }
         switch action {
         case .recover:
-            _ = try await client.restore(spaceID: space.id, assetIDs: [item.assetID])
+            _ = try await client.restore(spaceID: libraryID, assetIDs: [item.assetID])
             notice = "1 item recovered."
         case .delete:
-            _ = try await client.purge(spaceID: space.id, assetIDs: [item.assetID])
+            _ = try await client.purge(spaceID: libraryID, assetIDs: [item.assetID])
             notice = "1 item deleted permanently."
         }
         await load()
@@ -2278,13 +2361,14 @@ struct RecentlyDeletedView: View {
             // Counted when it isn't all of them: "these" would be the lot.
             let what = n != targetCount ? "\(n.formatted()) \(noun)"
                 : n == 1 ? "This \(noun)" : "These \(noun)"
-            return "\(what) will be permanently deleted. This action can't be undone." + keptNote
+            let whose = library.kind == .shared ? " for everyone in \(library.name)" : ""
+            return "\(what) will be permanently deleted\(whose). This action can't be undone." + keptNote
         case .recover:
             let n = targetCount
             let noun = kindNoun(targetItems, plural: n != 1).lowercased()
             return n == 1
-                ? "This \(noun) goes back to \(space.name)."
-                : "These \(noun) go back to \(space.name)."
+                ? "This \(noun) goes back to \(library.name)."
+                : "These \(noun) go back to \(library.name)."
         }
     }
     #endif
@@ -2326,6 +2410,8 @@ struct RecentlyDeletedView: View {
         guard !first.isEmpty else { return }
         working = action
         failure = nil
+        // The one that was asked about, whatever is on screen by the end.
+        let asked = library.id
         Task {
             var batch = first
             var total = 0
@@ -2334,15 +2420,17 @@ struct RecentlyDeletedView: View {
                     let result: MediaEditResponse
                     switch action {
                     case .recover:
-                        result = try await client.restore(spaceID: space.id, assetIDs: batch)
+                        result = try await client.restore(spaceID: asked, assetIDs: batch)
                     case .delete:
-                        result = try await client.purge(spaceID: space.id, assetIDs: batch)
+                        result = try await client.purge(spaceID: asked, assetIDs: batch)
                     }
                     total += result.updated
                     // "All" means all, not the first page: this list holds at
                     // most 500, and a fuller bin has more behind them.
                     guard all, result.updated > 0 else { break }
                     await load()
+                    // Out of that library since, and this one wasn't asked about.
+                    guard asked == library.id else { break }
                     batch = taken(by: action)
                 }
                 switch action {
@@ -2539,6 +2627,13 @@ struct RecentlyDeletedView: View {
 
     @ToolbarContentBuilder
     private var macToolbar: some ToolbarContent {
+        if libraries.count > 1 {
+            ToolbarItem(placement: .principal) {
+                librarySwitch
+                    .fixedSize()
+                    .help("Show what was deleted from your own library, or from a shared one")
+            }
+        }
         if canEdit {
             ToolbarItem(placement: .primaryAction) {
                 Button("Recover") { perform(.recover(all: false)) }
@@ -2635,10 +2730,14 @@ struct RecentlyDeletedView: View {
             isLoading = false
             return
         }
+        // Another library may be chosen while the NAS is answering for this one.
+        let asked = library.id
         isLoading = true
-        defer { isLoading = false }
+        defer { if asked == library.id { isLoading = false } }
         do {
-            items = try await client.deletedItems(spaceID: space.id).items
+            let found = try await client.deletedItems(spaceID: asked).items
+            guard asked == library.id else { return }
+            items = found
             loadError = nil
             // Anything recovered or purged from another device is no longer
             // here to pick.
@@ -2648,6 +2747,7 @@ struct RecentlyDeletedView: View {
         } catch {
             // Keeps what is on screen: a blip shouldn't empty a page of things
             // someone is in the middle of deciding about.
+            guard asked == library.id else { return }
             loadError = error.localizedDescription
         }
     }
