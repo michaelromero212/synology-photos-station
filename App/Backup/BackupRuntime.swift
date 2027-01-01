@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import SwiftData
+import UIKit
 
 /// The one backup engine this process has, whether the app is on screen or iOS
 /// launched it in the background.
@@ -19,10 +20,17 @@ final class BackupRuntime {
 
     private(set) var engine: BackupEngine?
     private(set) var connection: ConnectionMonitor?
+    /// Reads photos for curated albums. Here for the same reason the engine is:
+    /// iOS can launch the app just to read, with no screen to build one, and a
+    /// second beside the screen's would read the same photos twice.
+    private(set) var curation: CurationRunner?
 
     /// What else a reconnect restarts, beyond backup. The screen sets it for
-    /// curation, which runs only while the app is open.
+    /// curation. A background window that loses the NAS just ends, and the next
+    /// one tries again.
     var onReconnect: (@MainActor () async -> Void)?
+
+    private var restoring: Task<Void, Never>?
 
     private init() {}
 
@@ -67,6 +75,10 @@ final class BackupRuntime {
         if settings.enabled { created.enableBackgroundRuns() }
         connection = monitor
         engine = created
+        curation = CurationRunner(
+            session: session, connection: monitor,
+            isBackingUp: { [weak created] in created?.isRunning ?? false }
+        )
         return created
     }
 
@@ -78,6 +90,9 @@ final class BackupRuntime {
         engine = nil
         connection = nil
         onReconnect = nil
+        curation?.stop()
+        curation = nil
+        CurationScheduler.cancel()
     }
 
     /// A wake-up from iOS or from the NAS. Answers whether anything moved.
@@ -94,12 +109,50 @@ final class BackupRuntime {
         // early, was the last one there was until the app was opened.
         BackupScheduler.schedule(requiresPower: settings.chargingOnly)
         let session = AppSession.shared
-        if session.phase == .launching { _ = await session.restore() }
-        guard session.phase == .connected else {
+        guard await isSignedIn(session) else {
             Diagnostics.shared.log(.backup, "woken to back up, but not signed in")
             return false
         }
         return await engine(session: session, settings: settings).runInBackground()
+    }
+
+    /// Restores the sign-in if nothing has yet. iOS can launch the app for
+    /// backup and for reading photos at once, and both wait for one restore.
+    private func isSignedIn(_ session: AppSession) async -> Bool {
+        if session.phase == .launching {
+            let restore = restoring ?? Task { _ = await session.restore() }
+            restoring = restore
+            await restore.value
+            restoring = nil
+        }
+        return session.phase == .connected
+    }
+
+    /// A window from iOS to read photos in, while the device charges. Whether
+    /// or not backup is on.
+    func readPhotos() async {
+        // Booked first, as in `wake`, so a window that goes wrong isn't the
+        // last one.
+        CurationScheduler.schedule(caughtUp: false)
+        let session = AppSession.shared
+        guard await isSignedIn(session) else {
+            Diagnostics.shared.log(.measurement, "Curation: woken to read photos, but not signed in")
+            return
+        }
+        _ = engine(session: session, settings: BackupSettings.load())
+        guard let curation else { return }
+        Diagnostics.shared.log(.measurement, "Curation: woken by iOS to read photos")
+        await curation.runInBackground()
+        // Signed out meanwhile, which canceled the booking.
+        guard self.curation === curation else { return }
+        curation.bookWindow()
+    }
+
+    /// The window ended. Someone opening the app ends it too, and then the
+    /// reading goes on in front of them.
+    func stopReadingPhotos() {
+        guard UIApplication.shared.applicationState != .active else { return }
+        curation?.stop()
     }
 }
 

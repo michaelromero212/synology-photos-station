@@ -501,8 +501,8 @@ struct SearchController: RouteCollection {
 /// Whose reading of a photo search goes by.
 ///
 /// The person's own devices', and the NAS's for a photo none of them has read.
-/// An iPad reads a library only while the app is open, which for tens of
-/// thousands of photos may be never, and the NAS has read them all. So "beach"
+/// An iPad reads a library mostly while the app is open, which for tens of
+/// thousands of photos may never finish, and the NAS has read them all. So "beach"
 /// finds the beach whether or not anybody left an iPad open.
 ///
 /// Never both for one photo. Where a device has looked, its reading stands,

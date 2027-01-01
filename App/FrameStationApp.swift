@@ -39,6 +39,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
                 .backup, moved ? "background window moved photographs" : "background window found nothing to do"
             )
         }
+        CurationScheduler.register()
         return true
     }
 

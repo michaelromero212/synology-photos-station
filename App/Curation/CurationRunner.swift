@@ -4,6 +4,7 @@ import FrameStationAPI
 import FrameStationKit
 import Foundation
 import Observation
+import UIKit
 
 /// Works through this person's own library a thumbnail at a time, with Vision
 /// on the phone, and sends what it recognized to their NAS.
@@ -11,9 +12,10 @@ import Observation
 /// Never in a hurry, and never in the way:
 /// - only their own personal library;
 /// - only on Wi-Fi, in Low Power Mode never, and not while the phone runs warm;
-/// - only while the app is open (it stops when the app is backgrounded and
+/// - only while the app is open, or in a window iOS gives it while the device
+///   charges (`CurationScheduler`). It stops when the app is backgrounded and
 ///   picks up where it left off next time, since the NAS keeps track of what
-///   has been analyzed).
+///   has been analyzed.
 ///
 /// What leaves the phone is labels, scores and counts. The thumbnail is looked
 /// at here and discarded. See ARCHITECTURE.md, "Curated albums".
@@ -51,8 +53,15 @@ final class CurationRunner {
     /// the same J4125.
     private let isBackingUp: @MainActor () -> Bool
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The pass `stop()` last cut off, which may still be winding up.
+    @ObservationIgnored private var stopped: Task<Void, Never>?
     /// Screenshots Vision couldn't read since the app was opened.
     @ObservationIgnored private var unreadable: Set<UUID> = []
+    /// Photos Vision couldn't read in the background, left for the open app.
+    /// See `look`.
+    @ObservationIgnored private var passedOver: Set<UUID> = []
+    /// How many of those came one after another.
+    @ObservationIgnored private var misses = 0
 
     /// Photos per round trip: few enough that stopping halfway wastes little,
     /// enough that the round trips don't dominate.
@@ -69,6 +78,9 @@ final class CurationRunner {
     /// Screenshots Vision may fail on before the trouble is Vision's, not
     /// theirs, and the rest wait for the app's next launch.
     private static let maxUnreadable = 100
+    /// Failures in a row in the background before the trouble is being there,
+    /// not the photos, and the window is given back.
+    private static let maxMisses = 3
     /// Held back before the first photo, so opening the app is about the grid
     /// someone came to look at, not about this.
     private static let settleDelay: Duration = .seconds(3)
@@ -88,20 +100,67 @@ final class CurationRunner {
     }
 
     /// Starts a pass unless one is running. Safe to call on every activation.
+    ///
+    /// Only ever one at a time. After a quick lock and unlock the pass that was
+    /// cut off can still be winding up, so the new one waits for it to end.
     func start() {
         guard task == nil else { return }
+        let previous = stopped
         task = Task { [weak self] in
+            await previous?.value
             await self?.run()
-            self?.task = nil
+            // A pass that was stopped isn't `task` anymore, and by now another
+            // may be. Clearing that one would leave it running with nothing
+            // able to stop it, and let a third start beside it.
+            if !Task.isCancelled { self?.task = nil }
         }
     }
 
     /// Stops after the photo in hand. Nothing is lost: what was sent is kept,
     /// and the rest is still waiting next time.
     func stop() {
-        task?.cancel()
+        if let task {
+            task.cancel()
+            stopped = task
+        }
         task = nil
         if state == .analyzing { state = .idle }
+    }
+
+    /// One window from iOS, with the app closed: reads until it has caught up,
+    /// is held back or is stopped.
+    func runInBackground() async {
+        start()
+        await task?.value
+    }
+
+    /// Books the next window, for when the app is put away or a window ends.
+    func bookWindow() {
+        switch state {
+        case .off, .unsupported: CurationScheduler.cancel()
+        case .finished: CurationScheduler.schedule(caughtUp: true)
+        case .idle, .analyzing, .waiting: CurationScheduler.schedule(caughtUp: false)
+        }
+    }
+
+    private var inBackground: Bool { UIApplication.shared.applicationState == .background }
+
+    /// What one photo shows. One Vision can't read shows nothing, and that's
+    /// final, so it's only said in the open app. In the background the trouble
+    /// may be iOS holding something back, so the answer is nil and the photo
+    /// stays unread.
+    @available(iOS 18.0, *)
+    private func look(at data: Data) async -> PhotoAnalyzer.Observation? {
+        let analyzer = PhotoAnalyzer(inBackground: inBackground)
+        let seen = try? await Task.detached(priority: .utility) {
+            try await analyzer.analyze(imageData: data)
+        }.value
+        return seen ?? (inBackground ? nil : .nothing)
+    }
+
+    private func passOver(_ id: UUID) {
+        passedOver.insert(id)
+        misses += 1
     }
 
     /// Settings and progress, re-read for the settings screen.
@@ -123,10 +182,19 @@ final class CurationRunner {
             return "Waiting for this device to cool down"
         }
         // The thumbnails are downloads. A whole library's worth is hundreds of
-        // megabytes, and none of it is urgent.
-        if connection.isMetered { return "Waiting for Wi-Fi" }
+        // megabytes, and none of it is urgent. Until the path has reported,
+        // `isMetered` is only a guess.
+        if connection.isMetered || !connection.hasReportedPath { return "Waiting for Wi-Fi" }
         if isBackingUp() { return "Waiting for backup to finish" }
         return nil
+    }
+
+    /// Says the NAS can't be reached, unless the request failed because
+    /// `stop()` cut it off. That's the screen locking, not the NAS, and the
+    /// message would be there when the app is opened again.
+    private func noteUnreachable() {
+        guard !Task.isCancelled else { return }
+        state = .waiting("Can't reach your NAS")
     }
 
     private func run() async {
@@ -153,7 +221,7 @@ final class CurationRunner {
             return
         }
 
-        let analyzer = PhotoAnalyzer()
+        misses = 0
         // Time spent fetching and analyzing, not waiting, so the figure in
         // the diagnostics log means something.
         var busy: TimeInterval = 0
@@ -166,7 +234,7 @@ final class CurationRunner {
         var resting = 0
         func readScreenshots() async -> Reading {
             let started = Date()
-            let result = await readSocial(spaceID: space.id, client: client, analyzer: analyzer)
+            let result = await readSocial(spaceID: space.id, client: client)
             if case .read(let count) = result {
                 screenshots += count
                 screening += Date().timeIntervalSince(started)
@@ -174,11 +242,22 @@ final class CurationRunner {
             return result
         }
         pass: while !Task.isCancelled {
+            if !inBackground {
+                passedOver = []
+                misses = 0
+            }
+            if misses >= Self.maxMisses {
+                Diagnostics.shared.log(.measurement, "Curation: couldn't read photos in the background; left for the open app")
+                break
+            }
             // Looked at again while the app stays open, so a backup finishing
             // or the phone cooling down picks this up without anyone having to
             // leave and come back. Backgrounding cancels the wait.
             if let reason = holdBack {
                 state = .waiting(reason)
+                // A backup is over in time. Nothing else is worth keeping the
+                // device awake for.
+                if inBackground, !isBackingUp() { break }
                 try? await Task.sleep(for: Self.recheckDelay)
                 continue
             }
@@ -187,20 +266,22 @@ final class CurationRunner {
                 page = try await client.pendingAnalysis(
                     spaceID: space.id,
                     analysisVersion: PhotoAnalyzer.analysisVersion,
-                    limit: Self.batchSize
+                    limit: Self.batchSize + passedOver.count
                 )
             } catch {
-                state = .waiting("Can't reach your NAS")
+                noteUnreachable()
                 break
             }
             // Caught up. Then the birthday photos' writing and what's left of
             // the screenshots, a batch at a time, with the library looked at
             // again between batches in case backup has added photos. Photos
             // keep arriving while the app is open, so once all three are done,
-            // look again now and then rather than stopping.
-            guard !page.items.isEmpty else {
+            // look again now and then rather than stopping. In the background
+            // that's the end of it: the next window is the next look.
+            let items = Array(page.items.filter { !passedOver.contains($0.assetID) }.prefix(Self.batchSize))
+            guard !items.isEmpty else {
                 let started = Date()
-                switch await readWriting(spaceID: space.id, client: client, analyzer: analyzer) {
+                switch await readWriting(spaceID: space.id, client: client) {
                 case .read(let count):
                     read += count
                     reading += Date().timeIntervalSince(started)
@@ -210,17 +291,18 @@ final class CurationRunner {
                         break
                     case .caughtUp:
                         state = .finished
+                        if inBackground { break pass }
                         try? await Task.sleep(for: Self.caughtUpDelay)
                     case .stopped:
                         break
                     case .unreachable:
-                        state = .waiting("Can't reach your NAS")
+                        noteUnreachable()
                         break pass
                     }
                 case .stopped:
                     break
                 case .unreachable:
-                    state = .waiting("Can't reach your NAS")
+                    noteUnreachable()
                     break pass
                 }
                 continue
@@ -228,12 +310,12 @@ final class CurationRunner {
             state = .analyzing
             let batchStarted = Date()
 
-            guard let thumbnails = await fetchThumbnails(page.items, client: client) else {
-                state = .waiting("Can't reach your NAS")
+            guard let thumbnails = await fetchThumbnails(items, client: client) else {
+                noteUnreachable()
                 break
             }
             var observations: [AssetObservation] = []
-            for item in page.items {
+            for item in items {
                 if Task.isCancelled { break pass }
                 // Something came up mid-batch. The rest of it is offered again,
                 // so drop it and wait at the top like any other hold.
@@ -243,9 +325,13 @@ final class CurationRunner {
                 // Never sent anywhere else to be read instead.
                 var seen = PhotoAnalyzer.Observation.nothing
                 if let data = thumbnails.data[item.assetID] {
-                    seen = (try? await Task.detached(priority: .utility) {
-                        try await analyzer.analyze(imageData: data)
-                    }.value) ?? .nothing
+                    guard let looked = await look(at: data) else {
+                        passOver(item.assetID)
+                        if misses >= Self.maxMisses { break }
+                        continue
+                    }
+                    seen = looked
+                    misses = 0
                 }
                 observations.append(AssetObservation(
                     assetID: item.assetID,
@@ -256,7 +342,7 @@ final class CurationRunner {
                     animalCount: seen.animalCount
                 ))
             }
-            guard !observations.isEmpty else { break }
+            guard !observations.isEmpty else { continue }
 
             do {
                 let response = try await client.submitObservations(
@@ -281,7 +367,7 @@ final class CurationRunner {
                 // asking again would only get the same photos back.
                 if response.accepted == 0 { break }
             } catch {
-                state = .waiting("Can't reach your NAS")
+                noteUnreachable()
                 break
             }
 
@@ -305,6 +391,8 @@ final class CurationRunner {
         }
 
         if state == .analyzing { state = .idle }
+        // What held back a window overnight is stale by the time anyone looks.
+        if inBackground, case .waiting = state { state = .idle }
         if sent > 0 {
             Diagnostics.shared.log(
                 .measurement,
@@ -348,7 +436,7 @@ final class CurationRunner {
     /// instead.
     @available(iOS 18.0, *)
     private func readWriting(
-        spaceID: UUID, client: FrameStationClient, analyzer: PhotoAnalyzer
+        spaceID: UUID, client: FrameStationClient
     ) async -> Reading {
         let page: PendingAnalysisResponse?
         do {
@@ -376,10 +464,13 @@ final class CurationRunner {
             } catch {
                 return .unreachable
             }
-            let numbers = (try? await Task.detached(priority: .utility) {
+            let analyzer = PhotoAnalyzer(inBackground: inBackground)
+            let numbers = try? await Task.detached(priority: .utility) {
                 try await analyzer.readNumbers(imageData: data)
-            }.value) ?? []
-            photos.append(WrittenNumbers(assetID: item.assetID, numbers: numbers))
+            }.value
+            // No answer in the background isn't an answer. See `look`.
+            if numbers == nil, inBackground { continue }
+            photos.append(WrittenNumbers(assetID: item.assetID, numbers: numbers ?? []))
         }
         guard !photos.isEmpty else { return .caughtUp }
 
@@ -404,7 +495,7 @@ final class CurationRunner {
     /// It's left unread and passed over until the app's next launch.
     @available(iOS 18.0, *)
     private func readSocial(
-        spaceID: UUID, client: FrameStationClient, analyzer: PhotoAnalyzer
+        spaceID: UUID, client: FrameStationClient
     ) async -> Reading {
         guard !Task.isCancelled, holdBack == nil else { return .stopped }
         let version = PhotoAnalyzer.socialReadingVersion
@@ -412,9 +503,11 @@ final class CurationRunner {
             // The unreadable ones are still offered, newest first, so ask past
             // them.
             guard unreadable.count < Self.maxUnreadable, let page = try await client.pendingSocial(
-                spaceID: spaceID, readingVersion: version, limit: Self.batchSize + unreadable.count
+                spaceID: spaceID, readingVersion: version, limit: Self.batchSize + unreadable.count + passedOver.count
             ) else { return .caughtUp }
-            let items = Array(page.items.filter { !unreadable.contains($0.assetID) }.prefix(Self.batchSize))
+            let items = Array(page.items.filter {
+                !unreadable.contains($0.assetID) && !passedOver.contains($0.assetID)
+            }.prefix(Self.batchSize))
             guard !items.isEmpty else { return .caughtUp }
             guard !Task.isCancelled, holdBack == nil else { return .stopped }
             state = .analyzing
@@ -424,7 +517,8 @@ final class CurationRunner {
 
             // Vision now and then fails a picture it reads a moment later.
             func read(_ data: Data) async -> PhotoAnalyzer.SocialResult? {
-                await Task.detached(priority: .utility) {
+                let analyzer = PhotoAnalyzer(inBackground: inBackground)
+                return await Task.detached(priority: .utility) {
                     if let result = try? await analyzer.readSocial(imageData: data) { return result }
                     try? await Task.sleep(for: .milliseconds(500))
                     return try? await analyzer.readSocial(imageData: data)
@@ -453,10 +547,16 @@ final class CurationRunner {
                 guard let result else {
                     // Cut off by the app leaving the screen, it's no failure.
                     guard !Task.isCancelled, holdBack == nil else { return .stopped }
+                    if inBackground {
+                        passOver(item.assetID)
+                        if misses >= Self.maxMisses { return .stopped }
+                        continue
+                    }
                     unreadable.insert(item.assetID)
                     failed += 1
                     continue
                 }
+                misses = 0
                 let platform: String?
                 if case .post(let app) = result { platform = app.rawValue } else { platform = nil }
                 photos.append(SocialReading(assetID: item.assetID, platform: platform))

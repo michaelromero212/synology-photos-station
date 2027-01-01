@@ -18,7 +18,7 @@ extension PhotoAnalyzer {
         request.recognitionLevel = .accurate
         request.recognitionLanguages = [Locale.Language(identifier: "en-US")]
         do {
-            let observations = try await ImageRequestHandler(imageData).perform(request)
+            let observations = try await ImageRequestHandler(imageData).perform(prepared(request))
             return Self.social(in: observations.compactMap { observation in
                 guard let text = observation.topCandidates(1).first?.string else { return nil }
                 return Line(text: text, box: observation.boundingBox.cgRect)

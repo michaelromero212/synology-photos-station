@@ -31,9 +31,9 @@ struct RootTabView: View {
     /// Built alongside the engine and shared with it: the engine is what
     /// discovers an outage, and the grid is what has to say so.
     @State private var connection: ConnectionMonitor?
-    /// Looks at the library's thumbnails while the app is open, for curated
-    /// albums. Built with the engine, on the same connection monitor, so it
-    /// holds back on cellular for the same reasons backup does.
+    /// Looks at the library's thumbnails for curated albums. Built with the
+    /// engine, on the same connection monitor, so it holds back on cellular for
+    /// the same reasons backup does.
     @State private var curation: CurationRunner?
     /// What just landed in a shared album, for checking.
     ///
@@ -241,8 +241,10 @@ struct RootTabView: View {
                 // in flight. See `BackupEngine.appWentToBackground`.
                 engine?.appWentToBackground()
                 session.pendingUploads.appWentToBackground()
-                // Curation only ever runs in the open app. See `CurationRunner`.
+                // Curation reads in the open app, or in a window iOS gives it
+                // while the device charges. See `CurationRunner`.
                 curation?.stop()
+                curation?.bookWindow()
             case .active:
                 Task { await engine?.resume() }
                 session.pendingUploads.appBecameActive()
@@ -259,13 +261,9 @@ struct RootTabView: View {
             // `BackupRuntime`.
             let runtime = BackupRuntime.shared
             let created = runtime.engine(session: session, settings: backupSettings)
-            guard let monitor = runtime.connection else { return }
-            let runner = CurationRunner(
-                session: session, connection: monitor,
-                isBackingUp: { [weak created] in created?.isRunning ?? false }
-            )
-            // A reconnect restarts backup in the runtime. Curation runs only
-            // while the app is open, so the screen adds it.
+            guard let monitor = runtime.connection, let runner = runtime.curation else { return }
+            // A reconnect restarts backup in the runtime. The screen adds
+            // curation.
             runtime.onReconnect = { [weak runner] in runner?.start() }
             connection = monitor
             engine = created

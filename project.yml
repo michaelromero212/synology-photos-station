@@ -150,6 +150,9 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - com.michaelromero.FrameStation.backup
           - com.michaelromero.FrameStation.refresh
+          # Reading photos for curated albums while charging. See
+          # CurationScheduler.
+          - com.michaelromero.FrameStation.curation
           # Carrying on with photos just added once the app is put away. iOS
           # wants these under the app's own bundle id. See AddingTime.
           - $(PRODUCT_BUNDLE_IDENTIFIER).add

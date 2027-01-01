@@ -323,8 +323,9 @@ faces are used for anything.
        the person's devices, and nothing is saved or renamed (`CuratedAlbums
        .persists`). Off, the page is exactly as it was.
      - Since 2026-12-31 the NAS's is the only progress there for someone it
-       analyzes. A device reads only while the app is open, and its own bar
-       beside the NAS's looked stuck. It still reads, for the scores below.
+       analyzes. A device reads while the app is open, and since 2027-01-01
+       now and then overnight while charging, so its own bar beside the NAS's
+       looked stuck. It still reads, for the scores below.
      - Since the same day search doesn't wait for the preview: a photo none of
        the person's devices has read is found by the NAS's words
        (`SearchReading`; ARCHITECTURE.md, "Search by what's in a photo").

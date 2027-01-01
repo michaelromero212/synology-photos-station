@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 import Vision
 
@@ -50,7 +51,40 @@ public struct PhotoAnalyzer: Sendable {
         )
     }
 
-    public init() {}
+    /// Whether the app is in the background. iOS keeps the GPU from apps
+    /// there, so nothing is asked of it, and anything that fails throws rather
+    /// than being left out of the answer: what's reported about a photo is
+    /// final, and a failure iOS caused would say "no looks score, nobody in it"
+    /// for good.
+    private let inBackground: Bool
+
+    public init(inBackground: Bool = false) {
+        self.inBackground = inBackground
+    }
+
+    /// The request, on the Neural Engine or the CPU when in the background.
+    /// Vision's own pick gives the same answers: on 126 photos on 2027-01-01
+    /// every label, score and count matched.
+    func prepared<Request: VisionRequest>(_ request: Request) -> Request {
+        guard inBackground else { return request }
+        var request = request
+        for (stage, devices) in request.supportedComputeStageDevices {
+            let neural = devices.first { if case .neuralEngine = $0 { true } else { false } }
+            let cpu = devices.first { if case .cpu = $0 { true } else { false } }
+            if let device = neural ?? cpu { request.setComputeDevice(device, for: stage) }
+        }
+        return request
+    }
+
+    /// One of the answers `analyze` can do without, in the open app.
+    private func extra<Request: ImageProcessingRequest>(
+        _ request: Request, on handler: ImageRequestHandler
+    ) async throws -> Request.Result? {
+        do { return try await handler.perform(prepared(request)) } catch {
+            if inBackground { throw error }
+            return nil
+        }
+    }
 
     /// Which Vision revisions answer, for the record the server keeps.
     public static var modelVersion: String {
@@ -67,15 +101,15 @@ public struct PhotoAnalyzer: Sendable {
     ///
     /// Classification is the one answer that matters; without it this throws.
     /// The rest are extras, and a device that can't produce one still reports
-    /// the labels. Each request runs on its own against the same handler,
-    /// which decodes the image once.
+    /// the labels, except in the background (`inBackground`). Each request runs
+    /// on its own against the same handler, which decodes the image once.
     public func analyze(imageData: Data) async throws -> Observation {
         let handler = ImageRequestHandler(imageData)
-        let classes = try await handler.perform(ClassifyImageRequest())
-        let aesthetics = try? await handler.perform(CalculateImageAestheticsScoresRequest())
-        let humans = (try? await handler.perform(DetectHumanRectanglesRequest())) ?? []
-        let faces = (try? await handler.perform(DetectFaceRectanglesRequest())) ?? []
-        let animals = (try? await handler.perform(RecognizeAnimalsRequest())) ?? []
+        let classes = try await handler.perform(prepared(ClassifyImageRequest()))
+        let aesthetics = try await extra(CalculateImageAestheticsScoresRequest(), on: handler)
+        let humans = try await extra(DetectHumanRectanglesRequest(), on: handler) ?? []
+        let faces = try await extra(DetectFaceRectanglesRequest(), on: handler) ?? []
+        let animals = try await extra(RecognizeAnimalsRequest(), on: handler) ?? []
 
         let labels = classes
             .filter { $0.confidence >= Self.labelFloor }
@@ -118,7 +152,7 @@ extension PhotoAnalyzer {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = [Locale.Language(identifier: "en-US")]
-        let lines = try await ImageRequestHandler(imageData).perform(request)
+        let lines = try await ImageRequestHandler(imageData).perform(prepared(request))
         return Self.numbers(in: lines.compactMap { $0.topCandidates(1).first?.string })
     }
 

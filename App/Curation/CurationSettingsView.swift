@@ -41,8 +41,9 @@ struct CurationSettingsView: View {
             .disabled(settings == nil || isSaving)
 
             // One bar, not two. Where the NAS reads this library, its bar is
-            // the one that fills by itself. This device's moves only while the
-            // app is open, so beside it a big library looks stuck for good.
+            // the one that fills by itself. This device's moves while the app
+            // is open and now and then overnight, so beside it a big library
+            // looks stuck for good.
             if settings?.enabled == true, nas == nil {
                 Section("Your Library") {
                     progressRow
@@ -190,7 +191,7 @@ struct CurationSettingsView: View {
             return "This device needs iOS 18 or later to analyze photos. "
                 + "Albums found by your other devices still appear here."
         case .off, .idle:
-            return "Picks up by itself when you use FrameStation on Wi-Fi."
+            return "Picks up by itself on Wi-Fi, when you use FrameStation or overnight while charging."
         }
     }
 

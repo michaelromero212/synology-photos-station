@@ -6,6 +6,7 @@
 	<array>
 		<string>com.michaelromero.FrameStation.backup</string>
 		<string>com.michaelromero.FrameStation.refresh</string>
+		<string>com.michaelromero.FrameStation.curation</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).add</string>
 	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>

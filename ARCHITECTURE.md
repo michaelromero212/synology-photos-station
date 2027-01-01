@@ -1621,7 +1621,7 @@ It's per person, like everything curation stores. A photo counts once that
 person's devices have analyzed it, or the NAS has for them, and with curation
 off, a word means only a place or a month.
 
-**The NAS fills in (2026-12-31).** An iPad reads only while the app is open, so
+**The NAS fills in (2026-12-31).** An iPad reads mostly while the app is open, so
 in a library of tens of thousands of photos search missed most of them. Each
 photo now goes by one reading: the devices' where one of them has looked, the
 NAS's where none has, as days on the Albums page already did
@@ -1731,7 +1731,7 @@ Albums page is unchanged: its albums hold its own photos. The rules are in
 CURATED-ALBUMS.md §12.
 
 **On the phone, never in the way.** `CurationRunner` (iOS 18 and later)
-analyzes only while the app is open, starting a few seconds after launch. It
+analyzes while the app is open, starting a few seconds after launch. It
 holds back on cellular, in Low Power Mode, while the device runs warm and
 while backup is uploading, and fetches thumbnails outside the image cache so
 browsing never loses its cached tiles to analysis. Once caught up it reads the
@@ -1742,6 +1742,26 @@ networking client. `AnalysisBoundaryTests` fails the build if that changes, or
 if the Private Cloud Compute model appears anywhere. The Information panel
 shows what was detected in each photo, so the reading can be judged photo by
 photo.
+
+**And overnight, with the app closed (2027-01-01).** A library of tens of
+thousands of photos might never be finished by an app somebody has to have
+open. So when the app is put away it asks iOS for a `BGProcessingTask` of its
+own (`CurationScheduler`), on a charger and with a network, and reads in it
+until it's caught up, held back or out of time. Each window books the next
+before it starts. Backup has windows of its own, and still goes first when
+both are running. iOS decides when and for how long, and gives no time to an
+app not opened for a week, swiped away in the app switcher, or with Background
+App Refresh off.
+
+What a photo is reported to show is final, so the background is stricter. iOS
+keeps the GPU from an app there, so Vision is held to the Neural Engine and the
+CPU, which gave the same answers on all 126 photos compared. A photo Vision
+can't read there is left unread, where the open app reports it as showing
+nothing. Three in a row end the window.
+
+There's no simulator for these windows. The proof is the NAS's own record: a
+night's readings are the `media_observations` rows whose `observed_at` falls in
+it, by `device_id`.
 
 ### Every album has a reason
 

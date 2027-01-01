@@ -1,9 +1,11 @@
 import CoreGraphics
 import CoreText
-import FrameStationAnalysis
+import CoreML
+@testable import FrameStationAnalysis
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
 import XCTest
 
 /// The analyzer runs end to end on a picture with nothing in it.
@@ -54,6 +56,43 @@ final class PhotoAnalyzerTests: XCTestCase {
         )
         XCTAssertEqual(observation.peopleCount, 0)
         XCTAssertFalse(PhotoAnalyzer.modelVersion.isEmpty)
+    }
+
+    /// iOS keeps the GPU from an app in the background, so nothing read there
+    /// may ask for it, and the answers have to be the ones the open app gives.
+    func testInTheBackgroundNothingAsksForTheGPU() async throws {
+        let analyzer = PhotoAnalyzer(inBackground: true)
+        func check(_ request: some VisionRequest) {
+            let prepared = analyzer.prepared(request)
+            for (stage, devices) in prepared.supportedComputeStageDevices where !devices.isEmpty {
+                switch prepared.computeDevice(for: stage) {
+                case .neuralEngine, .cpu: break
+                default: XCTFail("\(type(of: request)) may use the GPU for \(stage)")
+                }
+            }
+        }
+        check(ClassifyImageRequest())
+        check(CalculateImageAestheticsScoresRequest())
+        check(DetectHumanRectanglesRequest())
+        check(DetectFaceRectanglesRequest())
+        check(RecognizeAnimalsRequest())
+        check(RecognizeTextRequest())
+
+        let picture = try gradientJPEG()
+        let open = try await PhotoAnalyzer().analyze(imageData: picture)
+        let background = try await analyzer.analyze(imageData: picture)
+        XCTAssertEqual(Set(open.labels.map(\.id)), Set(background.labels.map(\.id)))
+        XCTAssertEqual(open.peopleCount, background.peopleCount)
+        XCTAssertEqual(open.isUtility, background.isUtility)
+    }
+
+    /// What's reported about a photo is final, so one that can't be read has to
+    /// say so, never come back as showing nothing.
+    func testAPictureThatCannotBeReadThrowsInTheBackground() async {
+        do {
+            _ = try await PhotoAnalyzer(inBackground: true).analyze(imageData: Data([1, 2, 3]))
+            XCTFail("Read something that isn't a picture")
+        } catch {}
     }
 
     // MARK: - The age written in a birthday photo
