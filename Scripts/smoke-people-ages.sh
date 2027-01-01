@@ -222,7 +222,7 @@ echo "      the rest of him at three: $(whose "$(files him 5 12)")"
 
 echo "And by how they looked then"
 nobodys "$HIM, $HER"; check_due; start_server
-until_true 30 '[ "$(whose "$HIM")" = "12 Jack" ]'; stop_server
+until_true 30 '[ "$(whose "$HIM")/$(whose "$HER")" = "12 Jack/12 Emma" ]'; stop_server
 check "the check says it helps here" "on" "$(ages_state)"
 check "and so does the log" "yes" "$(grep -q "people: matching by age is on" "$ROOT/server.log" && echo yes || echo no)"
 check "all of him at three is his" "12 Jack" "$(whose "$HIM")"
