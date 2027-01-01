@@ -183,6 +183,12 @@ final class CollectionsStore {
         fetchedRevision = revision
         take(fresh, edits: edits, explicit: explicit)
         askEveryone(row: fresh.people ?? [], explicit: explicit)
+        #if !os(tvOS)
+        // This page counts only what was deleted from your own library.
+        if spaceID == session?.personalSpace?.id {
+            session?.countSharedRecentlyDeleted(explicit: explicit)
+        }
+        #endif
     }
 
     // MARK: Everyone
@@ -1820,12 +1826,16 @@ extension View {
 }
 
 #if !os(tvOS)
-/// What was removed, and the way back: everything removed from a library and
-/// still recoverable.
+/// What was removed, and the way back: everything still recoverable, from your
+/// own library, every shared library and every album shared with people, in one
+/// folder.
 ///
-/// Each library has its own. Opened on yours, with a switch to the shared ones
-/// for anyone who is in any, since a photo removed from Family Shared says it
-/// goes to Recently Deleted and this is where people look for it.
+/// The NAS keeps each of those apart. For a day this page did too, with a
+/// switch from Personal to Family Shared, and the owner asked why it wasn't one
+/// folder, when people will have several shared albums (2027-01-01). A shared
+/// one's tile has the two-people badge it has in All Photos, and everything
+/// done to an item is done in its own library, by that library's rules. See
+/// `RecentlyDeletedFolder`.
 ///
 /// Laid out the way Photos lays out the same room, because it is the one
 /// people already know: a count, every item with the days it has left, and
@@ -1843,17 +1853,21 @@ extension View {
 /// showed only what had been thrown away.
 struct RecentlyDeletedView: View {
     @Bindable var session: AppSession
-    /// The library it opens on. What's on screen is `library`.
-    let space: SpaceDTO
 
-    /// The library switched to. Nil: the one it opened on.
-    @State private var chosen: UUID?
+    /// What each library last answered. One that can't be reached for a moment
+    /// keeps its photos on screen.
+    @State private var answers: [UUID: [TimelineItem]] = [:]
+    /// All of them together, the last deleted first.
     @State private var items: [TimelineItem] = []
+    /// How many times the NAS has been asked, so a slow answer never replaces
+    /// a newer one.
+    @State private var asks = 0
     @State private var isLoading = true
     @State private var loadError: String?
     @State private var notice: String?
     @State private var isSelecting = false
-    /// `assets.id` — what restore and purge take.
+    /// Each one's own id, not its file's: the same file can be here twice,
+    /// deleted from your library and from a shared one.
     @State private var picked: Set<UUID> = []
     @State private var working: Action?
     @State private var confirming: Action?
@@ -1903,11 +1917,7 @@ struct RecentlyDeletedView: View {
                 Button("Delete From NAS", role: .destructive) { perform(action) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text(
-                    (library.kind == .shared
-                        ? "\(deletable.count == 1 ? "It'll" : "They'll") be gone for everyone in \(library.name). " : "")
-                        + "This action can't be undone." + keptNote
-                )
+                Text(sharedNote + "This action can't be undone." + keptNote)
             }
             .sheet(item: $opened) { item in
                 viewer(opening: item).frame(minWidth: 760, minHeight: 560)
@@ -1925,82 +1935,29 @@ struct RecentlyDeletedView: View {
             .toolbar { toolbar }
             .fullScreenCover(item: $opened) { item in viewer(opening: item) }
             #endif
-            // Before the next library's arrive: one library's photos are never
-            // on screen, or picked, under another's name.
-            .onChange(of: library.id) {
-                items = []
-                picked = []
-                isSelecting = false
-                confirming = nil
-                opened = nil
-                failure = nil
-                notice = nil
-                loadError = nil
-                isLoading = true
+            .task {
+                // Any album shared with you since this device last looked.
+                await session.albumStore().refreshIfStale()
             }
-            .task(id: library.id) {
+            // Again when you join a shared library or album, or leave one.
+            .task(id: Set(libraries.map(\.id))) {
                 // Whether a tap can open an item. Asked once per sign-in.
                 await session.loadCapabilities()
                 await load()
             }
     }
 
-    // MARK: - Which library
+    private var libraries: [SpaceDTO] { session.recentlyDeletedLibraries }
 
-    /// Yours, then the shared ones you're in. One opened on its own is alone.
-    private var libraries: [SpaceDTO] {
-        space.kind == .personal ? [space] + session.sharedSpaces : [space]
-    }
-
-    /// The one on screen: the one it opened on again if you've since left the
-    /// one chosen.
-    private var library: SpaceDTO { libraries.first { $0.id == chosen } ?? space }
-
-    /// Personal | Family Shared, for anyone with a shared library. In segments
-    /// while their names have room, and a menu beyond that.
-    @ViewBuilder
-    private var librarySwitch: some View {
-        let picker = Picker(
-            "Library", selection: Binding(get: { library.id }, set: { chosen = $0 })
-        ) {
-            ForEach(libraries) { library in
-                Text(library.kind == .personal ? LibraryScope.personal.label : library.name)
-                    .tag(library.id)
-            }
-        }
-        .labelsHidden()
-        // What's picked, and what's being done to it, belong to this library.
-        .disabled(isSelecting || isWorking)
-        if libraries.count <= 3 {
-            picker.pickerStyle(.segmented)
-        } else {
-            picker.pickerStyle(.menu)
-        }
-    }
-
-    /// The switch where the iPhone and iPad have it, under the title. The Mac's
-    /// is in the toolbar, with Personal | All's.
-    @ViewBuilder
-    private var switchUnderTitle: some View {
-        #if os(iOS)
-        if libraries.count > 1 {
-            librarySwitch
-                .frame(maxWidth: 420, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.top, 2)
-                .padding(.bottom, 12)
-        }
-        #endif
+    /// From a shared library or album, rather than your own library.
+    private func isShared(_ item: TimelineItem) -> Bool {
+        item.spaceID != session.personalSpace?.id
     }
 
     @ViewBuilder
     private var content: some View {
         if items.isEmpty {
-            VStack(spacing: 0) {
-                switchUnderTitle
-                nothingToShow
-            }
+            nothingToShow
         } else {
             #if os(macOS)
             macGrid
@@ -2031,10 +1988,11 @@ struct RecentlyDeletedView: View {
                 Label("No Recently Deleted Items", systemImage: "trash")
             } description: {
                 Text(
-                    // What anyone in a shared library deleted is here, not only yours.
-                    (library.kind == .shared ? "Items deleted" : "Items you delete")
-                    + " from \(library.name) stay here for "
-                    + "\(Retention.days) days before they're deleted for good."
+                    // What anyone in a shared one deleted is here, not only yours.
+                    (libraries.count > 1
+                        ? "Items deleted from your library, and from shared libraries and albums, stay"
+                        : "Items you delete stay")
+                    + " here for \(Retention.days) days before they're deleted for good."
                 )
             }
             .emptyPage()
@@ -2050,14 +2008,21 @@ struct RecentlyDeletedView: View {
                         .stagedGridContent(tiles)
                 }
                 .stagedGridScroller(tiles)
-                .refreshable { await load() }
+                // In a task of its own. `load` says it's loading, the page is drawn
+                // again, and that cancels the pull's own task before the NAS is
+                // asked, so the pull did nothing.
+                .refreshable {
+                    await Task {
+                        await session.albumStore().refreshIfStale()
+                        await load()
+                    }.value
+                }
             }
         }
     }
 
     private func stack(width: CGFloat) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            switchUnderTitle
             header
             PhotoGridSection(
                 entries: items.map { GridEntry.item($0) },
@@ -2080,8 +2045,8 @@ struct RecentlyDeletedView: View {
     /// the grid are the answer.
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let failure {
-                Text(failure)
+            if let wrong = failure ?? loadError {
+                Text(wrong)
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
@@ -2095,7 +2060,7 @@ struct RecentlyDeletedView: View {
     /// Photos' tile here: the days left written across the foot of the
     /// picture, and on a picked tile the check in that corner instead.
     private func tile(_ item: TimelineItem, size: CGSize) -> some View {
-        let isPicked = picked.contains(item.assetID)
+        let isPicked = picked.contains(item.id)
         return PhotoCell(item: item, loader: session.loader, size: size)
             .overlay {
                 if isPicked { Rectangle().fill(.white.opacity(0.15)) }
@@ -2126,7 +2091,12 @@ struct RecentlyDeletedView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if isPicked { SelectionMark(isPicked: true).padding(6) }
+                if isPicked {
+                    SelectionMark(isPicked: true).padding(6)
+                } else if isShared(item) {
+                    // Here, over the fade, rather than the cell's own under it.
+                    PhotoCell.familyMark
+                }
             }
             .stagedTile(item.id, in: tiles, stage: overlay?.stage)
             .contentShape(Rectangle())
@@ -2143,15 +2113,21 @@ struct RecentlyDeletedView: View {
     }
 
     private var isWorking: Bool { working != nil }
-    /// A viewer can see what was removed but, like everywhere else in a
-    /// library they only view, can't change it.
-    private var canEdit: Bool { library.role != .viewer }
 
-    /// Whether this person may delete it for good: the same rule as removing
-    /// it, `SpacePermissions.mayRemove`, which the NAS holds to as well.
-    /// Anyone who can add to the library may put it back.
+    /// What this person may delete for good: the same rule as removing it,
+    /// `SpacePermissions.mayRemove`, which the NAS holds to as well. Putting it
+    /// back is anyone's who can add to the library it was in, and nothing is
+    /// here from any other.
+    private func removable(among items: [TimelineItem]) -> [TimelineItem] {
+        let known = Dictionary(libraries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let user = session.user?.id
+        return items.filter {
+            known[$0.spaceID]?.allowsRemoving(addedBy: $0.uploadedBy, by: user) ?? false
+        }
+    }
+
     private func mayDelete(_ item: TimelineItem) -> Bool {
-        library.allowsRemoving(addedBy: item.uploadedBy, by: session.user?.id)
+        !removable(among: [item]).isEmpty
     }
 
     /// What an action is about: what is picked, or everything.
@@ -2159,7 +2135,7 @@ struct RecentlyDeletedView: View {
     private var targetCount: Int { picked.isEmpty ? items.count : picked.count }
 
     /// As much of it as this person may delete.
-    private var deletable: [TimelineItem] { targetItems.filter(mayDelete) }
+    private var deletable: [TimelineItem] { removable(among: targetItems) }
 
     /// `whole`, unless some of it has to stay: then how much goes, counted as
     /// the library's own Delete counts it.
@@ -2175,6 +2151,28 @@ struct RecentlyDeletedView: View {
         case 1: "\n\nOne other was added by someone else, so it stays."
         case let kept: "\n\n\(kept.formatted()) others were added by other people, so they stay."
         }
+    }
+
+    /// Said before anything is deleted for good, when other people lose it too.
+    private var sharedNote: String {
+        let going = deletable
+        let shared = going.filter(isShared)
+        guard !shared.isEmpty else { return "" }
+        let place = places(of: shared)
+        if shared.count == going.count {
+            return "\(going.count == 1 ? "It'll" : "They'll") be gone for everyone in \(place). "
+        }
+        return "The \(shared.count == 1 ? "one" : shared.count.formatted()) from \(place) "
+            + "will be gone for everyone there. "
+    }
+
+    /// Where these were deleted from, by name, or how many places past three.
+    private func places(of items: [TimelineItem]) -> String {
+        let ids = Set(items.map(\.spaceID))
+        let names = libraries.filter { ids.contains($0.id) }.map(\.name)
+        return names.count > 3
+            ? "\(names.count) shared libraries and albums"
+            : names.formatted(.list(type: .and))
     }
 
     private func tap(_ item: TimelineItem) {
@@ -2195,41 +2193,63 @@ struct RecentlyDeletedView: View {
             opened = item
             return
         }
-        guard canEdit else { return }
         notice = nil
         isSelecting = true
-        if picked.contains(item.assetID) {
-            picked.remove(item.assetID)
+        if picked.contains(item.id) {
+            picked.remove(item.id)
         } else {
-            picked.insert(item.assetID)
+            picked.insert(item.id)
         }
     }
 
     private func viewer(opening item: TimelineItem) -> DeletedItemViewer {
-        let library = self.library
-        return DeletedItemViewer(
-            session: session, items: items, opening: item, canEdit: canEdit,
-            everyoneIn: library.kind == .shared ? library.name : nil,
+        DeletedItemViewer(
+            session: session, items: items, opening: item,
+            sharedIn: { isShared($0) ? session.library(of: $0).name : nil },
             mayDelete: mayDelete,
-            onRecover: { try await act(.recover(all: false), on: $0, in: library.id) },
-            onDelete: { try await act(.delete(all: false), on: $0, in: library.id) },
+            onRecover: { try await act(.recover(all: false), on: $0) },
+            onDelete: { try await act(.delete(all: false), on: $0) },
             onDone: { opened = nil }
         )
     }
 
     /// One item recovered or deleted from the viewer. Said on this page too,
     /// for when the viewer closes.
-    private func act(_ action: Action, on item: TimelineItem, in libraryID: UUID) async throws {
+    private func act(_ action: Action, on item: TimelineItem) async throws {
         guard let client = session.client else { return }
+        for batch in RecentlyDeletedFolder.batches([item]) {
+            _ = try await send(action, batch, to: client)
+        }
         switch action {
-        case .recover:
-            _ = try await client.restore(spaceID: libraryID, assetIDs: [item.assetID])
-            notice = "1 item recovered."
-        case .delete:
-            _ = try await client.purge(spaceID: libraryID, assetIDs: [item.assetID])
-            notice = "1 item deleted permanently."
+        case .recover: notice = "1 item recovered."
+        case .delete: notice = "1 item deleted permanently."
         }
         await load()
+    }
+
+    /// Asks the library these were in to put them back, or to delete them for
+    /// good. How many it did.
+    private func send(
+        _ action: Action, _ batch: RecentlyDeletedFolder.Batch, to client: FrameStationClient
+    ) async throws -> Int {
+        let files = batch.items.map(\.assetID)
+        switch action {
+        case .delete:
+            return try await client.purge(spaceID: batch.spaceID, assetIDs: files).updated
+        case .recover:
+            let result = try await client.restore(spaceID: batch.spaceID, assetIDs: files)
+            // Back in the album as well as in its space. Deleted from the
+            // album's grid it never left the album, and this changes nothing;
+            // taken out with Remove from Album, it did.
+            if let album = session.albumStore().albums.first(where: {
+                $0.isSharedWithPeople && $0.spaceID == batch.spaceID
+            }) {
+                _ = try? await client.addToAlbum(
+                    album.id, AlbumAssetsRequest(spaceAssetIDs: batch.items.map(\.id))
+                )
+            }
+            return result.updated
+        }
     }
 
     private func endSelection() {
@@ -2256,7 +2276,7 @@ struct RecentlyDeletedView: View {
                 .accessibilityLabel("Done Selecting")
                 .disabled(isWorking)
             }
-        } else if canEdit {
+        } else {
             ToolbarItem(placement: .primaryAction) {
                 Button("Select") {
                     failure = nil
@@ -2361,20 +2381,20 @@ struct RecentlyDeletedView: View {
             // Counted when it isn't all of them: "these" would be the lot.
             let what = n != targetCount ? "\(n.formatted()) \(noun)"
                 : n == 1 ? "This \(noun)" : "These \(noun)"
-            let whose = library.kind == .shared ? " for everyone in \(library.name)" : ""
-            return "\(what) will be permanently deleted\(whose). This action can't be undone." + keptNote
+            return "\(what) will be permanently deleted. \(sharedNote)This action can't be undone." + keptNote
         case .recover:
             let n = targetCount
             let noun = kindNoun(targetItems, plural: n != 1).lowercased()
-            return n == 1
-                ? "This \(noun) goes back to \(library.name)."
-                : "These \(noun) go back to \(library.name)."
+            if n == 1 { return "This \(noun) goes back to \(places(of: targetItems))." }
+            return Set(targetItems.map(\.spaceID)).count == 1
+                ? "These \(noun) go back to \(places(of: targetItems))."
+                : "These \(noun) each go back to the library or album they were deleted from."
         }
     }
     #endif
 
     private var pickedItems: [TimelineItem] {
-        items.filter { picked.contains($0.assetID) }
+        items.filter { picked.contains($0.id) }
     }
 
     /// "29 Photos", "3 Videos", "5 Items" — Photos names the kind when
@@ -2396,10 +2416,10 @@ struct RecentlyDeletedView: View {
     }
 
     /// What an action takes: of what's picked, or of everything here.
-    private func taken(by action: Action) -> [UUID] {
+    private func taken(by action: Action) -> [TimelineItem] {
         switch action {
-        case .recover: targetItems.map(\.assetID)
-        case .delete: deletable.map(\.assetID)
+        case .recover: targetItems
+        case .delete: deletable
         }
     }
 
@@ -2410,28 +2430,23 @@ struct RecentlyDeletedView: View {
         guard !first.isEmpty else { return }
         working = action
         failure = nil
-        // The one that was asked about, whatever is on screen by the end.
-        let asked = library.id
+        // The libraries that were asked about, whichever you're in by the end.
+        let asked = Set(first.map(\.spaceID))
         Task {
-            var batch = first
+            var going = first
             var total = 0
             do {
-                while !batch.isEmpty {
-                    let result: MediaEditResponse
-                    switch action {
-                    case .recover:
-                        result = try await client.restore(spaceID: asked, assetIDs: batch)
-                    case .delete:
-                        result = try await client.purge(spaceID: asked, assetIDs: batch)
+                while !going.isEmpty {
+                    var done = 0
+                    for batch in RecentlyDeletedFolder.batches(going) {
+                        done += try await send(action, batch, to: client)
                     }
-                    total += result.updated
-                    // "All" means all, not the first page: this list holds at
-                    // most 500, and a fuller bin has more behind them.
-                    guard all, result.updated > 0 else { break }
+                    total += done
+                    // "All" means all, not the first page: a library answers
+                    // with at most 500, and a fuller bin has more behind them.
+                    guard all, done > 0 else { break }
                     await load()
-                    // Out of that library since, and this one wasn't asked about.
-                    guard asked == library.id else { break }
-                    batch = taken(by: action)
+                    going = taken(by: action).filter { asked.contains($0.spaceID) }
                 }
                 switch action {
                 case .recover:
@@ -2487,13 +2502,16 @@ struct RecentlyDeletedView: View {
     /// Picked the way the library grid shows it: the check at the corner and
     /// the accent border.
     private func macTile(_ item: TimelineItem) -> some View {
-        let isPicked = picked.contains(item.assetID)
+        let isPicked = picked.contains(item.id)
         return VStack(spacing: 6) {
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
                     GeometryReader { proxy in
-                        PhotoCell(item: item, loader: session.loader, size: proxy.size)
+                        PhotoCell(
+                            item: item, loader: session.loader, size: proxy.size,
+                            familyBadge: isShared(item)
+                        )
                     }
                 }
                 .clipped()
@@ -2540,8 +2558,8 @@ struct RecentlyDeletedView: View {
             )
             .font(.callout)
             .foregroundStyle(.secondary)
-            if let failure {
-                Text(failure)
+            if let wrong = failure ?? loadError {
+                Text(wrong)
                     .font(.callout)
                     .foregroundStyle(.red)
                     .padding(.top, 4)
@@ -2554,8 +2572,7 @@ struct RecentlyDeletedView: View {
     }
 
     /// A click picks, ⌘ adds or removes, ⇧ picks the run from the last click,
-    /// and a second click soon after opens — the library grid's rules. A
-    /// viewer of the library can open items but not pick them.
+    /// and a second click soon after opens — the library grid's rules.
     private func macClick(_ item: TimelineItem) {
         guard !isWorking else { return }
         let now = Date()
@@ -2569,24 +2586,23 @@ struct RecentlyDeletedView: View {
             if session.supports(ServerCapability.deletedPreview) { opened = item }
             return
         }
-        guard canEdit else { return }
         failure = nil
         let flags = NSEvent.modifierFlags
         if flags.contains(.command) {
-            if picked.contains(item.assetID) {
-                picked.remove(item.assetID)
+            if picked.contains(item.id) {
+                picked.remove(item.id)
             } else {
-                picked.insert(item.assetID)
+                picked.insert(item.id)
             }
-            anchorID = item.assetID
+            anchorID = item.id
         } else if flags.contains(.shift),
                   let anchorID,
-                  let from = items.firstIndex(where: { $0.assetID == anchorID }),
-                  let to = items.firstIndex(where: { $0.assetID == item.assetID }) {
-            picked.formUnion(items[min(from, to)...max(from, to)].map(\.assetID))
+                  let from = items.firstIndex(where: { $0.id == anchorID }),
+                  let to = items.firstIndex(where: { $0.id == item.id }) {
+            picked.formUnion(items[min(from, to)...max(from, to)].map(\.id))
         } else {
-            picked = [item.assetID]
-            anchorID = item.assetID
+            picked = [item.id]
+            anchorID = item.id
         }
     }
 
@@ -2595,28 +2611,26 @@ struct RecentlyDeletedView: View {
     /// an item is chosen, never while the menu is drawn.
     @ViewBuilder
     private func macMenu(for item: TimelineItem) -> some View {
-        if canEdit {
-            let targets: Set<UUID> = picked.contains(item.assetID) ? picked : [item.assetID]
-            let chosen = items.filter { targets.contains($0.assetID) }
-            let deletable = chosen.filter(mayDelete)
-            Button {
+        let targets: Set<UUID> = picked.contains(item.id) ? picked : [item.id]
+        let chosen = items.filter { targets.contains($0.id) }
+        let going = removable(among: chosen)
+        Button {
+            picked = targets
+            perform(.recover(all: false))
+        } label: {
+            Label("Recover", systemImage: "arrow.uturn.backward")
+        }
+        if !going.isEmpty {
+            Button(role: .destructive) {
                 picked = targets
-                perform(.recover(all: false))
+                confirming = .delete(all: false)
             } label: {
-                Label("Recover", systemImage: "arrow.uturn.backward")
-            }
-            if !deletable.isEmpty {
-                Button(role: .destructive) {
-                    picked = targets
-                    confirming = .delete(all: false)
-                } label: {
-                    Label(
-                        deletable.count == chosen.count
-                            ? "Delete \(countText(chosen, total: chosen.count))…"
-                            : "Delete \(deletable.count.formatted()) of \(countText(chosen, total: chosen.count))…",
-                        systemImage: "trash"
-                    )
-                }
+                Label(
+                    going.count == chosen.count
+                        ? "Delete \(countText(chosen, total: chosen.count))…"
+                        : "Delete \(going.count.formatted()) of \(countText(chosen, total: chosen.count))…",
+                    systemImage: "trash"
+                )
             }
         }
         if session.supports(ServerCapability.deletedPreview) {
@@ -2627,35 +2641,26 @@ struct RecentlyDeletedView: View {
 
     @ToolbarContentBuilder
     private var macToolbar: some ToolbarContent {
-        if libraries.count > 1 {
-            ToolbarItem(placement: .principal) {
-                librarySwitch
-                    .fixedSize()
-                    .help("Show what was deleted from your own library, or from a shared one")
-            }
+        ToolbarItem(placement: .primaryAction) {
+            Button("Recover") { perform(.recover(all: false)) }
+                .disabled(picked.isEmpty || isWorking)
         }
-        if canEdit {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Recover") { perform(.recover(all: false)) }
-                    .disabled(picked.isEmpty || isWorking)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    confirming = .delete(all: picked.isEmpty)
-                } label: {
-                    if working != nil {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text(deleteLabel(
-                            picked.isEmpty
-                                ? "Delete All"
-                                : "Delete \(countText(pickedItems, total: picked.count))"
-                        ))
-                    }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                confirming = .delete(all: picked.isEmpty)
+            } label: {
+                if working != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(deleteLabel(
+                        picked.isEmpty
+                            ? "Delete All"
+                            : "Delete \(countText(pickedItems, total: picked.count))"
+                    ))
                 }
-                .disabled(deletable.isEmpty || isWorking)
-                .help(!items.isEmpty && deletable.isEmpty ? SpacePermissions.purgeRefusal : "")
             }
+            .disabled(deletable.isEmpty || isWorking)
+            .help(!items.isEmpty && deletable.isEmpty ? SpacePermissions.purgeRefusal : "")
         }
     }
 
@@ -2663,7 +2668,7 @@ struct RecentlyDeletedView: View {
     /// Escape to let go of the selection.
     private var macShortcuts: some View {
         ZStack {
-            Button("Select All") { picked = Set(items.map(\.assetID)) }
+            Button("Select All") { picked = Set(items.map(\.id)) }
                 .keyboardShortcut("a", modifiers: .command)
             Button("Delete", action: macDeletePicked)
                 .keyboardShortcut(.delete, modifiers: [])
@@ -2672,7 +2677,7 @@ struct RecentlyDeletedView: View {
             Button("Deselect") { picked.removeAll() }
                 .keyboardShortcut(.cancelAction)
         }
-        .disabled(!canEdit || isWorking || items.isEmpty)
+        .disabled(isWorking || items.isEmpty)
         .opacity(0)
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
@@ -2726,30 +2731,59 @@ struct RecentlyDeletedView: View {
     #endif
 
     private func load() async {
-        guard let client = session.client else {
+        guard session.client != nil else {
             isLoading = false
             return
         }
-        // Another library may be chosen while the NAS is answering for this one.
-        let asked = library.id
+        asks += 1
+        let number = asks
+        let libraries = self.libraries
         isLoading = true
-        defer { if asked == library.id { isLoading = false } }
-        do {
-            let found = try await client.deletedItems(spaceID: asked).items
-            guard asked == library.id else { return }
-            items = found
-            loadError = nil
-            // Anything recovered or purged from another device is no longer
-            // here to pick.
-            let present = Set(items.map(\.assetID))
-            picked = picked.filter { present.contains($0) }
-            if items.isEmpty { isSelecting = false }
-        } catch {
-            // Keeps what is on screen: a blip shouldn't empty a page of things
-            // someone is in the middle of deciding about.
-            guard asked == library.id else { return }
-            loadError = error.localizedDescription
+        let results = await session.recentlyDeleted(in: libraries)
+        // Another request is out, or this page is gone: its answer, not this.
+        guard number == asks, !Task.isCancelled else { return }
+        isLoading = false
+
+        var failed: [(library: SpaceDTO, error: any Error)] = []
+        // A library you've left isn't among these, and its photos go with it.
+        var fresh: [UUID: [TimelineItem]] = [:]
+        for library in libraries {
+            switch results[library.id] {
+            case .success(let found):
+                fresh[library.id] = found
+            case .failure(let error):
+                // Keeps what is on screen: a blip shouldn't empty a page of
+                // things someone is in the middle of deciding about.
+                fresh[library.id] = answers[library.id]
+                failed.append((library, error))
+            case nil:
+                break
+            }
         }
+        answers = fresh
+        let before = Set(items.map(\.id))
+        items = RecentlyDeletedFolder.merged(libraries.compactMap { fresh[$0.id] })
+        // A question on screen about everything here was about what was here
+        // then. Not about more, like an album that has only now answered.
+        if picked.isEmpty, !before.isSuperset(of: items.map(\.id)) { confirming = nil }
+        session.counted(recentlyDeleted: fresh)
+
+        // Said when something may be missing from the page: a library that has
+        // never answered, or, with nothing to show, any that didn't.
+        let missing = items.isEmpty ? failed : failed.filter { fresh[$0.library.id] == nil }
+        if missing.count == libraries.count {
+            loadError = missing.first?.error.localizedDescription
+        } else if missing.isEmpty {
+            loadError = nil
+        } else {
+            let names = missing.map(\.library.name).formatted(.list(type: .and))
+            loadError = "Couldn't load what was deleted from \(names)."
+        }
+
+        // Anything recovered or purged from another device is no longer here
+        // to pick.
+        picked.formIntersection(items.map(\.id))
+        if items.isEmpty { isSelecting = false }
     }
 }
 #endif

@@ -454,6 +454,9 @@ final class AppSession {
         // And another account's albums and collections.
         albumStoreCache = nil
         collectionsStores.removeAll()
+        sharedRecentlyDeleted = [:]
+        sharedRecentlyDeletedAsked = nil
+        sharedRecentlyDeletedChanges += 1
         #if os(iOS)
         // Which of this phone's photos are which of that account's assets. Of
         // no use to whoever signs in next, and not theirs to hold.
@@ -480,6 +483,9 @@ final class AppSession {
         timelineStores.removeAll()
         albumStoreCache = nil
         collectionsStores.removeAll()
+        sharedRecentlyDeleted = [:]
+        sharedRecentlyDeletedAsked = nil
+        sharedRecentlyDeletedChanges += 1
         serverCapabilities = nil
         self.client = client
         NetworkLocality.shared.ask = { [weak client] in _ = try? await client?.health() }
@@ -500,6 +506,7 @@ final class AppSession {
             await client.observeRecentlyDeleted { spaceID, change in
                 Task { @MainActor in
                     self?.collectionsStores[spaceID]?.recentlyDeletedChanged(by: change)
+                    self?.sharedRecentlyDeletedChanged(in: spaceID, by: change)
                 }
             }
         }
@@ -774,6 +781,64 @@ final class AppSession {
         let store = CollectionsStore(session: self, spaceID: spaceID)
         collectionsStores[spaceID] = store
         return store
+    }
+
+    /// How many deleted photos each shared library and shared album is holding.
+    /// Recently Deleted shows them with your own library's, so its card counts
+    /// them too. The NAS counts only your own library's on the Albums page.
+    private(set) var sharedRecentlyDeleted: [UUID: Int] = [:]
+    /// When they were last asked for, and how often this device has changed
+    /// them, so an answer from before a change doesn't undo it.
+    @ObservationIgnored private var sharedRecentlyDeletedAsked: Date?
+    @ObservationIgnored private var sharedRecentlyDeletedChanges = 0
+
+    /// Asks for them, behind an answer with the Albums page. Once a minute at
+    /// the most unless someone pulled the page down: a backup landing while
+    /// it's up asks for the page again and again.
+    func countSharedRecentlyDeleted(explicit: Bool) {
+        if !explicit, let asked = sharedRecentlyDeletedAsked, Date().timeIntervalSince(asked) < 60 {
+            return
+        }
+        sharedRecentlyDeletedAsked = Date()
+        let changes = sharedRecentlyDeletedChanges
+        Task {
+            // Which albums are shared with you, which the page asks for too.
+            await albumStore().refreshIfStale()
+            let libraries = recentlyDeletedLibraries.filter { $0.kind == .shared }
+            let results = await recentlyDeleted(in: libraries)
+            guard changes == sharedRecentlyDeletedChanges else {
+                // Counted again with the page's next answer.
+                sharedRecentlyDeletedAsked = nil
+                return
+            }
+            var counts: [UUID: Int] = [:]
+            for library in libraries {
+                counts[library.id] = (try? results[library.id]?.get().count)
+                    ?? sharedRecentlyDeleted[library.id]
+            }
+            if sharedRecentlyDeleted != counts { sharedRecentlyDeleted = counts }
+        }
+    }
+
+    /// What Recently Deleted holds, for its card: `page`'s count, of your own
+    /// library, and the shared ones'.
+    func recentlyDeletedCount(on page: CollectionsResponse?) -> Int {
+        (page?.recentlyDeleted?.count ?? 0) + sharedRecentlyDeleted.values.reduce(0, +)
+    }
+
+    /// The shared ones as Recently Deleted itself just found them.
+    func counted(recentlyDeleted found: [UUID: [TimelineItem]]) {
+        sharedRecentlyDeletedAsked = Date()
+        sharedRecentlyDeletedChanges += 1
+        let counts = found.filter { $0.key != personalSpace?.id }.mapValues(\.count)
+        if sharedRecentlyDeleted != counts { sharedRecentlyDeleted = counts }
+    }
+
+    /// As `CollectionsStore.recentlyDeletedChanged`, for the shared ones.
+    private func sharedRecentlyDeletedChanged(in spaceID: UUID, by change: Int) {
+        guard spaceID != personalSpace?.id else { return }
+        sharedRecentlyDeletedChanges += 1
+        sharedRecentlyDeleted[spaceID] = max(0, (sharedRecentlyDeleted[spaceID] ?? 0) + change)
     }
 
     /// Whose analysis the Albums page and search are built from changed:

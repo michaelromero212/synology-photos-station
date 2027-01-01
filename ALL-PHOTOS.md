@@ -104,8 +104,10 @@ New routes, behind the device token, with the caller's libraries from
   library, as curated albums already do (`CollectionDetailView.space(of:)`).
 - **Title:** "Personal Space" or "All Photos".
 - **Unchanged in All:** the + button adds to your library; the bell; your
-  phone's pending uploads still show; search searches your library;
-  Recently Deleted stays per library.
+  phone's pending uploads still show; search searches your library.
+  Recently Deleted is one folder, whichever you're showing: your own library's,
+  and every shared library's and shared album's (2027-01-01; it was per library
+  before).
 - **Mac:** the toolbar's center control becomes Personal | All (personal grid
   only); Zoom In / Zoom Out are in the View Options menu on every grid's
   toolbar (`ZoomMenu`), as on the iPhone's top bar.

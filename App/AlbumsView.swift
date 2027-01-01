@@ -1232,11 +1232,11 @@ struct AlbumsView: View {
                 pills(layout, count: count) {
                     #if !os(tvOS)
                     NavigationLink {
-                        RecentlyDeletedView(session: session, space: space)
+                        RecentlyDeletedView(session: session)
                     } label: {
                         CollectionsPill(
                             title: "Recently Deleted", symbol: "trash",
-                            count: found.recentlyDeleted?.count ?? 0
+                            count: session.recentlyDeletedCount(on: found)
                         )
                     }
                     .contentButton(.pill)
@@ -1596,13 +1596,12 @@ struct PlacesCard: View {
 /// What was removed and can still come back, as a card.
 struct RecentlyDeletedCard: View {
     let session: AppSession
-    let space: SpaceDTO
     let count: Int
     let side: CGFloat
 
     var body: some View {
         NavigationLink {
-            RecentlyDeletedView(session: session, space: space)
+            RecentlyDeletedView(session: session)
         } label: {
             CollectionTile(title: "Recently Deleted", detail: itemsLine(count), width: side) {
                 SymbolCover(symbol: "trash", colors: [Color(white: 0.45), Color(white: 0.22)])
@@ -1645,7 +1644,7 @@ struct PinnedCards: View {
     var body: some View {
         #if !os(tvOS)
         RecentlyDeletedCard(
-            session: session, space: space, count: found.recentlyDeleted?.count ?? 0, side: side
+            session: session, count: session.recentlyDeletedCount(on: found), side: side
         )
         #endif
         if let favorites = found.favorites {
@@ -1970,8 +1969,7 @@ struct UtilitiesView: View {
         CollectionsSectionScreen(title: "Utilities") { side in
             #if !os(tvOS)
             RecentlyDeletedCard(
-                session: session, space: space, count: found?.recentlyDeleted?.count ?? 0,
-                side: side
+                session: session, count: session.recentlyDeletedCount(on: found), side: side
             )
             #endif
             if let recent = found?.recentlyAdded {
