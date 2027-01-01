@@ -163,7 +163,10 @@ struct AlbumDetailView: View {
                         .stagedGridContent(tiles)
                 }
                 .stagedGridScroller(tiles)
-                .refreshable { await load() }
+                // In a task of its own. `load` says it's loading, the page is
+                // drawn again, and that cancels the pull's own task: the NAS's
+                // answer was thrown away.
+                .refreshable { await Task { await load() }.value }
             }
             #else
             ScrollView {
