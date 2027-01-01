@@ -287,6 +287,35 @@ rename 2022-06-18 '""'; rename 2022-07-02 '""'; load
 check "names taken off take the rest with them at once" "no album" "$(album 2022-07-16)"
 check "and the photos have their say again" "Pool day in Culpeper" "$(album 2023-07-22)"
 check "a name still typed stays" "Swim Meet" "$(album 2022-06-11)"
+# Deleted while the nightly look is saving: held at the person's row until
+# it's all gone, as Delete AI Data leaves it, then put back for what follows.
+q "CREATE TABLE kept AS SELECT * FROM nas_analysis; CREATE TABLE kept_seen AS SELECT * FROM nas_observations" >/dev/null
+q "UPDATE users SET self_checks = self_checks - 'words'" >/dev/null
+WAITED=$(psql -h 127.0.0.1 -p 55432 -U framestation -d $DB -tAq 2>&1 <<SQL
+BEGIN;
+SELECT NULL FROM users WHERE id = '$U' FOR UPDATE;
+DO \$\$ BEGIN
+  FOR i IN 1..300 LOOP
+    PERFORM pg_stat_clear_snapshot();
+    IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock') THEN
+      RAISE NOTICE 'waiting'; EXIT;
+    END IF;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END \$\$;
+DELETE FROM nas_analysis WHERE user_id = '$U';
+UPDATE users SET self_checks = '{}' WHERE id = '$U';
+DELETE FROM learned_names WHERE user_id = '$U';
+COMMIT;
+SQL
+)
+sleep 1
+check "deleted while it was looking, what it learned isn't saved" "yes 0" \
+  "$(grep -q waiting <<< "$WAITED" && echo yes) $(q "SELECT count(*) FROM learned_names")"
+q "INSERT INTO nas_analysis SELECT * FROM kept ON CONFLICT DO NOTHING; INSERT INTO nas_observations SELECT * FROM kept_seen ON CONFLICT DO NOTHING;
+   DROP TABLE kept, kept_seen" >/dev/null
+settle
+check "and the next look starts over from what's there" "yes" "$([ "$(q "SELECT count(*) FROM learned_names")" -gt 0 ] && echo yes)"
 curl -s -o /dev/null -X DELETE "$API/v1/curation/data" -H "$A"
 check "deleting what was read deletes what was learned" "0" "$(q "SELECT count(*) FROM learned_names")"
 load
