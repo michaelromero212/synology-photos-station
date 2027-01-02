@@ -902,7 +902,10 @@ screenshots by itself.
 **What it does:**
 - **After the photos.** `AnalysisWorker` turns to screenshots
   (`ScreenshotReading.swift`) only when no photo or video is waiting for
-  anyone, ten at a time, newest first. A new photo never waits long.
+  anyone, ten at a time. A new photo never waits long.
+- **Everyone in turn**, each person's newest first. Until 2027-01-02 it was one
+  line by date, and a library with 265 stood still for hours at a time behind
+  the newer ones in a library of 34,500.
 - **People's own libraries only**, since only those have the Social Media
   album. A screenshot is whatever the Screenshots album says it is.
 - **Finding the words:** the analyzer opens the original, shrinks its shorter
@@ -941,7 +944,9 @@ Turning Curate Albums off stops it, "Delete AI Data" deletes the readings, and
   for a larger look, given back afterward. Within the container's 2 GB.
 - **The database:** with 45,000 photos, 35,000 of them screenshots, finding the
   next ten takes 13 to 28 ms on this Mac, and the album's count 30 to 36 ms
-  (it was 25).
+  (it was 25). In turn, over four libraries of 71,000, it's 41 ms with nothing
+  read yet and 155 to 190 ms from halfway on, where one line by date takes as
+  long.
 
 **Turning it on.** Off until switched on, so one library can be judged first:
 

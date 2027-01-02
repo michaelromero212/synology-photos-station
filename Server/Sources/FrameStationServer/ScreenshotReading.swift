@@ -150,12 +150,23 @@ extension AnalysisWorker {
         """
     }
 
-    /// Newest first, whoever they belong to: what people look for is recent.
+    /// Everyone in turn, each person's newest first: what people look for is
+    /// recent. In one line by date, someone with a few hundred waited behind
+    /// every newer one in a library of tens of thousands, so theirs stood still
+    /// for hours at a time and finished last.
     private func waitingScreenshots(reader: Int) async throws -> [Screenshot] {
         try await app.sql.raw("""
-            SELECT u.id AS "userID", a.sha256, a.blob_ext AS "blobExt", a.storage_path AS "storagePath"
-            \(Self.owed(reader: reader))
-            ORDER BY \(unsafeRaw: TimelineController.localTime) DESC, a.id, u.id
+            SELECT "userID", sha256, "blobExt", "storagePath"
+            FROM (
+                SELECT u.id AS "userID", a.sha256, a.blob_ext AS "blobExt", a.storage_path AS "storagePath",
+                       \(unsafeRaw: TimelineController.localTime) AS taken,
+                       row_number() OVER (
+                           PARTITION BY u.id ORDER BY \(unsafeRaw: TimelineController.localTime) DESC, a.id
+                       ) AS turn
+                \(Self.owed(reader: reader))
+            ) waiting
+            WHERE turn <= \(bind: Self.screenshotBatch)
+            ORDER BY turn, taken DESC, "userID"
             LIMIT \(bind: Self.screenshotBatch)
             """).all(decoding: Screenshot.self)
     }

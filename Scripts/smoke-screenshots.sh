@@ -5,6 +5,7 @@
 #  - the real analyzer tells a post from a conversation, on pictures drawn here;
 #  - only the person's own library is read, only once it's switched on, and
 #    only after every photo has been analyzed;
+#  - everyone's are read in turn, so a big library can't hold up a small one;
 #  - the words are nowhere afterward: not in the database, the logs or an answer;
 #  - the album takes the iPhone's word or the NAS's, and "Not Social Media"
 #    still wins;
@@ -227,6 +228,30 @@ until_true 90 '[ "$(read_count "$U1"):$(read_count "$U2")" = "5:1" ]'
 check "and both libraries are read" "5:1" "$(read_count "$U1"):$(read_count "$U2")"
 check "each album its own" "$(sorted "$THEIRS")" "$(album "$P2" "$A2")"
 cli analysis screenshots nonsense Owner >/dev/null; check "an unknown action changes nothing" "t" "$(q "SELECT nas_screenshots FROM users WHERE id = '$U1'")"
+
+echo "Everyone in turn"
+# 30 more of Owner's, every one newer than the neighbor's only screenshot, and
+# enough for several batches of ten. They're rows with no file behind them, which
+# is enough to see what order they're taken in. Curation off holds the worker
+# back while they go in.
+q "UPDATE users SET curation_enabled = false" >/dev/null; sleep 4
+q "DELETE FROM nas_social;
+   INSERT INTO assets (sha256, byte_size, media_type, mime, blob_ext, media_subtypes, local_captured_at, captured_at, derived_at)
+   SELECT 'turn-' || g, 1, 'photo', 'image/png', 'png', '{screenshot}', t, t, now()
+   FROM generate_series(1, 30) g, LATERAL (SELECT timestamp '2026-12-20' + g * interval '1 hour' AS t) x;
+   INSERT INTO space_assets (space_id, asset_id, uploaded_by_user_id) SELECT '$P1', id, '$U1' FROM assets WHERE sha256 LIKE 'turn-%';
+   INSERT INTO nas_analysis (user_id, sha256, analyzer_version, models, status, error)
+   SELECT '$U1', sha256, (SELECT max(analyzer_version) FROM nas_analysis), 'none', 'skipped', 'unsupported' FROM assets WHERE sha256 LIKE 'turn-%'" >/dev/null
+check "nothing is read while it's held back" "0" "$(q "SELECT count(*) FROM nas_social")"
+q "UPDATE users SET curation_enabled = true" >/dev/null
+until_true 120 '[ "$(q "SELECT count(*) FROM nas_social")" = "36" ]'
+check "a small library isn't left behind a big one" "2 of 36" "$(q "SELECT p || ' of ' || n FROM (SELECT user_id, row_number() OVER (ORDER BY read_at) AS p, count(*) OVER () AS n FROM nas_social) r WHERE user_id = '$U2'")"
+check "and each person's newest still come first" "0" "$(q "SELECT count(*) FROM (
+  SELECT a.local_captured_at AS taken, lag(a.local_captured_at) OVER (ORDER BY n.read_at) AS before
+  FROM nas_social n JOIN assets a ON a.sha256 = n.sha256 WHERE n.user_id = '$U1') r WHERE taken > before")"
+q "DELETE FROM nas_social WHERE sha256 LIKE 'turn-%'; DELETE FROM nas_analysis WHERE sha256 LIKE 'turn-%';
+   DELETE FROM space_assets WHERE asset_id IN (SELECT id FROM assets WHERE sha256 LIKE 'turn-%'); DELETE FROM assets WHERE sha256 LIKE 'turn-%'" >/dev/null
+check "with the real ones read as before" "5:1" "$(read_count "$U1"):$(read_count "$U2")"
 
 echo "Deleted for good"
 curl -s -o /dev/null -X DELETE "$API/v1/spaces/$P1/assets/$FACE" -H "$A1"
